@@ -293,6 +293,8 @@ function makePipeline(
     ) => verificationAttempts.filter((attempt) => attempt.candidateSha256 === candidateSha256),
     requestsFor: () => serviceRequests,
   }
+  const runtime = new ForgeLoopRuntime({ ctx: {}, config })
+  runtimes.push(runtime)
   const deps = {
     config,
     repo,
@@ -313,6 +315,7 @@ function makePipeline(
       },
     },
     executionDev: {
+      checkRepair: runtime['executionDev'].checkRepair.bind(runtime['executionDev']),
       restoreDeliveredArtifacts: () => restoreOutcome,
       planInDevSession: () => asyncResult(() => planOutcome),
       developTaskInSession: (input: { task: { taskId: string } }) =>
@@ -359,8 +362,6 @@ function makePipeline(
     requireAuthorizedPlan: () => authorizedPlanResult,
     remainingFailureRounds: () => remainingRounds,
   }
-  const runtime = new ForgeLoopRuntime({ ctx: {}, config })
-  runtimes.push(runtime)
   const pipeline = new AdvancePipeline(Object.assign(runtime['advancePipeline']['deps'], deps))
   pipeline['finalizeCandidate'] = (input: Parameters<AdvancePipeline['finalizeCandidate']>[0]) => {
     finalizeCalls.push(input)

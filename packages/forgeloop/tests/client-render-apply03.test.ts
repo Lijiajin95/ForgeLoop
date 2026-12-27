@@ -565,10 +565,12 @@ function makeReport(overrides: Overrides = {}) {
 
 function renderPane(overrides: Overrides = {}, states: readonly unknown[] = []): ElementNode {
   stateQueue.length = 0
-  stateQueue.push(...states)
+  const [current = 0, baseline = 1, tab, ...nested] = states
+  stateQueue.push(current, baseline, ...nested)
   stateWrites = []
   stateSetters = []
   const rendered: unknown = ReliabilityPane({
+    tab: tab === 'tests' ? 'tests' : 'overview',
     t: translate,
     onRetry: () => undefined,
     onOpenRequirement: () => undefined,
@@ -682,6 +684,12 @@ function chipTexts(node: unknown): string[] {
   return matchingClass(node, 'flb-chip').map((element) => textOf(element))
 }
 
+function rowTexts(view: unknown) {
+  return elementsOf(view)
+    .filter((item) => item.type === 'tr')
+    .map(textOf)
+}
+
 describe('reliability pane', () => {
   it('waits for a snapshot and offers a retry after a load error', () => {
     const loading = renderPane({ data: null })
@@ -760,7 +768,9 @@ describe('reliability pane', () => {
     expect(textOf(node)).toContain('reliability.window.allRange')
     expect(textOf(node)).toContain('reliability.runtime.noSamples')
     expect(textOf(node)).toContain('reliability.history.emptySamples')
-    expect(textOf(node)).toContain('reliability.history.emptySnapshots')
+    expect(textOf(renderPane({ data, tab: 'tests' }))).toContain(
+      'reliability.history.emptySnapshots',
+    )
     expect(textOf(node)).toContain('reliability.events.empty')
     expect(matchingClass(node, 'flb-rel-rates')).toHaveLength(1)
   })
@@ -796,45 +806,39 @@ describe('reliability pane', () => {
 
   it('renders a stale report with dashboards, tables and events', () => {
     const onOpenRequirement = vi.fn()
-    const node = renderPane(
-      {
-        data: makeReport({
-          warnings: ['快照已过期', '快照已过期'],
-          snapshot: makeSnapshot({
-            availability: 'stale',
-            behindCommits: 2,
-            gates: [
-              makeGate({ id: 'gate-lines', status: 'pass' }),
-              makeGate({
-                id: 'gate-build',
-                label: '',
-                status: 'skipped',
-                command: '',
-                measured: null,
-                threshold: null,
-                durationMs: null,
-              }),
-              makeGate({ id: 'gate-lint', status: 'not_run', measured: 0, threshold: 10 }),
-            ],
-            tests: makeTests({ failed: 0, passed: 200, total: 200 }),
-            mutation: makeMutation({ score: 82 }),
-            suppressions: 2,
+    const data = makeReport({
+      warnings: ['快照已过期', '快照已过期'],
+      snapshot: makeSnapshot({
+        availability: 'stale',
+        behindCommits: 2,
+        gates: [
+          makeGate({ id: 'gate-lines', status: 'pass' }),
+          makeGate({
+            id: 'gate-build',
+            label: '',
+            status: 'skipped',
+            command: '',
+            measured: null,
+            threshold: null,
+            durationMs: null,
           }),
-          history: makeHistory({
-            samples: [makeSample(), makeSample({ sampleId: 2, commit: '', sampledAt: EARLIER })],
-            snapshots: [
-              makePoint(),
-              makePointWithoutQuality(),
-              makePoint({ schemaVersion: 2, commit: 'bbbbbbbb' }),
-            ],
-          }),
-        }),
-        error: '上次刷新失败',
-        checkedAt: AT,
-        onOpenRequirement,
-      },
-      [0, 1],
-    )
+          makeGate({ id: 'gate-lint', status: 'not_run', measured: 0, threshold: 10 }),
+        ],
+        tests: makeTests({ failed: 0, passed: 200, total: 200 }),
+        mutation: makeMutation({ score: 82 }),
+        suppressions: 2,
+      }),
+      history: makeHistory({
+        samples: [makeSample(), makeSample({ sampleId: 2, commit: '', sampledAt: EARLIER })],
+        snapshots: [
+          makePoint(),
+          makePointWithoutQuality(),
+          makePoint({ schemaVersion: 2, commit: 'bbbbbbbb' }),
+        ],
+      }),
+    })
+    const node = renderPane({ data, error: '上次刷新失败', checkedAt: AT, onOpenRequirement })
+    const checks = renderPane({ data, tab: 'tests' })
 
     expect(textOf(oneClass(node, 'flb-rel-error'))).toContain('上次刷新失败')
     const head = oneClass(node, 'flb-rel-head')
@@ -860,8 +864,11 @@ describe('reliability pane', () => {
     expect(textOf(node)).toContain('reliability.coverage.absent')
     expect(textOf(node)).toContain('reliability.coverage.recorded')
     expect(textOf(node)).toContain('reliability.budget.suppressions(count=2)')
-    expect(textOf(node)).toContain('reliability.compare.title')
-    expect(textOf(node)).toContain('— ·')
+    expectContainsAll(textOf(checks), [
+      'reliability.compare.title',
+      '— ·',
+      'reliability.history.snapshotsMeta',
+    ])
     expect(textOf(node)).toContain('P50 30 / P90 60 min（n=12）')
     expect(textOf(node)).toContain('asOf 2026-12-01T08:00:00Z')
     expect(textOf(node)).toContain('reliability.runtime.ops')
@@ -874,7 +881,6 @@ describe('reliability pane', () => {
     expect(textOf(node)).toContain('-1000 min')
     expect(textOf(node)).toContain('reliability.dev.state.no-sample')
     expect(textOf(node)).toContain('reliability.history.samplesMeta')
-    expect(textOf(node)).toContain('reliability.history.snapshotsMeta')
 
     clickElement(buttonByText(node, 'reliability.events.open(reqId=req-2)'))
     expect(onOpenRequirement).toHaveBeenCalledWith('req-2')
@@ -1195,7 +1201,7 @@ describe('reliability pane', () => {
         tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
         ops: { opened: 0, closed: 0, recovered: 0, unresolved: 0, mttrSeconds: -1 },
         candidateBuilds: 0,
-        deploymentFailures: undefined,
+        deploymentFailures: [],
         deploymentIntents: {
           verified: 0,
           failed: 0,
@@ -1250,105 +1256,113 @@ describe('reliability pane', () => {
     expect(textOf(node)).toContain('reliability.delivery.noSample')
     expect(textOf(node)).toContain('asOf —')
     expect(textOf(node)).toContain('reliability.history.emptySamples')
-    expect(textOf(node)).toContain('reliability.history.emptySnapshots')
-    expect(textOf(node)).not.toContain('reliability.compare.title')
+    const checks = renderPane({ data, tab: 'tests' })
+    expect(textOf(checks)).toContain('reliability.history.emptySnapshots')
+    expect(textOf(checks)).not.toContain('reliability.compare.title')
     expect(textOf(node)).toContain('reliability.checkedAt')
   })
 
   it('renders small samples, sample rows and snapshot history rows', () => {
-    const node = renderPane({
-      data: makeReport({
-        snapshot: makeSnapshot({ tests: makeTests({ failed: null }) }),
-        runtime: makeRuntime({
-          verification: makeRate({ pass: 0, total: 0, rate: null }),
-          firstPassVerification: makeRate({ pass: 2, total: 3, rate: 66.7 }),
-          businessReview: makeRate({ pass: 0, total: 0, rate: null }),
-          deployment: makeRate({ pass: 0, total: 0, rate: null }),
-          failureRounds: {
-            total: 5,
-            requirements: 0,
-            perRequirement: 0,
-            byStage: { planning: 'x', formal_test: 2 },
-          },
-          tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
-          ops: { opened: 5, closed: 3, recovered: 0, unresolved: 3, mttrSeconds: 45 },
-          candidateBuilds: 0,
-          deploymentFailures: undefined,
-          deploymentIntents: {
-            verified: 0,
-            failed: 0,
-            rolledBack: 0,
-            pending: 0,
-            total: 0,
-            rate: makeRate({ pass: 0, total: 0, rate: null }),
-            byState: {},
-          },
-          trend: [],
-          recentEvents: [],
-        }),
-        history: makeHistory({
-          samples: [
-            makeSample({
-              sampleId: 1,
-              commit: '',
-              sampledAt: 'not-a-date',
-              verification: makeRate({ pass: 0, total: 0, rate: null }),
-              firstPassVerification: makeRate({ pass: 0, total: 1, rate: 0 }),
-              failureRounds: null,
-              ops: null,
-            }),
-            makeSample({ sampleId: 2 }),
-          ],
-          sampleLimit: 0,
-          snapshotHistoryLimit: 0,
-          snapshots: [
-            makePoint({
-              dirty: true,
-              generatedAt: 'not-a-date',
-              commit: '',
-              tests: { passed: null, total: null, failed: null, skipped: null, durationMs: null },
-              coverage: { lines: null, functions: null, branches: null },
-              mutation: { score: null },
-            }),
-            makePoint({ tests: null, coverage: null, mutation: null }),
-          ],
-        }),
-        delivery: makeDelivery({
-          cutoff: '',
-          groups: [
-            makeGroup({ accepted: 0, delivered: 0, rate: 0 }),
-            makeGroup({ accepted: 5, delivered: 4, rate: 80 }),
-          ],
-          durations: {
-            samples: 0,
-            medianMinutes: null,
-            p90Minutes: null,
-            delivered: [],
-            pending: undefined,
-          },
-        }),
+    const data = makeReport({
+      snapshot: makeSnapshot({ tests: makeTests({ failed: null }) }),
+      runtime: makeRuntime({
+        verification: makeRate({ pass: 0, total: 0, rate: null }),
+        firstPassVerification: makeRate({ pass: 2, total: 3, rate: 66.7 }),
+        businessReview: makeRate({ pass: 0, total: 0, rate: null }),
+        deployment: makeRate({ pass: 0, total: 0, rate: null }),
+        failureRounds: {
+          total: 5,
+          requirements: 0,
+          perRequirement: 0,
+          byStage: { planning: 'x', formal_test: 2 },
+        },
+        tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
+        ops: { opened: 5, closed: 3, recovered: 0, unresolved: 3, mttrSeconds: 45 },
+        candidateBuilds: 0,
+        deploymentFailures: undefined,
+        deploymentIntents: {
+          verified: 0,
+          failed: 0,
+          rolledBack: 0,
+          pending: 0,
+          total: 0,
+          rate: makeRate({ pass: 0, total: 0, rate: null }),
+          byState: {},
+        },
+        trend: [],
+        recentEvents: [],
+      }),
+      history: makeHistory({
+        samples: [
+          makeSample({
+            sampleId: 1,
+            commit: '',
+            sampledAt: 'not-a-date',
+            verification: makeRate({ pass: 0, total: 0, rate: null }),
+            firstPassVerification: makeRate({ pass: 0, total: 1, rate: 0 }),
+            failureRounds: null,
+            ops: null,
+          }),
+          makeSample({ sampleId: 2 }),
+        ],
+        sampleLimit: 0,
+        snapshotHistoryLimit: 0,
+        snapshots: [
+          makePoint({
+            dirty: true,
+            generatedAt: 'not-a-date',
+            commit: '',
+            tests: { passed: null, total: null, failed: null, skipped: null, durationMs: null },
+            coverage: { lines: null, functions: null, branches: null },
+            mutation: { score: null },
+          }),
+          makePoint({ tests: null, coverage: null, mutation: null }),
+        ],
+      }),
+      delivery: makeDelivery({
+        cutoff: '',
+        groups: [
+          makeGroup({ accepted: 0, delivered: 0, rate: 0 }),
+          makeGroup({ accepted: 5, delivered: 4, rate: 80 }),
+        ],
+        durations: {
+          samples: 0,
+          medianMinutes: null,
+          p90Minutes: null,
+          delivered: [],
+          pending: undefined,
+        },
       }),
     })
+    const node = renderPane({ data })
+    const checks = renderPane({ data, tab: 'tests' })
 
     expect(textOf(node)).toContain('reliability.smallSample')
     expect(textOf(node)).toContain(
       'reliability.runtime.opsSummary(recovered=0,closed=3,unresolved=3)',
     )
-    expect(textOf(node)).toContain('reliability.runtime.noDeploymentFailures')
+    expect(textOf(node)).not.toContain('reliability.runtime.noDeploymentFailures')
     expect(textOf(node)).toContain('reliability.delivery.noSample')
-    expect(textOf(node)).toContain('not-a-date')
-    expect(textOf(node)).toContain('— *')
+    const rows = rowTexts(node)
+    expect(rows).toContain('reliability.delivery.pending —')
+    expect(rows.find((row) => row.includes('not-a-date'))).toMatch(/not-a-date.*— —$/u)
+    expect(textOf(checks)).toContain('— *')
     expect(textOf(node)).toContain('0%')
-    expect(matchingClass(node, 'flb-rel-table-wrap')).toHaveLength(2)
-    expect(textOf(node)).not.toContain('reliability.compare.needTwo')
+    expect(matchingClass(node, 'flb-rel-table-wrap')).toHaveLength(1)
+    const snapshots = elementsOf(checks).find(
+      (element) =>
+        element.type === 'section' && textOf(element).includes('reliability.history.snapshotsMeta'),
+    )
+    expect(matchingClass(snapshots, 'flb-rel-table-wrap')).toHaveLength(1)
+    expect(textOf(checks)).not.toContain('reliability.compare.needTwo')
   })
 
   it('uses eight-character commit labels in engineering evidence and keeps the full hover text', () => {
-    const view = renderPane({
-      data: makeReport({
-        history: makeHistory({ snapshots: [makePoint(), makePoint({ commit: 'b'.repeat(40) })] }),
-      }),
+    const data = makeReport({
+      history: makeHistory({ snapshots: [makePoint(), makePoint({ commit: 'b'.repeat(40) })] }),
     })
+    const view = renderPane({ data })
+    const checks = renderPane({ data, tab: 'tests' })
     const nodes = elementsOf(view)
     const measurement = must(
       nodes.find((item) => classNameOf(item).split(' ').includes('flb-rel-measurement')),
@@ -1357,24 +1371,31 @@ describe('reliability pane', () => {
     expect(measurement.props['title']).toBe(SHA)
     expect(textOf(measurement)).toContain('commit=abcdef12,')
     const selected = must(
-      nodes.find((item) => item.type === 'select' && item.props['title'] === SHA),
+      elementsOf(checks).find((item) => item.type === 'select' && item.props['title'] === SHA),
       'snapshot selector',
     )
     expect(textOf(selected.children[0])).toMatch(/^abcdef12 · /)
-    const historyLabels = nodes.filter(
-      (item) => item.type === 'span' && item.props['title'] === SHA,
+    const sample = nodes.find(
+      (item) =>
+        item.type === 'span' &&
+        item.props['title'] === SHA &&
+        textOf(item).startsWith('abcdef12 · '),
     )
-    expect(historyLabels).toHaveLength(3)
-    expect(historyLabels.some((item) => textOf(item) === 'abcdef12')).toBe(true)
-    expect(historyLabels.some((item) => textOf(item).startsWith('abcdef12 · '))).toBe(true)
+    expect(sample).toBeDefined()
+    const snapshot = elementsOf(checks).find(
+      (item) => item.type === 'span' && item.props['title'] === SHA && textOf(item) === 'abcdef12',
+    )
+    expect(snapshot).toBeDefined()
   })
 
   it('compares snapshots, selects indices and clamps out-of-range choices', () => {
-    const point = makePoint()
-    const pointWithoutQuality = makePointWithoutQuality()
-    const incompatible = makePoint({ schemaVersion: 2, commit: 'bbbbbbbb' })
-    const sameValues = makePoint({ commit: 'cccccccc', generatedAt: EARLIER })
+    const comparisonKey = 'fixture-scope'
+    const point = makePoint({ comparisonKey })
+    const pointWithoutQuality = makePointWithoutQuality({ comparisonKey })
+    const incompatible = makePoint({ comparisonKey, schemaVersion: 2, commit: 'bbbbbbbb' })
+    const sameValues = makePoint({ comparisonKey, commit: 'cccccccc', generatedAt: EARLIER })
     const better = makePoint({
+      comparisonKey,
       commit: 'dddddddd',
       gates: { pass: 12, fail: 0, skipped: 1, notRun: 0 },
       tests: { passed: 200, total: 205, failed: 5, skipped: 2, durationMs: 4000 },
@@ -1397,7 +1418,7 @@ describe('reliability pane', () => {
       }),
     })
 
-    const compared = renderPane({ data }, [0, 1])
+    const compared = renderPane({ data, tab: 'tests' }, [0, 1])
     expect(textOf(compared)).toContain('reliability.compare.title')
     expect(textOf(compared)).toContain('reliability.compare.metric')
     expect(textOf(compared)).toContain('— ·')
@@ -1408,44 +1429,39 @@ describe('reliability pane', () => {
     expect(stateWrites[0]).toEqual([4])
     expect(stateWrites[1]).toEqual([2])
 
-    const reversed = renderPane({ data }, [1, 0])
+    const reversed = renderPane({ data, tab: 'tests' }, [1, 0])
     expect(textOf(reversed)).toContain('reliability.compare.current')
     expect(textOf(reversed)).toContain('—')
 
-    const same = renderPane({ data }, [0, 0])
+    const same = renderPane({ data, tab: 'tests' }, [0, 0])
     expect(textOf(same)).toContain('reliability.compare.sameSnapshot')
 
-    const mismatched = renderPane({ data }, [0, 2])
+    const mismatched = renderPane({ data, tab: 'tests' }, [0, 2])
     expect(textOf(mismatched)).toContain('reliability.compare.incomparableHint')
 
-    const identicalValues = renderPane({ data }, [3, 0])
+    const identicalValues = renderPane({ data, tab: 'tests' }, [3, 0])
     expect(textOf(identicalValues)).toContain('0 pp')
     expect(textOf(identicalValues)).toContain('0')
 
-    const improved = renderPane({ data }, [4, 0])
-    expect(textOf(improved)).toContain('+10 pp')
+    const improved = renderPane({ data, tab: 'tests' }, [4, 0])
     expect(textOf(improved)).toContain('+2.8 pp')
+    const rows = rowTexts(improved)
+    expect(rows).toContain('reliability.compare.gates 100% 90% +10 pp')
+    expect(rows).toContain('reliability.compare.crossLayerRatio 6.1% 5% +1.1 pp')
 
-    const degraded = renderPane({ data }, [0, 4])
+    const degraded = renderPane({ data, tab: 'tests' }, [0, 4])
     expect(textOf(degraded)).toContain('-1')
     expect(textOf(degraded)).toContain('-10 pp')
 
-    const clamped = renderPane({ data }, [9, 8])
+    const clamped = renderPane({ data, tab: 'tests' }, [9, 8])
     expect(textOf(clamped)).toContain('reliability.compare.title')
     expect(textOf(clamped)).not.toContain('reliability.compare.needTwo')
 
     const single = renderPane({
+      tab: 'tests',
       data: makeReport({ history: makeHistory({ snapshots: [makePoint()] }) }),
     })
     expect(textOf(single)).toContain('reliability.compare.needTwo')
-  })
-
-  it('omits the comparison table when there is no snapshot history', () => {
-    const node = renderPane({
-      data: makeReport({ history: makeHistory({ snapshots: [] }) }),
-    })
-    expect(textOf(node)).not.toContain('reliability.compare.title')
-    expect(textOf(node)).toContain('reliability.history.emptySnapshots')
   })
 })
 
@@ -1811,9 +1827,7 @@ describe('per-file coverage', () => {
         { path: 'src/legacy.ts', gaps: [] },
       ],
     })
-    const rows = elementsOf(incomplete)
-      .filter((node) => node.type === 'tr')
-      .map(textOf)
+    const rows = rowTexts(incomplete)
     expect(rows).toContain('src/no-data.ts reliability.coverage.functions — 95% —')
     expect(rows).toContain('src/legacy.ts reliability.coverage.perFileLegacyGap')
     expect(textOf(incomplete)).toContain('reliability.coverage.perFileOmitted(count=1)')
@@ -1871,15 +1885,26 @@ describe('per-file coverage', () => {
 
 describe('metrics test tab', () => {
   it('opens the tests tab and returns to the delivery overview', () => {
-    const data = makeReport()
-    const overview = renderPane({ data, architectureReader: { read: vi.fn() } })
+    const data = makeReport({
+      history: makeHistory({ snapshots: [makePoint(), makePoint({ commit: 'another' })] }),
+    })
+    let active: 'overview' | 'tests' = 'overview'
+    const onTab = (tab: 'overview' | 'tests') => {
+      active = tab
+    }
+    const overview = renderPane({ data, architectureReader: { read: vi.fn() }, onTab })
     expect(textOf(overview)).toContain('Delivery and verification costs')
+    expect(textOf(overview)).not.toContain('reliability.history.snapshotsMeta')
+    expect(textOf(overview)).not.toContain('reliability.compare.title')
     clickElement(buttonByText(overview, 'reliability.tab.tests'))
-    const next = renderPane({ data }, [0, 1, stateWrites[2]?.[0]])
+    const next = renderPane({ data, tab: active, onTab })
+    expect(elementsOf(next).filter((element) => element.type === 'select')).toHaveLength(2)
+    expect(textOf(next).match(/reliability\.history\.snapshotsMeta/g)).toHaveLength(1)
+    expectContainsAll(textOf(next), ['reliability.compare.gates', 'reliability.compare.modules'])
     expect(propText(buttonByText(next, 'reliability.tab.tests'), 'aria-selected')).toBe('true')
     expect(textOf(next)).toContain('reliability.tests.title')
     clickElement(buttonByText(next, 'reliability.tab.overview'))
-    const back = renderPane({ data }, [0, 1, stateWrites[2]?.[0]])
+    const back = renderPane({ data, tab: active, onTab })
     expect(propText(buttonByText(back, 'reliability.tab.overview'), 'aria-selected')).toBe('true')
     expect(textOf(back)).not.toContain('reliability.tests.title')
   })
@@ -1944,14 +1969,14 @@ describe('metrics test tab', () => {
     expect(textOf(tests)).not.toContain('reliability.coverage.title')
   })
 
-  it('keeps project-specific scopes and suppresses deltas for snapshots without environment records', () => {
+  it('keeps project-specific scopes and suppresses coverage deltas for snapshots without environment records', () => {
     const history = makeHistory({ snapshots: [makePoint(), makePoint({ commit: 'another' })] })
     const tests = renderPane({ data: makeReport({ history }) }, [0, 1, 'tests'])
     expectContainsAll(textOf(tests), [
       'reliability.testScope.deploymentRecovery.scope',
       'reliability.testScope.candidateFault.scope',
       'reliability.testScope.unreported',
-      'reliability.compare.incomparableHint',
+      'reliability.compare.coverageIncomparable',
     ])
     const other = renderPane({ data: makeReport({ project: 'other' }) }, [0, 1, 'tests'])
     expect(textOf(other)).not.toContain('reliability.testScope.candidateFault.scope')
@@ -2053,14 +2078,41 @@ describe('runtime sampling and historical selector boundaries', () => {
     const data = makeReport({
       history: makeHistory({ snapshots: [makePoint(), makePoint({ commit: 'b'.repeat(40) })] }),
     })
-    const pane = renderPane({ data })
+    const pane = renderPane({ data, tab: 'tests' })
     const selects = elementsOf(pane).filter((el) => el.type === 'select')
     expect(textOf(pane)).toContain('reliability.compare.title')
     changeElement(must(selects[index], 'comparison selector'), 'not-a-snapshot')
     const selection = must(stateWrites[index]?.[0], 'changed selection')
-    const next = renderPane({ data }, index === 0 ? [selection, 1] : [0, selection])
+    const next = renderPane({ data, tab: 'tests' }, index === 0 ? [selection, 1] : [0, selection])
     expect(textOf(next)).not.toContain('reliability.compare.title')
     expect(textOf(next)).toContain('reliability.history.snapshots')
     expect(textOf(next)).toContain('bbbbbbbb')
   })
+})
+
+describe('shared engineering snapshot evidence', () => {
+  it.each([
+    { current: undefined, baseline: undefined },
+    { current: 'test-scope-a', baseline: 'test-scope-b' },
+    { current: '', baseline: '' },
+  ])(
+    'keeps raw coverage visible without a delta for unmatched coverage scope (%#)',
+    ({ current, baseline }) => {
+      const data = makeReport({
+        history: makeHistory({
+          snapshots: [
+            makePoint({ comparisonKey: current, coverage: { lines: 81 } }),
+            makePoint({ commit: 'other', comparisonKey: baseline, coverage: { lines: 91 } }),
+          ],
+        }),
+      })
+      const text = textOf(renderPane({ data, tab: 'tests' }))
+      expect(text).toContain('reliability.compare.coverageIncomparable')
+      expect(text).not.toContain('reliability.compare.lines')
+      expect(text).toContain('81%')
+      expect(text).toContain('91%')
+      expect(text).toContain('reliability.compare.gates')
+      expect(text).toContain('reliability.compare.modules')
+    },
+  )
 })

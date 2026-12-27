@@ -11,6 +11,13 @@ export interface RequirementDocumentRecord extends DesignDocumentSnapshot {
   readonly capturedAt: string
 }
 
+export class DuplicateDesignDocumentWrite extends Error {
+  constructor(readonly existing: RequirementDocumentRecord) {
+    super(`设计文档 ${existing.path} 已受理为需求 ${existing.reqId}`)
+    this.name = 'DuplicateDesignDocumentWrite'
+  }
+}
+
 function kindOf(value: string): DocumentKind {
   return value === 'project-doc' ? 'project-doc' : 'inline'
 }
@@ -35,6 +42,16 @@ export class DesignDocumentStore {
   constructor(readonly db: Database) {}
 
   record(record: RequirementDocumentRecord): void {
+    const current =
+      record.kind === 'project-doc' ? this.latestByPath(record.project, record.path) : null
+    if (
+      current?.sha256 === record.sha256 &&
+      (current.reqId !== record.reqId || current.requirementVersion < record.requirementVersion) &&
+      this.db.prepare('SELECT 1 FROM requirements WHERE req_id = ?').get(current.reqId) !==
+        undefined
+    ) {
+      throw new DuplicateDesignDocumentWrite(current)
+    }
     this.db
       .prepare(
         `INSERT INTO requirement_documents

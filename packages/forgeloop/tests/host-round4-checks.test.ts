@@ -150,9 +150,9 @@ it('binds a missing-script failure to materials written during the HEAD lookup',
   const failure = await pending
   expect(failure.text).toContain('验证脚本未创建：verification/missing.js')
   expect(formalTest).not.toHaveBeenCalled()
-  const record = registry.snapshot(reqId, handle.token)?.runs[0]
-  expect(record?.exitCode).toBe(1)
-  expect(record?.materialsSha256).toMatch(/^[a-f0-9]{64}$/u)
+  expect(registry.snapshot(reqId, handle.token)?.runs).toEqual([])
+  expect(failure.data).toMatchObject({ exitCode: null, executed: false })
+  expect(failure.data?.['materialsSha256']).toMatch(/^[a-f0-9]{64}$/u)
   handle.release()
 })
 

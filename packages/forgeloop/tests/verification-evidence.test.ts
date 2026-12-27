@@ -238,6 +238,23 @@ describe('verification traceability', () => {
     expect(first.analysisVersion).toBe(5)
   })
 
+  it.each([
+    ['ac1', 'ran without the required marker'],
+    ['ac1-negative', 'Error: Cannot find module ./verification/not-created.js'],
+  ])('keeps conflicting evidence for %s from showing a verified acceptance', (label, output) => {
+    const evidence = evidenceOf()
+    const runs = evidence.runs.map((run) => (run.label === label ? { ...run, output } : run))
+    const rows = verificationTraceability({
+      acceptanceItems: [{ id: 'AC-1' }],
+      plan,
+      evidence: { ...evidence, runs },
+      current,
+    })
+    const row = requireValue(rows[0])
+    expect(row.status).toBe('failed')
+    expect(row.checks.find((check) => check.label === label)?.status).toBe('fail')
+  })
+
   it('keeps acceptance items pending when no execution evidence exists', () => {
     const rows = verificationTraceability({
       acceptanceItems: [{ id: 'AC-1', given: '订单存在', when: '更新状态', then: '状态变化' }],

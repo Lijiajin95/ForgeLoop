@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { documentViolations } from '../../../scripts/ts/document-policy.ts'
 import { DatabaseSync } from 'node:sqlite'
 import {
   readVerificationRounds,
@@ -12,6 +14,7 @@ import { join } from 'node:path'
 import {
   REQUIREMENT,
   REQUIREMENT_DOC,
+  writeSelfBaseline,
   checkSelfRequirement,
   copyEvidence,
   publicSelfReport,
@@ -29,6 +32,37 @@ it('accepts the exact FL-001 request recorded in the isolated baseline', () => {
   expect(REQUIREMENT).toContain('FL-001')
   expect(REQUIREMENT).toContain('packages/forgeloop/src/runtime/coordinator.ts')
   expect(checkSelfRequirement(REQUIREMENT)).toEqual({ source: true, exact: true })
+})
+
+it('keeps the exact self requirement in the isolated records archive and out of the baseline index', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fl-self-document-'))
+  try {
+    const project = join(root, 'project')
+    const records = join(root, 'records')
+    const recordDir = join(records, 'projects', 'm1-self')
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' })
+    mkdirSync(project)
+    git('init', '-q')
+    for (const file of documentViolations([])) {
+      mkdirSync(join(project, file, '..'), { recursive: true })
+      writeFileSync(join(project, file), 'fixture')
+    }
+    writeSelfBaseline(project, recordDir, { check: 'check', pack: 'pack' })
+    git('add', '-A')
+    const files = git('ls-files', '-z').split('\0').filter(Boolean)
+    expect(files).not.toContain('docs/m1-self-requirement.md')
+    expect(documentViolations(files)).toEqual([])
+    expect(files).toContain('scripts/m1-check.mjs')
+    expect(files).toContain('scripts/m1-package.mjs')
+    const requirement = join('projects', 'm1-self', 'documents', 'm1-self-requirement.md')
+    expect(readFileSync(join(records, requirement), 'utf8')).toBe(REQUIREMENT_DOC)
+    writeFileSync(join(recordDir, 'dev.jsonl'), 'x'.repeat(Buffer.byteLength(REQUIREMENT_DOC)))
+    const selection = selectEvidenceFiles(records, Buffer.byteLength(REQUIREMENT_DOC))
+    expect(selection.files).toEqual([requirement])
+    expect(selection.skipped).toContain(join('projects', 'm1-self', 'dev.jsonl'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it('rejects a substituted source even when the goal is unchanged', () => {
@@ -195,6 +229,41 @@ it('selects verification and dev transcripts ahead of other site files', () => {
   expect(selection.files).toContain(join('projects', 'm1-self', 'records.sqlite'))
   expect(selection.skipped).toEqual([])
 })
+
+it.each(['m1-self', 'm1-self-target'])(
+  'retains the %s command and review chain ahead of bulky traces and workspace copies',
+  (project) => {
+    const base = join('projects', project)
+    const requirement = 'req-20261226082848-3b5040'
+    const candidate = '98735209ad4a1440'
+    const attempt = join(base, 'verifications', requirement, 'v1', candidate, 'attempt-2')
+    const integration = join(base, 'integrations', requirement, candidate)
+    const receipts = [
+      join(base, 'records.sqlite'),
+      join(integration, 'commit-check.log'),
+      join(attempt, 'verification.json'),
+      join(attempt, 'verification-3-s1-accept.log'),
+      join(attempt, 'verification-refused-' + 'd'.repeat(64) + '.log'),
+      join(attempt, 'business-review.json'),
+    ]
+    const trace = join(attempt, 'verification-execution.jsonl')
+    const duplicate = join(base, 'candidates', requirement, 'verification.json')
+    const selection = withSite(
+      (root) => {
+        mkdirSync(join(root, attempt), { recursive: true })
+        mkdirSync(join(root, integration), { recursive: true })
+        mkdirSync(join(root, base, 'candidates', requirement), { recursive: true })
+        for (const receipt of receipts) writeFileSync(join(root, receipt), '12345678')
+        writeFileSync(join(root, trace), 'x'.repeat(38))
+        writeFileSync(join(root, duplicate), '{}')
+      },
+      (root) => selectEvidenceFiles(root, receipts.length * 8),
+    )
+    expect(selection.files.slice().sort()).toEqual(receipts.slice().sort())
+    expect(selection.bytes).toBe(48)
+    expect(selection.skipped.slice().sort()).toEqual([trace, duplicate].sort())
+  },
+)
 
 it('leaves transient host locks out of the evidence archive', () => {
   const selection = withSite(
@@ -376,6 +445,18 @@ it('archives successor evidence beyond the coordinator 24MB cap so plan and dev 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+it('supplies the same task test command to the coordinator and its successor without the commit flag', () => {
+  const source = readFileSync(
+    new URL('../../../scripts/ts/real-self-e2e.ts', import.meta.url),
+    'utf8',
+  )
+  expect(source.match(/engineeringFacts: SELF_ENGINEERING_FACTS,/g)).toHaveLength(2)
+  const facts = source.split('const SELF_ENGINEERING_FACTS = [')[1]?.split('\n]')[0]
+  expect(facts).toContain('["node","scripts/m1-check.mjs"]')
+  expect(facts).not.toContain('--workspace')
+  expect(facts).not.toContain('--commit')
 })
 
 it('builds the verification workspace before package test checks run there', () => {

@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { metricsEvidenceZh } from '../src/client/parts/metrics-evidence-locale'
+import { createHash } from 'node:crypto'
+import { metricsEvidenceEn, metricsEvidenceZh } from '../src/client/parts/metrics-evidence-locale'
 import { workbenchZh } from '../src/client/parts/part-02'
+import { workbenchEn } from '../src/client/parts/part-03'
 import { initReactRuntime } from '../src/client/parts/runtime'
 import { TestMetricsPanel } from '../src/client/parts/test-metrics-panel'
+import {
+  computeVerificationEvidence,
+  type VerificationReportFact,
+} from '../src/domain/test-metrics.js'
 import { makeTestMetrics } from './support/test-metrics-fixture.js'
 
 type Snapshot = ReliabilityContract.ReliabilitySnapshotView
@@ -12,13 +18,16 @@ type Props = Record<string, unknown>
 
 const at = '2026-12-01T08:00:00Z'
 const commit = 'a'.repeat(40)
-const messages: Record<string, string> = { ...workbenchZh, ...metricsEvidenceZh }
-const t: Translator = (key, params) => {
-  let value = messages[key] ?? key
-  for (const [name, replacement] of Object.entries(params ?? {}))
-    value = value.replaceAll('{' + name + '}', String(replacement))
-  return value
+function translator(messages: Record<string, string>): Translator {
+  return (key, params) => {
+    let value = messages[key] ?? key
+    for (const [name, replacement] of Object.entries(params ?? {}))
+      value = value.replaceAll('{' + name + '}', String(replacement))
+    return value
+  }
 }
+
+const t = translator({ ...workbenchZh, ...metricsEvidenceZh })
 
 function gate(id: string, status: Gate['status'], label = ''): Gate {
   return {
@@ -71,7 +80,12 @@ function textOf(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
 }
 
-function panel(snapshot: Partial<Snapshot>, metrics: Partial<Metrics> = {}, project = 'ForgeLoop') {
+function panel(
+  snapshot: Partial<Snapshot>,
+  metrics: Partial<Metrics> = {},
+  project = 'ForgeLoop',
+  translate = t,
+) {
   const nodes: { tag: string; props: Props; text: string }[] = []
   initReactRuntime(() => ({
     createElement(
@@ -86,7 +100,7 @@ function panel(snapshot: Partial<Snapshot>, metrics: Partial<Metrics> = {}, proj
     },
   }))
   const result = TestMetricsPanel({
-    t,
+    t: translate,
     project,
     metrics: { ...makeTestMetrics(), ...metrics },
     measurement: { source: 'snapshot', asOf: at, commit, branch: 'main' },
@@ -186,7 +200,7 @@ describe('Quality snapshot and test scope', () => {
       },
     })
     expect(view.tone('1/2 门禁通过 通过 1 · 失败 1 · 跳过 1 · 未运行 1')).toBe('error')
-    expect(view.tone('87.5% 测试通过率 n=12')).toBe('brand')
+    expect(view.tone('87.5% 测试通过率 n=8')).toBe('brand')
     expect(view.tone('66.7% 逐文件覆盖达标 2/3')).toBe('error')
     expect(view.tone('70% 变异得分 break 80')).toBe('warn')
     expect(view.tone('3 存活')).toBe('warn')
@@ -213,6 +227,28 @@ describe('Quality snapshot and test scope', () => {
     expect(view.section('测试项与范围')).toContain('无单项记录')
     expect(view.section('测试项与范围')).toContain('跨平台原生兼容')
     expect(view.tone('未运行')).toBe('idle')
+  })
+
+  it('shows legacy failures, unavailable measurements and omitted files in the test view', () => {
+    const view = panel({
+      coverage: {
+        ...coverage,
+        perFile: {
+          total: 5,
+          passed: 2,
+          omittedFailures: 1,
+          failures: [
+            { path: 'src/no-data.ts', gaps: [{ metric: 'functions', actual: null, target: 95 }] },
+            { path: 'src/legacy.ts', gaps: [] },
+          ],
+        },
+      },
+    })
+    const section = view.section('代码覆盖率')
+    expect(section).toContain('src/no-data.ts · 函数 —')
+    expect(section).not.toContain('—%')
+    expect(section).toContain('src/legacy.ts · 未记录指标缺口')
+    expect(section).toContain('另有 1 个未达标文件未展开')
   })
 
   it('accepts scores at the threshold and limits a different project to its reported gate types', () => {
@@ -270,11 +306,181 @@ describe('Quality snapshot and test scope', () => {
       tests: { files: 2, total: 7, passed: null, failed: 1, skipped: 0, durationMs: 200 },
     })
     expect(legacy.section('代码覆盖率')).toContain('旧快照没有该数据')
-    expect(legacy.tone('— 测试通过率 n=7')).toBe('idle')
+    expect(legacy.tone('— 测试通过率 未采集')).toBe('idle')
     const zero = panel({
       tests: { files: 1, total: 1, passed: 0, failed: 1, skipped: 0, durationMs: 20 },
     })
     expect(zero.tone('0% 测试通过率 n=1')).toBe('brand')
+  })
+})
+
+it('shows the trusted and total requirement counts and withholds coverage for a partial cohort', () => {
+  const view = panel(
+    {},
+    {
+      evidence: {
+        ...makeTestMetrics().evidence,
+        evaluatedRequirements: 1,
+        requirementsToEvaluate: 2,
+        missingReportDigests: 1,
+        invalidReports: 1,
+        invalidLatestReports: 1,
+        requiredScenarios: 1,
+        requiredScenariosPassed: 1,
+        requiredScenarioRate: 100,
+        acceptanceCriteria: 1,
+        acceptanceCovered: 1,
+        acceptanceCoverage: 100,
+        positiveCovered: 1,
+        positiveCoverage: 100,
+        negativeCovered: 1,
+        negativeCoverage: 100,
+      },
+    },
+  )
+  const evidence = view.section('验收场景与验证证据')
+  expect(view.tone('— 必过场景通过覆盖率')).toBe('idle')
+  expect(view.tone('— 验收标准覆盖率')).toBe('idle')
+  expect(view.tone('— 有效负向对照覆盖率')).toBe('idle')
+  expect(evidence).not.toContain('100%')
+  expect(evidence).not.toContain('1/1')
+  expect(view.rows).toContain('有可信证据的需求数 / 全部应评估需求数 1/2')
+  expect(view.rows).toContain('报告 SHA-256 未采集 · 1')
+})
+
+function verificationFact(
+  reqId: string,
+  attemptNumber: number,
+  hasDigest: boolean,
+): VerificationReportFact {
+  const identity = {
+    attemptId: `${reqId}-${String(attemptNumber)}`,
+    reqId,
+    planVersion: 1,
+    requirementVersion: 1,
+    candidateSha256: commit,
+    attemptNumber,
+    workspaceSha256: 'b'.repeat(64),
+    project: 'ForgeLoop',
+  }
+  const verificationPlan = { scenarios: [{ scenario: 'release', required: true }] }
+  const reportJson = JSON.stringify({
+    ...identity,
+    verificationPlan,
+    scenarios: [{ scenario: 'release', status: 'pass' }],
+  })
+  return {
+    ...identity,
+    reportJson,
+    reportSha256: hasDigest ? createHash('sha256').update(reportJson).digest('hex') : '',
+    verifiedAt: at,
+    preparedStartedAt: null,
+    verdict: 'pass',
+    failureKind: '',
+  }
+}
+
+it('counts windowed evidence without falling back past a mismatched or missing latest digest', () => {
+  const evidence = computeVerificationEvidence({
+    reports: [
+      verificationFact('stable', 1, true),
+      verificationFact('regressed', 1, true),
+      {
+        ...verificationFact('regressed', 2, true),
+        verifiedAt: '2026-12-01T12:00:00Z',
+        reportSha256: '0'.repeat(64),
+      },
+      verificationFact('legacy', 1, false),
+      { ...verificationFact('before', 1, false), verifiedAt: '2026-11-30T00:00:00Z' },
+      {
+        ...verificationFact('after', 1, true),
+        verifiedAt: '2026-12-03T00:00:00Z',
+        reportSha256: '0'.repeat(64),
+      },
+    ],
+    from: new Date('2026-12-01T00:00:00Z'),
+    to: new Date('2026-12-02T00:00:00Z'),
+  })
+  expect(evidence).toMatchObject({
+    attemptsWithReport: 4,
+    validReports: 2,
+    invalidReports: 2,
+    missingReportDigests: 1,
+    reportHashMismatches: 1,
+    legacyReports: 1,
+    evaluatedRequirements: 1,
+    requirementsToEvaluate: 3,
+    invalidLatestReports: 2,
+    requiredScenarios: 1,
+    requiredScenariosPassed: 1,
+    requiredScenarioRate: null,
+  })
+  const traceIds = evidence.trace?.map((row) => row.attemptId) ?? []
+  expect(traceIds).not.toContain('before-1')
+  expect(traceIds).not.toContain('after-1')
+  expect(evidence.trace?.find((row) => row.attemptId === 'regressed-2')).toMatchObject({
+    valid: false,
+    required: null,
+    passed: null,
+  })
+})
+
+describe('Verification evidence wording', () => {
+  it.each([
+    {
+      translate: t,
+      evidenceTitle: '验收场景与验证证据',
+      count: '有可信证据的需求数 / 全部应评估需求数 1/2',
+      missing: '报告 SHA-256 未采集 · 1',
+      coverageLabel: '— 必过场景通过覆盖率',
+      digest: 'SHA-256 摘要已登记且与内容一致',
+      totals: '全部应评估需求数包含窗口内有验证尝试的所有需求',
+      oldReadable: '缺少摘要的旧报告仍可查阅',
+      coverageUnavailable: '任一需求的最新尝试缺少可信证据时，窗口覆盖率显示「—」',
+      legacyCount: '旧版报告 1',
+    },
+    {
+      translate: translator({ ...workbenchEn, ...metricsEvidenceEn }),
+      evidenceTitle: 'Acceptance scenarios and verification evidence',
+      count: 'Requirements with trusted evidence / all requirements to assess 1/2',
+      missing: 'Report SHA-256 Not collected · 1',
+      coverageLabel: '— Required scenario pass coverage',
+      digest: 'the recorded SHA-256 digest matches its contents',
+      totals: 'The total includes every requirement with a verification attempt in the window',
+      oldReadable: 'Older reports without a recorded digest remain available for inspection',
+      coverageUnavailable:
+        'Coverage for the window shows “—” when any latest attempt lacks trusted evidence',
+      legacyCount: 'Legacy-format reports 1',
+    },
+  ])('explains which requirements count when a latest report has no digest (%#)', (expected) => {
+    const evidence = computeVerificationEvidence({
+      reports: [
+        verificationFact('current', 1, true),
+        verificationFact('unanchored', 1, true),
+        verificationFact('unanchored', 2, false),
+      ],
+      from: null,
+      to: new Date('2026-12-02T00:00:00Z'),
+    })
+    expect(evidence).toMatchObject({
+      evaluatedRequirements: 1,
+      requirementsToEvaluate: 2,
+      missingReportDigests: 1,
+      requiredScenarioRate: null,
+    })
+    const view = panel({}, { evidence }, 'ForgeLoop', expected.translate)
+    expect(view.section(expected.evidenceTitle)).toContain(expected.totals)
+    expect(view.rows).toContain(expected.count)
+    expect(view.rows).toContain(expected.missing)
+    expect(view.tone(expected.coverageLabel)).toBe('idle')
+    for (const copy of [expected.digest, expected.oldReadable, expected.coverageUnavailable])
+      expect(view.text).toContain(copy)
+    expect(view.text).toContain('unanchored-1')
+    const legacy = { ...evidence }
+    delete legacy.missingReportDigests
+    expect(panel({}, { evidence: legacy }, 'ForgeLoop', expected.translate).rows).toContain(
+      expected.legacyCount,
+    )
   })
 })
 
@@ -466,7 +672,7 @@ describe('Verification evidence and delivery', () => {
     expect(view.tone('1 身份不一致')).toBe('error')
     expect(view.section('验收场景与验证证据')).toContain('身份不符字段: candidate×1')
     expect(view.tone('1 复用疑点数')).toBe('error')
-    expect(view.tone('1 重复副作用次数')).toBe('idle')
+    expect(view.tone('1 重复副作用次数')).toBe('error')
     expect(view.section('测试项、测试范围及度量方法')).toContain('故障注入真实记录导入')
     expect(view.section('测试项、测试范围及度量方法')).not.toContain('交付审计台账')
   })
@@ -561,4 +767,22 @@ describe('Verification evidence and delivery', () => {
     expect(text).toContain('invalid · wrong SHA · invalid.json')
     expect(text).not.toMatch(/NaN|Infinity/)
   })
+})
+
+it('shows only observed counts next to each fault rate and leaves old sample counts unknown', () => {
+  const fault = {
+    ...makeTestMetrics().faultInjection,
+    records: 5,
+    detectionRate: 50,
+    recoveryCorrectRate: 100,
+  }
+  const view = panel(
+    {},
+    { faultInjection: { ...fault, detectionSamples: 2, recoveryCorrectSamples: 3 } },
+  )
+  expect(view.text).toContain('50% 故障检出率 n=2')
+  expect(view.text).toContain('100% 恢复正确率 n=3')
+  const old = panel({}, { faultInjection: fault })
+  expect(old.text).not.toContain('故障检出率 n=5')
+  expect(old.text).not.toContain('恢复正确率 n=5')
 })

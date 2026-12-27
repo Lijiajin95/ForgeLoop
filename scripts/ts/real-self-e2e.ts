@@ -38,7 +38,7 @@ import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/creden
 import { asyncResult } from './support/runtime.ts'
 import {
   REQUIREMENT,
-  REQUIREMENT_DOC,
+  writeSelfBaseline,
   archiveSuccessorEvidence,
   archiveSummaryArtifacts,
   archivedArtifactProblems,
@@ -156,6 +156,11 @@ const AGENT_MODEL =
   ''
 
 const PROJECT = 'm1-self'
+const SELF_ENGINEERING_FACTS = [
+  '插件源码位于 packages/forgeloop/src/，行为测试位于 packages/forgeloop/tests/，使用 TypeScript 与 Vitest。',
+  '需求已指定任务测试命令。每个任务的 test_command 均使用 ["node","scripts/m1-check.mjs"]，在项目根目录运行。',
+  '按需求限定的文件范围交付。测试入口由验收环境提供，不需要增改根目录清单、依赖或测试脚本。',
+]
 const COORDINATOR_PROFILE = 'm1-self-coordinator'
 const HEADLESS_PROFILE = 'm1-self-headless'
 const TARGET_PROFILE = 'm1-self-target'
@@ -170,6 +175,7 @@ const OWNER = 'm1-self-agent'
  * junction，结束后移除，避免被复制进候选构建目录。
  */
 const CHECK_SCRIPT = `#!/usr/bin/env node
+import { selfCheckTargets } from './ts/real-self-scope.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -214,7 +220,9 @@ if (!existsSync(link)) {
 let code = 0
 try {
   execFileSync(process.execPath, [tsc, '-p', 'packages/forgeloop/tsconfig.json', '--noEmit'], { cwd, stdio: 'inherit' })
-  execFileSync(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run', 'tests/coordinator-stall.test.ts', '--reporter=default'], {
+  const tests = selfCheckTargets(cwd, dirname(deps))
+  console.log('[m1-check] ' + JSON.stringify(tests))
+  execFileSync(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run', ...tests, '--reporter=default'], {
     cwd: join(cwd, 'packages', 'forgeloop'),
     stdio: 'inherit',
   })
@@ -571,15 +579,6 @@ function allowRequirementCheckScriptScope(project: string): void {
   writeFileSync(path, addCheckScriptActiveRoot(readFileSync(path, 'utf8')), 'utf8')
 }
 
-function writeBaseline(project: string): void {
-  mkdirSync(join(project, 'docs'), { recursive: true })
-  mkdirSync(join(project, 'scripts'), { recursive: true })
-  writeFileSync(join(project, 'docs', 'm1-self-requirement.md'), REQUIREMENT_DOC, 'utf8')
-  writeFileSync(join(project, 'scripts', 'm1-check.mjs'), CHECK_SCRIPT, 'utf8')
-  writeFileSync(join(project, 'scripts', 'm1-package.mjs'), PACKAGE_SCRIPT, 'utf8')
-  allowRequirementCheckScriptScope(project)
-}
-
 /** 基线文件先提交，保证需求提交时项目干净、候选 diff 只含模型改动。 */
 function commitBaseline(project: string): string {
   const added = runCommand(GIT, ['add', '-A'], { cwd: project })
@@ -656,6 +655,7 @@ function writeCoordinatorConfig(paths: Paths): void {
     project: PROJECT,
     projectPath: paths.project,
     recordsRoot: paths.recordsRoot,
+    engineeringFacts: SELF_ENGINEERING_FACTS,
     businessContextDoc: '.cache/forgeloop/business-context.md',
     pollSeconds: 2,
     owner: OWNER,
@@ -744,6 +744,7 @@ function writeTargetConfig(paths: Paths): void {
     project: TARGET_ID,
     projectPath: paths.project,
     recordsRoot: join(paths.targetDir, 'records'),
+    engineeringFacts: SELF_ENGINEERING_FACTS,
     pollSeconds: 2,
     owner: TARGET_ID,
     autoAdvance: true,
@@ -1753,7 +1754,11 @@ function prepareRun(
   linkDependencies(ROOT, recordsProjectRoot)
   linkDependencies(ROOT, paths.project)
   const workspace = prepareSelfWorkspace(ROOT, paths.project)
-  writeBaseline(paths.project)
+  writeSelfBaseline(paths.project, recordsProjectRoot, {
+    check: CHECK_SCRIPT,
+    pack: PACKAGE_SCRIPT,
+  })
+  allowRequirementCheckScriptScope(paths.project)
   summary['baselineCommit'] = commitBaseline(paths.project)
 
   log('构建当前插件 tarball，并准备隔离的协调/提交 profile')

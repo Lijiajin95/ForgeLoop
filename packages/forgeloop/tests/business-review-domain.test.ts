@@ -261,6 +261,84 @@ describe('business review coverage validation', () => {
     ).toContain(`业务终审验收标准证据无法在验证输出中核对：${CRITERION}`)
   })
 
+  it.each([
+    { output: '', evidence: 'exit_code: 0', exitCode: 0, ok: false },
+    { output: 'exit_code: 0', evidence: 'exit_code: 0', exitCode: 0, ok: false },
+    { output: 'handler=owner', evidence: 'handler=system exit_code: 0', exitCode: 0, ok: false },
+    { output: 'handler=owner', evidence: 'handler=owner', exitCode: 1, ok: false },
+    { output: 'handler=owner', evidence: 'handler=owner', exitCode: null, ok: false },
+    { output: 'handler=owner', evidence: 'handler=owner', exitCode: 0, ok: true },
+  ])(
+    'binds structured acceptance to observed output from a successful positive check: %o',
+    ({ output, evidence, exitCode, ok }) => {
+      const parsed = parseBusinessReview(
+        review({
+          points: [{ id: 'BP-1', status: 'pass', evidence: OUTPUT, commands: ['smoke'] }],
+          acceptance: [
+            {
+              id: 'AC-1',
+              criterion: 'Show the actual handler',
+              status: 'pass',
+              evidence,
+              commands: ['read'],
+            },
+          ],
+        }),
+      )
+      const issues = validateBusinessReview({
+        scenarios: [],
+        acceptanceCriteria: [],
+        businessPoints: [{ id: 'BP-1' }],
+        acceptanceItems: [{ id: 'AC-1' }],
+        review: parsed,
+        runs: [...runs, { label: 'read', output, exitCode }],
+      })
+      if (ok) expect(issues).toEqual([])
+      else expect(issues).toEqual(['业务终审验收项证据无法在验证输出中核对：AC-1'])
+    },
+  )
+
+  it('does not treat a false assertion followed by an exit status as a silent receipt', () => {
+    const parsed = parseBusinessReview(
+      review({
+        acceptance: [
+          {
+            criterion: CRITERION,
+            status: 'pass',
+            evidence: 'invented result exit_code: 0',
+            commands: ['smoke'],
+          },
+        ],
+      }),
+    )
+    for (const output of ['', 'different observed result']) {
+      const issues = validateBusinessReview({
+        scenarios: [],
+        acceptanceCriteria: [CRITERION],
+        review: parsed,
+        runs: [{ label: 'smoke', output, exitCode: 0 }],
+      })
+      expect(issues).toHaveLength(1)
+    }
+  })
+
+  it('refuses a silent success receipt for a command with actual output', () => {
+    const parsed = parseBusinessReview(
+      review({
+        acceptance: [
+          { criterion: CRITERION, status: 'pass', evidence: 'exitCode: 0', commands: ['smoke'] },
+        ],
+      }),
+    )
+    const issues = validateBusinessReview({
+      scenarios: [],
+      acceptanceCriteria: [CRITERION],
+      review: parsed,
+      runs: [{ label: 'smoke', output: OUTPUT, exitCode: 0 }],
+    })
+    expect(issues).toHaveLength(1)
+  })
+
   it('accepts exit-code evidence for silent successful commands', () => {
     const silent = parseBusinessReview(
       review({

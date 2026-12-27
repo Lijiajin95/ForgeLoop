@@ -302,6 +302,23 @@ describe('control names and dependency links', () => {
     expect(outcome.results[0]).toMatchObject({ applied: true, exitCode: 1 })
   })
 
+  it('isolates Git metadata and links dependencies even with a dot suffix', async () => {
+    const { root, ws } = await workspace()
+    mkdirSync(join(ws, 'node_modules', 'kept'), { recursive: true })
+    writeFileSync(join(ws, 'node_modules', 'kept', 'index.js'), 'module.exports = 2\n', 'utf8')
+    writeFileSync(join(ws, '.git', 'source-only'), 'private metadata')
+    const outcome = await execute({ root, ws: `${ws}/.` })
+    expect(outcome.issues).toEqual([])
+    const controlDir = requireValue(outcome.results[0]).controlDir
+    const modules = join(controlDir, 'node_modules')
+    expect(existsSync(join(controlDir, '.git', 'source-only'))).toBe(false)
+    expect(existsSync(join(ws, '.git', 'source-only'))).toBe(true)
+    expect(lstatSync(modules).isSymbolicLink()).toBe(true)
+    expect(realpathSync(modules)).toBe(realpathSync(join(ws, 'node_modules')))
+    expect(existsSync(join(modules, 'kept', 'index.js'))).toBe(true)
+    expect(outcome.results[0]).toMatchObject({ applied: true, exitCode: 1 })
+  })
+
   it('preserves dependencies created in the control directory before linking', async () => {
     const { root, ws } = await workspace()
     mkdirSync(join(ws, 'node_modules'))

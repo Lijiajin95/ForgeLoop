@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
-import { resolveConfig } from '../src/config.js'
+import { resolveConfig, workspaceDir } from '../src/config.js'
 import { stringFieldOf } from './support/runtime.js'
 
 let dir = ''
@@ -303,6 +303,54 @@ function seedRequest(reqId: string, action: string) {
 }
 
 describe('runtime service recovery and admission boundaries', () => {
+  it('preserves the revised queue entry and its workspace when an old advance is interrupted', () => {
+    const config = { ...runtime.config, autoAdvance: true }
+    runtime.close()
+    runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    const reqId = 'revised'
+    seedTask(reqId)
+    runtime.requirementQueue.enqueue({ requirementId: reqId, project: config.project })
+    expect(runtime.intakeQueuedRequirement()).toBe(reqId)
+    seedRequest(reqId, 'advance')
+    expect(runtime.repo.claimNextRequest('old-session', runtime.now())?.reqId).toBe(reqId)
+    const path = workspaceDir(config, reqId, 1, 'query')
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'partial'), 'pending work')
+    expect(runtime.revise({ reqId, text: '新的检索目标', by: 'owner', source: 'test' }).ok).toBe(
+      true,
+    )
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    const recovered = runtime.recoverInterrupted()
+    expect(recovered.discardedWorkspaces).toEqual([])
+    expect(readFileSync(join(path, 'partial'), 'utf8')).toBe('pending work')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
+    expect(runtime.intakeQueuedRequirement()).toBe(reqId)
+    expect(runtime.repo.activeRequests(config.project)).toMatchObject([
+      { action: 'analyze', reqId },
+    ])
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+  })
+
+  it('requeues an in-flight requirement for its latest revision after the previous slot closes', () => {
+    const config = { ...runtime.config, autoAdvance: true }
+    runtime.close()
+    runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    seedTask('q')
+    runtime.requirementQueue.enqueue({ requirementId: 'q', project: config.project })
+    expect(runtime.intakeQueuedRequirement()).toBe('q')
+    expect(runtime.revise({ reqId: 'q', text: '修改一次', by: 'owner', source: 'test' }).ok).toBe(
+      true,
+    )
+    expect(runtime.revise({ reqId: 'q', text: '修改两次', by: 'owner', source: 'test' }).ok).toBe(
+      true,
+    )
+    expect(runtime.intakeQueuedRequirement()).toBe('q')
+    expect(runtime.repo.activeRequests(config.project)).toMatchObject([
+      { action: 'analyze', reqId: 'q' },
+    ])
+    expect(runtime.requirementQueue.pending()).toEqual([])
+  })
+
   it('retains an admitted slot and an open verification issue, then skips unready queue entries', () => {
     const config = { ...runtime.config, autoAdvance: true }
     runtime.close()
@@ -524,5 +572,58 @@ describe('runtime service recovery and admission boundaries', () => {
         check: null,
       },
     })
+  })
+})
+
+describe('stopped and interrupted requests', () => {
+  it('does not restart a queued requirement while a stop is active', () => {
+    const reqId = 'stopped-queue'
+    requestWithAnalysis(reqId)
+    expect(runtime.stop({ reqId, by: 'fixture', reason: '暂停' }).ok).toBe(true)
+    expect(runtime.analysisQueue.enqueue(reqId)).toMatchObject({
+      ok: true,
+      data: { reqId, started: false },
+    })
+    expect(runtime.requirementQueue.pending()).toEqual([])
+    expect(runtime.requirementQueue.inFlight()).toBeNull()
+    expect(runtime.repo.requestsFor(reqId)).toEqual([])
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
+  })
+
+  it('does not replay interrupted requests for missing, terminal or stopped requirements', () => {
+    const reqIds = ['terminal', 'stopped']
+    for (const reqId of reqIds) {
+      seedTask(reqId)
+      mkdirSync(workspaceDir(runtime.config, reqId, 1, 'query'), { recursive: true })
+    }
+    const terminalRequest = seedRequest('terminal', 'advance')
+    expect(runtime.repo.claimNextRequest('old-host', runtime.now())?.requestId).toBe(
+      terminalRequest.requestId,
+    )
+    runtime.cancel({ reqId: 'terminal', by: 'fixture', reason: '结束' })
+    const stoppedRequest = seedRequest('stopped', 'advance')
+    expect(runtime.repo.claimNextRequest('old-host', runtime.now())?.requestId).toBe(
+      stoppedRequest.requestId,
+    )
+    expect(runtime.stop({ reqId: 'stopped', by: 'fixture', reason: '保留现场' }).ok).toBe(true)
+    const ghostRequest = seedRequest('ghost', 'analyze')
+    expect(runtime.repo.claimNextRequest('old-host', runtime.now())?.requestId).toBe(
+      ghostRequest.requestId,
+    )
+    const recovery = runtime.recoverInterrupted(runtime.now())
+    expect(recovery.interruptedRequests.sort()).toEqual(
+      [terminalRequest.requestId, stoppedRequest.requestId, ghostRequest.requestId].sort(),
+    )
+    expect(recovery.discardedWorkspaces).toEqual([])
+    for (const reqId of reqIds)
+      expect(existsSync(workspaceDir(runtime.config, reqId, 1, 'query'))).toBe(true)
+    expect(runtime.repo.getRequirement('terminal')?.status).toBe('cancelled')
+    expect(runtime.repo.getRequirement('stopped')).toMatchObject({
+      status: 'blocked',
+      blockedReason: '停止请求：保留现场（fixture）',
+    })
+    expect(runtime.repo.activeStop('stopped')?.settledAt).toBe('')
+    for (const reqId of ['terminal', 'stopped', 'ghost'])
+      expect(runtime.repo.requestsFor(reqId)).toMatchObject([{ state: 'failed' }])
   })
 })

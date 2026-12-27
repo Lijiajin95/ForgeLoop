@@ -1425,14 +1425,24 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     agentNote: string,
   ): { state: 'block'; detail: string; blocking: string[] } | null {
     const byLabel = new Map(snapshot.runs.map((run) => [run.label, run]))
-    const missing = plan.scenarios
-      .flatMap((scenario) => scenario.checks ?? [])
-      .filter((check) => !byLabel.has(check.label))
-      .map((check) => check.label)
+    const checks = plan.scenarios.flatMap((scenario) => scenario.checks ?? [])
+    const missing = checks.filter((check) => !byLabel.has(check.label)).map((check) => check.label)
     if (missing.length > 0) {
       const refused = snapshot.rejections ? `本轮工具拒绝：${snapshot.rejections.join('、')}；` : ''
       const note = agentNote === '' ? '' : `；测试 Agent 结论：${agentNote}`
       const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}；${toolActivity}${note}`
+      return { state: 'block', detail, blocking: [detail] }
+    }
+    const command = this.deps.config.devPrecheckCommand
+    const expected = JSON.stringify(command)
+    const mismatch = checks.find(
+      (check) =>
+        command.length > 0 &&
+        JSON.stringify(check.argv) === expected &&
+        JSON.stringify(byLabel.get(check.label)?.argv) !== expected,
+    )
+    if (mismatch) {
+      const detail = `命令与验证计划不一致：${mismatch.label}`
       return { state: 'block', detail, blocking: [detail] }
     }
     if (snapshot.runs.some((run) => run.aborted)) {
@@ -1483,6 +1493,15 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     session: AgentSession
     signal: AbortSignal
   }): Promise<{ ok: true; plan: VerificationPlan } | { ok: false; detail: string }> {
+    if (!needsExecutionPreparation(input.plan)) {
+      writeFileSync(
+        join(input.dir, 'verification-plan.json'),
+        `${JSON.stringify(input.plan, null, 2)}\n`,
+        'utf8',
+      )
+      const issue = engineeringCheckIssue(input.plan, this.deps.config.devPrecheckCommand)
+      return issue === null ? { ok: true, plan: input.plan } : { ok: false, detail: issue }
+    }
     const priorFailures = this.previousVerificationIssues(input.reqId, input.taskPlan, {
       candidateSha256: input.candidateSha256,
     })
@@ -1585,43 +1604,34 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     if (!prepared.ok) return prepared.result
     const { dir, workspace, workspaceSha256, workspaceHead, attempt } = prepared
     const verificationSession = input.verification
-    let verificationPlan = verificationSession.plan
-    if (needsExecutionPreparation(verificationPlan)) {
-      const prep = await this.prepareVerificationPlan({
+    const prep = await this.prepareVerificationPlan({
+      reqId: input.reqId,
+      analysis: input.analysis,
+      plan: verificationSession.plan,
+      taskPlan: input.plan,
+      candidateSha256: input.candidate.candidateSha256,
+      workspace,
+      dir,
+      session: verificationSession.session,
+      signal: input.signal,
+    })
+    if (!prep.ok) {
+      return this.recordBlockedAttempt({
         reqId: input.reqId,
-        analysis: input.analysis,
-        plan: verificationPlan,
-        taskPlan: input.plan,
-        candidateSha256: input.candidate.candidateSha256,
-        workspace,
+        plan: input.plan,
+        verificationPlan: verificationSession.plan,
+        candidate: input.candidate,
+        workspaceSha256,
         dir,
-        session: verificationSession.session,
-        signal: input.signal,
+        attempt,
+        sessionId: verificationSession.sessionId,
+        detail: prep.detail,
+        blocking: [prep.detail],
+        failureKind: 'test_error',
+        runs: [],
       })
-      if (!prep.ok) {
-        return this.recordBlockedAttempt({
-          reqId: input.reqId,
-          plan: input.plan,
-          verificationPlan,
-          candidate: input.candidate,
-          workspaceSha256,
-          dir,
-          attempt,
-          sessionId: verificationSession.sessionId,
-          detail: prep.detail,
-          blocking: [prep.detail],
-          failureKind: 'test_error',
-          runs: [],
-        })
-      }
-      verificationPlan = prep.plan
-    } else {
-      writeFileSync(
-        join(dir, 'verification-plan.json'),
-        `${JSON.stringify(verificationPlan, null, 2)}\n`,
-        'utf8',
-      )
     }
+    const verificationPlan = prep.plan
     const planChangeBlock = this.recordVerificationPlanChange({
       dir,
       attempt,

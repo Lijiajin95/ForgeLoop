@@ -641,6 +641,61 @@ describe('legacy verification commands and controls', () => {
 })
 
 describe('legacy verification public interface facts', () => {
+  it('blocks an already executable plan that omits the configured precheck before sending a turn', async () => {
+    devPrecheckCommand = ['node', 'scripts/ts/dev-precheck.ts']
+    verification = buildVerification()
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithChecks)
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('缺少工程静态门禁')
+    expect(prompts).toEqual([])
+    expect(recorded).toMatchObject([{ verdict: 'block' }])
+    expect(businessReviews).toEqual([])
+  })
+
+  it('rejects a successful receipt with the precheck label but different arguments', async () => {
+    devPrecheckCommand = check.argv
+    verification = buildVerification()
+    snapshot = {
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00Z',
+      runs: [runRecord({ argv: ['node', '-e', 'void 0'] })],
+    }
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithChecks)
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('命令与验证计划不一致：check-1')
+    expect(recorded).toMatchObject([{ verdict: 'block' }])
+    expect(businessReviews).toEqual([])
+  })
+
+  it('preserves positive static receipts for an existing plan', async () => {
+    devPrecheckCommand = check.argv
+    verification = buildVerification()
+    state.controls = JSON.stringify({
+      controls: [
+        {
+          label: 'check-1',
+          patch: 'verification/controls/fault.patch',
+          expected_failure_output: 'marker-missing',
+        },
+      ],
+    })
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithChecks)
+    expect(outcome.state, outcome.detail).toBe('pass')
+    expect(businessReviews).toMatchObject([{ verdict: 'pass' }])
+  })
+
   it('prepares commands from package scripts and a bin map, then passes business review', async () => {
     state.packageJson = JSON.stringify({
       name: 'demo',

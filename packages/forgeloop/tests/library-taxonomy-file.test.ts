@@ -2,7 +2,12 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
+import { parseLibraryEntry } from '../src/domain/library.js'
+import {
+  applicableLibraryEntries,
+  loadTaxonomy,
+  saveTaxonomy,
+} from '../src/runtime/library-taxonomy.js'
 
 function project(): string {
   return mkdtempSync(join(tmpdir(), 'forgeloop-taxonomy-file-'))
@@ -40,4 +45,56 @@ describe('library taxonomy file handling', () => {
     )
     expect(leftovers).toEqual([])
   })
+})
+
+it.each<[string, string, string[]]>([
+  [
+    '历史对比',
+    '历史数据对比',
+    [
+      'metrics.reliability',
+      'rules.reliability-measurement-point',
+      'rules.reliability-trend-append-only',
+    ],
+  ],
+  [
+    '部署门禁',
+    '部署前门禁',
+    [
+      'rules.auto-deployment-prerequisites',
+      'rules.data-scope-requires-restore-point',
+      'rules.deployment-gate-before-apply',
+      'rules.installable-delivery',
+    ],
+  ],
+])('selects the same applicable rules for %s and %s', (short, long, expected) => {
+  const dir = project()
+  writeFileSync(join(dir, 'package.json'), '{"name":"forgeloop-workspace"}')
+  const taxonomy = loadTaxonomy(dir)
+  const entries = taxonomy.assignments.map(({ entryId }) =>
+    parseLibraryEntry(
+      `<!-- library\n${JSON.stringify({
+        id: entryId,
+        title: entryId,
+        topics: [entryId],
+        summary: entryId,
+        updatedAt: '2026-12-26',
+        status: entryId === 'metrics.reliability' ? 'draft' : 'confirmed',
+        source: 'user:fixture',
+      })}\n-->\nfixture`,
+      '',
+    ),
+  )
+  for (const term of [short, long]) {
+    const selected = applicableLibraryEntries(entries, taxonomy, term)
+    expect(selected.map(({ id }) => id).sort()).toEqual(expected)
+    if (term === '历史数据对比')
+      expect(selected.find((e) => e.id === 'metrics.reliability')?.status).toBe('draft')
+  }
+  const retired = entries.map((e) =>
+    e.id === 'metrics.reliability' ? { ...e, status: 'superseded' as const } : e,
+  )
+  expect(
+    applicableLibraryEntries(retired, taxonomy, '历史数据对比').map((e) => e.id),
+  ).not.toContain('metrics.reliability')
 })

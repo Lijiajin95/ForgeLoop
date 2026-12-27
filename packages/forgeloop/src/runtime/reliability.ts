@@ -1,3 +1,7 @@
+import {
+  architectureSyncStatus,
+  type ArchitectureSyncStatus,
+} from '../records/architecture-mainline.js'
 import { architectureP1View, type ArchitectureP1View } from './architecture-p1-view.js'
 import type { ArchitectureObservationView } from '../domain/architecture-observations.js'
 import { architectureCommitSha } from '../records/architecture-metrics.js'
@@ -180,7 +184,12 @@ export interface FailureStageCount {
   readonly previous: number
 }
 
+function syncField(architectureSync: ArchitectureSyncStatus | undefined) {
+  return architectureSync === undefined ? {} : { architectureSync }
+}
+
 export interface ReliabilityHistoryView {
+  readonly architectureSync?: ArchitectureSyncStatus | undefined
   readonly architectureHead?: string
   readonly architectureObservations?: readonly ArchitectureObservationView[]
   readonly architectureP1?: ArchitectureP1View
@@ -218,6 +227,31 @@ export interface ReliabilityReportView {
   readonly scenarioCoverage: readonly DispatchCount[]
   readonly testMetrics: TestMetricsView
   readonly warnings: readonly string[]
+}
+
+function windowBoundsOf(
+  window: ReliabilityWindow,
+  range: ReliabilityWindowRange,
+): ReliabilityReportView['window'] {
+  return { key: window, from: range.from?.toISOString() ?? null, to: range.to.toISOString() }
+}
+
+function previousWindowBounds(range: ReliabilityWindowRange): ReliabilityWindowRange | null {
+  const previous = previousWindow({
+    from: range.from?.toISOString() ?? null,
+    to: range.to.toISOString(),
+  })
+  return previous ? { from: new Date(previous.from), to: new Date(previous.to) } : null
+}
+
+function windowBucketOf(
+  at: string,
+  range: ReliabilityWindowRange,
+  previous: ReliabilityWindowRange | null,
+): 'current' | 'previous' | null {
+  if (withinWindow(at, range.from, range.to)) return 'current'
+  if (previous && withinWindow(at, previous.from, previous.to)) return 'previous'
+  return null
 }
 
 type SnapshotRead =
@@ -366,10 +400,10 @@ export class ReliabilityDashboard {
     const snapshots = this.snapshotHistory()
     const architecture = this.repository.architectureMetrics.history(this.project)
     const architectureHead = architectureCommitSha(head) ? head : undefined
-    const observationRange = reliabilityWindowRange(window, now)
+    const liveRange = reliabilityWindowRange(window, now)
     const observationWindow = {
-      from: observationRange.from?.toISOString() ?? null,
-      to: observationRange.to.toISOString(),
+      from: liveRange.from?.toISOString() ?? null,
+      to: liveRange.to.toISOString(),
       commit: architectureHead ?? null,
     }
     const observationStore = this.repository.architectureObservations
@@ -387,6 +421,7 @@ export class ReliabilityDashboard {
       architectureHead !== undefined ||
       architectureObservations.some(({ state }) => state !== 'missing')
     const architectureP1 = architectureP1View(this.repository, this.project)
+    const architectureSync = architectureSyncStatus(this.repository.architectureP1.db, this.project)
     const previousRevision = this.revisionOf(facts, measurement)
     const revision = this.architectureRevision({
       previousRevision,
@@ -394,6 +429,7 @@ export class ReliabilityDashboard {
       architecture,
       architectureObservations,
       architectureP1,
+      architectureSync,
       window,
     })
     const dev = this.devMetricsOf(window, range)
@@ -408,15 +444,10 @@ export class ReliabilityDashboard {
       interventions: deliveryStore.interventions(),
     })
     const verificationReports = this.repository.reliabilityVerificationReports(this.project)
-    const liveRange = reliabilityWindowRange(window, now)
     const containerRuns = this.containerRuns(liveRange)
     const testMetrics: TestMetricsView = {
       ...(containerRuns === undefined ? {} : { containerRuns }),
-      window: {
-        key: window,
-        from: liveRange.from?.toISOString() ?? null,
-        to: liveRange.to.toISOString(),
-      },
+      window: windowBoundsOf(window, liveRange),
       verification: computeVerificationMetrics({
         facts: this.repository.devMetricFacts(this.project),
         from: liveRange.from,
@@ -455,13 +486,7 @@ export class ReliabilityDashboard {
         now: asOf,
         weeks: 8,
       }),
-      recentEvents: this.recentEvents({
-        verifications: facts.verifications,
-        deployments: facts.deployments,
-        opsEvents: facts.opsEvents,
-        from: range.from,
-        to: asOf,
-      }),
+      recentEvents: this.recentEvents(facts, range.from, asOf),
     }
     const warnings = this.warnings(snapshot, runtime, measurement)
     return {
@@ -473,14 +498,11 @@ export class ReliabilityDashboard {
         .digest('hex')
         .slice(0, 16),
       measurement,
-      window: {
-        key: window,
-        from: range.from?.toISOString() ?? null,
-        to: range.to.toISOString(),
-      },
+      window: windowBoundsOf(window, range),
       snapshot,
       runtime,
       history: {
+        ...syncField(architectureSync),
         ...(hasObservations ? { architectureObservations } : {}),
         ...(architectureP1 === null ? {} : { architectureP1 }),
         ...(architectureHead === undefined ? {} : { architectureHead }),
@@ -506,9 +528,11 @@ export class ReliabilityDashboard {
     readonly architecture: readonly ArchitectureCommitPoint[]
     readonly architectureObservations: readonly ArchitectureObservationView[]
     readonly architectureP1: ArchitectureP1View | null
+    readonly architectureSync: ArchitectureSyncStatus | undefined
     readonly window: ReliabilityWindow
   }): string {
     const observed =
+      input.architectureSync !== undefined ||
       input.architectureHead !== undefined ||
       input.architectureObservations.some(({ state }) => state !== 'missing')
     if (input.architecture.length === 0 && !observed && input.architectureP1 === null)
@@ -516,6 +540,7 @@ export class ReliabilityDashboard {
     return createHash('sha256')
       .update(input.previousRevision)
       .update(input.architectureHead ?? '')
+      .update(input.architectureSync ? JSON.stringify(input.architectureSync) : '')
       .update(JSON.stringify(input.architecture))
       .update(observationRevision(input.architectureObservations, input.window))
       .update(JSON.stringify(input.architectureP1))
@@ -527,11 +552,7 @@ export class ReliabilityDashboard {
     window: ReliabilityWindow,
     range: ReturnType<typeof reliabilityWindowRange>,
   ): DevMetricsView {
-    const bounded = {
-      key: window,
-      from: range.from?.toISOString() ?? null,
-      to: range.to.toISOString(),
-    }
+    const bounded = windowBoundsOf(window, range)
     const facts = this.repository.devMetricFacts(this.project)
     const current = computeDevMetrics({
       facts,
@@ -555,21 +576,12 @@ export class ReliabilityDashboard {
 
   private scenarioCoverageOf(range: ReliabilityWindowRange): readonly DispatchCount[] {
     const reports = this.repository.scenarioReports(this.project)
-    const previousRange = previousWindow({
-      from: range.from?.toISOString() ?? null,
-      to: range.to.toISOString(),
-    })
-    const previousBounds = previousRange
-      ? { from: new Date(previousRange.from), to: new Date(previousRange.to) }
-      : null
+    const previousBounds = previousWindowBounds(range)
     const totals = { total: 0, passed: 0, executed: 0, attempts: 0 }
     const previous = { total: 0, passed: 0, executed: 0, attempts: 0 }
     for (const report of reports) {
-      const target = withinWindow(report.at, range.from, range.to)
-        ? totals
-        : previousBounds && withinWindow(report.at, previousBounds.from, previousBounds.to)
-          ? previous
-          : null
+      const bucket = windowBucketOf(report.at, range, previousBounds)
+      const target = bucket === 'current' ? totals : bucket === 'previous' ? previous : null
       if (!target) continue
       target.attempts += 1
       for (const scenario of report.scenarios) {
@@ -589,25 +601,15 @@ export class ReliabilityDashboard {
 
   private dispatchOf(range: ReliabilityWindowRange): readonly DispatchCount[] {
     const facts = this.repository.dispatchFacts(this.project)
-    const previousRange = previousWindow({
-      from: range.from?.toISOString() ?? null,
-      to: range.to.toISOString(),
-    })
-    const previousBounds = previousRange
-      ? { from: new Date(previousRange.from), to: new Date(previousRange.to) }
-      : null
+    const previousBounds = previousWindowBounds(range)
     const count = (predicate: (fact: { source: string; state: string; at: string }) => boolean) => {
       let current = 0
       let previous = 0
       for (const fact of facts) {
-        if (withinWindow(fact.at, range.from, range.to) && predicate(fact)) current += 1
-        else if (
-          previousBounds &&
-          withinWindow(fact.at, previousBounds.from, previousBounds.to) &&
-          predicate(fact)
-        ) {
-          previous += 1
-        }
+        if (!predicate(fact)) continue
+        const bucket = windowBucketOf(fact.at, range, previousBounds)
+        if (bucket === 'current') current += 1
+        else if (bucket === 'previous') previous += 1
       }
       return { current, previous }
     }
@@ -615,10 +617,9 @@ export class ReliabilityDashboard {
     let resumeCurrent = 0
     let resumePrevious = 0
     for (const at of resumed) {
-      if (withinWindow(at, range.from, range.to)) resumeCurrent += 1
-      else if (previousBounds && withinWindow(at, previousBounds.from, previousBounds.to)) {
-        resumePrevious += 1
-      }
+      const bucket = windowBucketOf(at, range, previousBounds)
+      if (bucket === 'current') resumeCurrent += 1
+      else if (bucket === 'previous') resumePrevious += 1
     }
     const total = count(() => true)
     return [
@@ -640,21 +641,12 @@ export class ReliabilityDashboard {
   ): readonly FailureStageCount[] {
     const current = new Map<string, number>()
     const previous = new Map<string, number>()
-    const previousRange = previousWindow({
-      from: range.from?.toISOString() ?? null,
-      to: range.to.toISOString(),
-    })
+    const previousBounds = previousWindowBounds(range)
     for (const round of rounds) {
-      const at = new Date(round.occurredAt)
-      if (!Number.isFinite(at.getTime())) continue
-      if (withinWindow(round.occurredAt, range.from, range.to)) {
-        current.set(round.stage, (current.get(round.stage) ?? 0) + 1)
-      } else if (
-        previousRange &&
-        withinWindow(round.occurredAt, new Date(previousRange.from), new Date(previousRange.to))
-      ) {
+      const bucket = windowBucketOf(round.occurredAt, range, previousBounds)
+      if (bucket === 'current') current.set(round.stage, (current.get(round.stage) ?? 0) + 1)
+      else if (bucket === 'previous')
         previous.set(round.stage, (previous.get(round.stage) ?? 0) + 1)
-      }
     }
     const stages = new Set([...current.keys(), ...previous.keys()])
     return [...stages]
@@ -984,9 +976,10 @@ export class ReliabilityDashboard {
 
   private async snapshotView(now: Date, head?: string | null): Promise<ReliabilitySnapshotView> {
     const read = this.readSnapshot()
-    if (read.kind === 'missing') {
+    if (read.kind === 'missing' || read.kind === 'invalid') {
+      const error = read.kind === 'invalid' ? read.error : ''
       return {
-        availability: 'missing',
+        availability: read.kind === 'invalid' ? 'invalid' : 'missing',
         path: this.snapshotPath,
         generatedAt: '',
         commit: '',
@@ -1005,33 +998,8 @@ export class ReliabilityDashboard {
         provenance: null,
         environment: null,
         stability: null,
-        error: '',
-        warnings: [],
-      }
-    }
-    if (read.kind === 'invalid') {
-      return {
-        availability: 'invalid',
-        path: this.snapshotPath,
-        generatedAt: '',
-        commit: '',
-        branch: '',
-        dirty: false,
-        behindCommits: null,
-        ageSeconds: null,
-        packageVersion: '',
-        gates: [],
-        tests: null,
-        coverage: null,
-        keyCoverage: null,
-        mutation: null,
-        budgets: null,
-        suppressions: 0,
-        provenance: null,
-        environment: null,
-        stability: null,
-        error: read.error,
-        warnings: [read.error],
+        error,
+        warnings: read.kind === 'invalid' ? [error] : [],
       }
     }
     const snapshot = read.snapshot
@@ -1072,21 +1040,17 @@ export class ReliabilityDashboard {
     from: Date | null,
     to: Date,
   ): ReliabilityRuntimeView['deploymentIntents'] {
-    const intents = this.repository.deploymentStore
-      .deploymentIntents(500)
-      .filter(
-        (intent) => intent.project === this.project && withinWindow(intent.createdAt, from, to),
-      )
     const byState: Record<string, number> = {}
-    for (const intent of intents) byState[intent.state] = (byState[intent.state] ?? 0) + 1
-    const verified = intents.filter((intent) => intent.state === 'verified').length
-    const failed = intents.filter(
-      (intent) => intent.state === 'failed' || intent.state === 'verify_failed',
-    ).length
-    const rolledBack = intents.filter((intent) => intent.state === 'rolled_back').length
-    const pending = intents.filter(
-      (intent) => !['verified', 'failed', 'verify_failed', 'rolled_back'].includes(intent.state),
-    ).length
+    let totalIntents = 0
+    for (const intent of this.repository.deploymentStore.deploymentIntents(500)) {
+      if (intent.project !== this.project || !withinWindow(intent.createdAt, from, to)) continue
+      totalIntents += 1
+      byState[intent.state] = (byState[intent.state] ?? 0) + 1
+    }
+    const verified = byState['verified'] ?? 0
+    const failed = (byState['failed'] ?? 0) + (byState['verify_failed'] ?? 0)
+    const rolledBack = byState['rolled_back'] ?? 0
+    const pending = totalIntents - verified - failed - rolledBack
     return {
       verified,
       failed,
@@ -1098,28 +1062,14 @@ export class ReliabilityDashboard {
     }
   }
 
-  private recentEvents(input: {
-    verifications: readonly { reqId: string; verdict: 'pass' | 'block'; verifiedAt: string }[]
-    deployments: readonly {
-      reqId: string
-      state: string
-      recordedAt: string
-      checks: readonly unknown[]
-    }[]
-    opsEvents: readonly {
-      eventId: string
-      state: string
-      title: string
-      openedAt: string
-      recoveredAt: string
-      closedAt?: string | undefined
-    }[]
-    from: Date | null
-    to: Date
-  }): ReliabilityEventView[] {
+  private recentEvents(
+    facts: Pick<ReliabilityFacts, 'verifications' | 'deployments' | 'opsEvents'>,
+    from: Date | null,
+    to: Date,
+  ): ReliabilityEventView[] {
     const events: ReliabilityEventView[] = []
-    for (const fact of input.verifications) {
-      if (fact.verdict !== 'block' || !withinWindow(fact.verifiedAt, input.from, input.to)) continue
+    for (const fact of facts.verifications) {
+      if (fact.verdict !== 'block' || !withinWindow(fact.verifiedAt, from, to)) continue
       events.push({
         kind: 'verification',
         at: fact.verifiedAt,
@@ -1128,9 +1078,8 @@ export class ReliabilityDashboard {
         detail: '',
       })
     }
-    for (const fact of input.deployments) {
-      if (fact.state === 'verified' || !withinWindow(fact.recordedAt, input.from, input.to))
-        continue
+    for (const fact of facts.deployments) {
+      if (fact.state === 'verified' || !withinWindow(fact.recordedAt, from, to)) continue
       const failed = fact.checks
         .map((item) => {
           const record = asRecord(item)
@@ -1145,11 +1094,11 @@ export class ReliabilityDashboard {
         detail: failed.slice(0, 3).join('、'),
       })
     }
-    for (const fact of input.opsEvents) {
-      if (!withinWindow(fact.openedAt, null, input.to)) continue
-      if (fact.recoveredAt !== '' && withinWindow(fact.recoveredAt, null, input.to)) continue
+    for (const fact of facts.opsEvents) {
+      if (!withinWindow(fact.openedAt, null, to)) continue
+      if (fact.recoveredAt !== '' && withinWindow(fact.recoveredAt, null, to)) continue
       const closedAt = fact.closedAt ?? ''
-      if (closedAt !== '' && withinWindow(closedAt, null, input.to)) continue
+      if (closedAt !== '' && withinWindow(closedAt, null, to)) continue
       events.push({
         kind: 'ops',
         at: fact.openedAt,

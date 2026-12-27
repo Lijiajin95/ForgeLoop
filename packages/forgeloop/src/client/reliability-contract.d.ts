@@ -838,7 +838,41 @@ declare namespace ReliabilityContract {
     readonly taskImpactSummary: unknown
   }
 
+  interface ArchitectureRiskHistory {
+    readonly counts: Readonly<Record<string, number>>
+    readonly latest: {
+      readonly new: number
+      readonly resolved: number
+      readonly reappeared: number
+    }
+    readonly instances: readonly {
+      readonly id: string
+      readonly object: string
+      readonly kind: string
+      readonly state: string
+      readonly first: string | null
+      readonly last: string | null
+      readonly activeCommits: number
+      readonly recurrences: number
+      readonly leftTruncated: boolean
+      readonly rightTruncated: boolean
+    }[]
+    readonly events: readonly {
+      readonly id: string
+      readonly object: string
+      readonly kind: string
+      readonly commit: string
+      readonly state: string
+      readonly changes: readonly {
+        readonly key: string
+        readonly before: number
+        readonly after: number
+      }[]
+    }[]
+  }
+
   interface ArchitectureP1View {
+    readonly riskHistory?: ArchitectureRiskHistory | undefined
     readonly head: string | null
     readonly generatedAt: string | null
     readonly algorithmVersion: string | null
@@ -860,7 +894,23 @@ declare namespace ReliabilityContract {
     readonly semantic: ArchitectureP1SemanticView | null
   }
 
+  interface ArchitectureSyncView {
+    readonly state: 'queued' | 'scan' | 'history' | 'publish' | 'ready' | 'failed'
+    readonly head: string
+    readonly total: number
+    readonly complete: number
+    readonly updatedAt: string
+    readonly startedAt?: string
+    readonly lastSuccessAt?: string
+    readonly elapsedMs?: number
+    readonly nextAt?: string
+    readonly error?: string
+    readonly cacheHits?: number
+    readonly cacheTotal?: number
+  }
+
   interface ReliabilityHistoryView {
+    readonly architectureSync?: ArchitectureSyncView
     readonly architectureHead?: string
     readonly architectureObservations?: readonly ArchitectureObservationView[]
     readonly architectureP1?: ArchitectureP1View
@@ -961,6 +1011,8 @@ declare namespace ReliabilityContract {
     readonly scenarioCoverageRate: number | null
     readonly records: number
     readonly byLevel: Readonly<Record<string, number>>
+    readonly detectionSamples?: number
+    readonly recoveryCorrectSamples?: number
     readonly detectionRate: number | null
     readonly classificationAccuracy: number | null
     readonly recoveryCorrectRate: number | null
@@ -996,12 +1048,14 @@ declare namespace ReliabilityContract {
     }[]
 
     readonly evaluatedRequirements: number
+    readonly requirementsToEvaluate?: number
     readonly unreadableReports: number
     readonly attemptsWithReport: number
     readonly identityMismatches: number
     readonly identityMismatchFields: readonly VerificationIdentityMismatch[]
     readonly identityIncomplete: number
     readonly missingReports: number
+    readonly missingReportDigests?: number
     readonly reportHashMismatches: number
     readonly legacyReports: number
     readonly validReports: number

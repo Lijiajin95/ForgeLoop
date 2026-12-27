@@ -23,9 +23,11 @@ export const workbenchEn = {
   'nav.requirements': 'Requirements',
   'nav.tasks': 'Tasks',
   'nav.issues': 'Issues',
-  'nav.product': 'Product',
-  'nav.reliability': 'Metrics',
-  'nav.ops': 'Ops',
+  'nav.product': 'Requirement library',
+  'nav.reliability': 'Architecture',
+  'nav.ops': 'Maintenance and operations',
+  'nav.projectMaterials': 'Project resources',
+  'nav.checks': 'Engineering checks',
   'nav.label': 'Forge pages',
   'search.placeholder': 'Search requirements, tasks, issues…',
   'search.label': 'Search workbench',
@@ -330,14 +332,9 @@ export const workbenchEn = {
   'task.noTestLog': 'No formal test log recorded yet.',
   'wb.hierarchy': 'Workbench',
   'wb.attention': 'Needs attention',
-  'wb.mode.label': 'Workbench browsing mode',
-  'wb.mode.requirement': 'By requirement',
-  'wb.mode.tasks': 'By task',
   'wb.queue': '{count} need attention',
   'selector.label': 'Select requirement',
-  'selector.count': '{count} requirements',
   'selector.detail': 'View details',
-  'tasks.title': 'Development tasks',
   'queue.title': 'Needs attention',
   'queue.scope': 'Current project · {count} items',
   'queue.filter.stage': 'All stages ▾',
@@ -353,8 +350,6 @@ export const workbenchEn = {
   'queue.empty': 'Nothing needs attention right now.',
   'queue.openTask': 'View task ↗',
   'queue.openRequirement': 'View requirement ↗',
-  'queue.back.requirement': '‹ Back to requirements',
-  'queue.back.tasks': '‹ Back to tasks',
   'stage.product': 'Product',
   'stage.development': 'Development',
   'stage.verification': 'Verification',
@@ -674,6 +669,8 @@ export const workbenchEn = {
   'reliability.compare.incomparable': 'Incomparable definition',
   'reliability.compare.incomparableHint':
     'Snapshot formats, coverage scopes or environments differ or lack comparison evidence. See the original values.',
+  'reliability.compare.coverageIncomparable':
+    'The snapshots lack a shared coverage scope. See the original coverage values in snapshot history.',
   'reliability.compare.sameSnapshot': 'Current and baseline are the same snapshot',
   'reliability.compare.needTwo': 'At least two snapshots are required for comparison',
   'reliability.compare.gates': 'Gate pass rate',
@@ -1031,12 +1028,8 @@ export function flowNodeDefinition(kind: string, eventType: string) {
       const id = textId !== '' ? textId : (seqId ?? 'unidentified')
       return { id: String(id), role: 'start' }
     },
-    start(_context: Record<string, unknown>, match: FlowMatch) {
-      return match.event.data || {}
-    },
-    update(_context: Record<string, unknown>, match: FlowMatch) {
-      return match.event.data || {}
-    },
+    start: (_context: Record<string, unknown>, match: FlowMatch) => match.event.data || {},
+    update: (_context: Record<string, unknown>, match: FlowMatch) => match.event.data || {},
     buildViewNode(context: FlowContext) {
       if (!context.start) return null
       return {
@@ -1079,20 +1072,19 @@ export function IntakeNodeView(props: { t: Translator; node?: { data?: AnalysisV
         : 'node.intake.status'
   return conversationMessage('receipt', conversationBody(props.t(key)))
 }
+function metaText(...parts: (string | false | null | undefined)[]) {
+  return conversationMeta(parts.filter(Boolean).join(' · '))
+}
 function analysisStatusMeta(t: Translator, data: AnalysisView) {
-  return conversationMeta(
-    [
-      t(data.inputKind === 'problem' ? 'kind.problem' : 'kind.requirement'),
-      hasText(data.reqId) ? t('node.intake.req', { reqId: data.reqId }) : '',
-      data.analysisVersion !== undefined && data.analysisVersion !== 0
-        ? t('node.analysis.version', {
-            analysisVersion: String(data.analysisVersion),
-            requirementVersion: data.requirementVersion ?? 0,
-          })
-        : '',
-    ]
-      .filter(Boolean)
-      .join(' · '),
+  return metaText(
+    t(data.inputKind === 'problem' ? 'kind.problem' : 'kind.requirement'),
+    hasText(data.reqId) ? t('node.intake.req', { reqId: data.reqId }) : '',
+    data.analysisVersion !== undefined && data.analysisVersion !== 0
+      ? t('node.analysis.version', {
+          analysisVersion: String(data.analysisVersion),
+          requirementVersion: data.requirementVersion ?? 0,
+        })
+      : '',
   )
 }
 function analysisPrototypeMeta(t: Translator, data: AnalysisView) {
@@ -1103,7 +1095,7 @@ function analysisPrototypeMeta(t: Translator, data: AnalysisView) {
   }
   const status = keys[String(data.prototype?.status)]
   if (!hasText(status)) return null
-  return conversationMeta([t('node.analysis.prototype'), t(status)].join(' · '))
+  return metaText(t('node.analysis.prototype'), t(status))
 }
 export function AnalysisNodeView(props: { t: Translator; node?: { data?: AnalysisView } }) {
   const t = props.t
@@ -1187,16 +1179,12 @@ type PlanNodeData = {
   requirementVersion?: number
 }
 function planVersionMeta(t: Translator, data: PlanNodeData) {
-  return conversationMeta(
-    [
-      hasText(data.reqId) ? t('node.intake.req', { reqId: data.reqId }) : '',
-      t('node.plan.version', {
-        planVersion: data.planVersion ?? 0,
-        requirementVersion: data.requirementVersion ?? 0,
-      }),
-    ]
-      .filter(Boolean)
-      .join(' · '),
+  return metaText(
+    hasText(data.reqId) ? t('node.intake.req', { reqId: data.reqId }) : '',
+    t('node.plan.version', {
+      planVersion: data.planVersion ?? 0,
+      requirementVersion: data.requirementVersion ?? 0,
+    }),
   )
 }
 function planTaskItems(t: Translator, tasks: readonly TaskView[]) {
@@ -1222,10 +1210,10 @@ function planTaskItems(t: Translator, tasks: readonly TaskView[]) {
 }
 function planReviewMeta(t: Translator, review: PlanReviewView | undefined) {
   if (!review) return null
-  return conversationMeta(
-    [t('node.plan.review'), t(`detail.verdict.${String(review.verdict)}`), review.summary]
-      .filter(Boolean)
-      .join(' · '),
+  return metaText(
+    t('node.plan.review'),
+    t(`detail.verdict.${String(review.verdict)}`),
+    review.summary,
   )
 }
 function planVerificationMeta(
@@ -1235,15 +1223,11 @@ function planVerificationMeta(
 ) {
   if (!detail) return null
   if (!verification) return conversationMeta(t('node.plan.verificationMissing'))
-  return conversationMeta(
-    [
-      t('node.plan.verificationState'),
-      t(`detail.verdict.${String(verification.verdict)}`),
-      t(verification.fresh === true ? 'detail.verificationFresh' : 'detail.verificationStale'),
-      verification.summary,
-    ]
-      .filter(Boolean)
-      .join(' · '),
+  return metaText(
+    t('node.plan.verificationState'),
+    t(`detail.verdict.${String(verification.verdict)}`),
+    t(verification.fresh === true ? 'detail.verificationFresh' : 'detail.verificationStale'),
+    verification.summary,
   )
 }
 function planVerificationScenarios(t: Translator, verification: VerificationView | undefined) {
@@ -1392,50 +1376,22 @@ export function PlanNodeView(props: {
   const { detail, busy, message, stop } = usePlanDetail(t, props.sessionId, data)
   return planConversationBody({ t, data, detail, busy, message, stop })
 }
+function flowNode<K extends string, C>(kind: K, eventType: string, component: C) {
+  return { definition: flowNodeDefinition(kind, eventType), key: kind, component }
+}
 export const FLOW_NODES = [
-  {
-    definition: flowNodeDefinition('forgeloop-intake', 'plugin:forgeloop/intake'),
-    key: 'forgeloop-intake',
-    component: IntakeNodeView,
-  },
-  {
-    definition: flowNodeDefinition('forgeloop-analysis', 'plugin:forgeloop/analysis'),
-    key: 'forgeloop-analysis',
-    component: AnalysisNodeView,
-  },
-  {
-    definition: flowNodeDefinition('forgeloop-error', 'plugin:forgeloop/error'),
-    key: 'forgeloop-error',
-    component: ErrorNodeView,
-  },
-  {
-    definition: flowNodeDefinition(
-      'forgeloop-clarification',
-      'plugin:forgeloop/clarification-request',
-    ),
-    key: 'forgeloop-clarification',
-    component: ClarificationNodeView,
-  },
-  {
-    definition: flowNodeDefinition('forgeloop-answer', 'plugin:forgeloop/clarification-answer'),
-    key: 'forgeloop-answer',
-    component: AnswerNodeView,
-  },
-  {
-    definition: flowNodeDefinition('forgeloop-plan', 'plugin:forgeloop/plan'),
-    key: 'forgeloop-plan',
-    component: PlanNodeView,
-  },
-  {
-    definition: flowNodeDefinition('forgeloop-stage', 'plugin:forgeloop/stage'),
-    key: 'forgeloop-stage',
-    component: StageNodeView,
-  },
-  {
-    definition: flowNodeDefinition('forgeloop-dialogue', 'plugin:forgeloop/dialogue'),
-    key: 'forgeloop-dialogue',
-    component: DialogueNodeView,
-  },
+  flowNode('forgeloop-intake', 'plugin:forgeloop/intake', IntakeNodeView),
+  flowNode('forgeloop-analysis', 'plugin:forgeloop/analysis', AnalysisNodeView),
+  flowNode('forgeloop-error', 'plugin:forgeloop/error', ErrorNodeView),
+  flowNode(
+    'forgeloop-clarification',
+    'plugin:forgeloop/clarification-request',
+    ClarificationNodeView,
+  ),
+  flowNode('forgeloop-answer', 'plugin:forgeloop/clarification-answer', AnswerNodeView),
+  flowNode('forgeloop-plan', 'plugin:forgeloop/plan', PlanNodeView),
+  flowNode('forgeloop-stage', 'plugin:forgeloop/stage', StageNodeView),
+  flowNode('forgeloop-dialogue', 'plugin:forgeloop/dialogue', DialogueNodeView),
 ]
 export function statusLabel(t: Translator, status: string) {
   const key = `status.${status}`
@@ -1509,50 +1465,13 @@ export function createReader(t: Translator, sessionId: string | undefined): Read
   function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
   }
-  function isDetailView(value: unknown): value is DetailView {
-    return isRecord(value)
-  }
-  function isExecutionDataView(value: unknown): value is ExecutionDataView {
-    return isRecord(value)
-  }
-  function isDetailDataView(value: unknown): value is DetailDataView {
-    return isRecord(value)
-  }
-  function isSessionDataView(value: unknown): value is SessionDataView {
-    return isRecord(value)
-  }
-  function isBoardView(value: unknown): value is BoardView {
-    return isRecord(value)
-  }
-  function isQueueDataView(value: unknown): value is QueueDataView {
-    return isRecord(value)
-  }
-  function isOpsDataView(value: unknown): value is OpsDataView {
-    return isRecord(value)
-  }
-  function isOpsDetailDataView(value: unknown): value is OpsDetailDataView {
-    return isRecord(value)
+  function recordGuard<T>(): (value: unknown) => value is T {
+    return (value: unknown): value is T => isRecord(value)
   }
   function isReliabilityReportView(
     value: unknown,
   ): value is ReliabilityContract.ReliabilityReportView {
     return isRecord(value) && isRecord(value['snapshot']) && isRecord(value['history'])
-  }
-  function isProductDataView(value: unknown): value is ProductDataView {
-    return isRecord(value)
-  }
-  function isRebuildRunView(value: unknown): value is RebuildRunView {
-    return isRecord(value)
-  }
-  function isMigrationPlanView(
-    value: unknown,
-  ): value is { readonly counts?: unknown; readonly entries?: unknown } {
-    return isRecord(value)
-  }
-  function isLibraryEntryView(
-    value: unknown,
-  ): value is { readonly content?: unknown; readonly ref?: unknown } {
-    return isRecord(value)
   }
   function parse<T>(
     value: unknown,
@@ -1606,63 +1525,37 @@ export function createReader(t: Translator, sessionId: string | undefined): Read
     }
     return envelope['value']
   }
+  const readView =
+    <T>(endpoint: string, guard: (candidate: unknown) => candidate is T) =>
+    async (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+      parse(await read(endpoint, body, signal), guard, endpoint)
   return {
     read,
-    detail: async (body, signal) =>
-      parse(await read('detail', body, signal), isDetailView, 'detail'),
-    execution: async (body, signal) =>
-      parse(await read('execution', body, signal), isExecutionDataView, 'execution'),
-    task: async (body, signal) => parse(await read('task', body, signal), isDetailDataView, 'task'),
-    session: async (body, signal) =>
-      parse(await read('session', body, signal), isSessionDataView, 'session'),
-    board: async (body, signal) => parse(await read('board', body, signal), isBoardView, 'board'),
-    queue: async (body, signal) =>
-      parse(await read('queue', body, signal), isQueueDataView, 'queue'),
-    attention: async (body, signal) =>
-      parse(await read('attention', body, signal), isQueueDataView, 'attention'),
-    ops: async (body, signal) => parse(await read('ops', body, signal), isOpsDataView, 'ops'),
-    opsDetail: async (body, signal) =>
-      parse(await read('ops-detail', body, signal), isOpsDetailDataView, 'ops-detail'),
-    reliability: async (body, signal) =>
-      parse(await read('reliability', body, signal), isReliabilityReportView, 'reliability'),
-    product: async (body, signal) =>
-      parse(await read('product', body, signal), isProductDataView, 'product'),
-    library: async (body, signal) =>
-      parse(await read('library', body, signal), isProductDataView, 'library'),
-    libraryEntry: async (body, signal) =>
-      parse(await read('library-entry', body, signal), isLibraryEntryView, 'library-entry'),
-    libraryRebuildStatus: async (body, signal) =>
-      parse(
-        await read('library-rebuild-status', body, signal),
-        isRebuildRunView,
-        'library-rebuild-status',
-      ),
-    libraryRebuildRun: async (body, signal) =>
-      parse(
-        await read('library-rebuild-run', body, signal),
-        isRebuildRunView,
-        'library-rebuild-run',
-      ),
-    libraryRebuildCancel: async (body, signal) =>
-      parse(
-        await read('library-rebuild-cancel', body, signal),
-        isRebuildRunView,
-        'library-rebuild-cancel',
-      ),
-    libraryRebuildConfirm: async (body, signal) =>
-      parse(
-        await read('library-rebuild-confirm', body, signal),
-        isRecord,
-        'library-rebuild-confirm',
-      ),
-    projectMigrationPlan: async (body, signal) =>
-      parse(
-        await read('project-migration-plan', body, signal),
-        isMigrationPlanView,
-        'project-migration-plan',
-      ),
-    projectMigrationRun: async (body, signal) =>
-      parse(await read('project-migration-run', body, signal), isRecord, 'project-migration-run'),
+    detail: readView('detail', recordGuard<DetailView>()),
+    execution: readView('execution', recordGuard<ExecutionDataView>()),
+    task: readView('task', recordGuard<DetailDataView>()),
+    session: readView('session', recordGuard<SessionDataView>()),
+    board: readView('board', recordGuard<BoardView>()),
+    queue: readView('queue', recordGuard<QueueDataView>()),
+    attention: readView('attention', recordGuard<QueueDataView>()),
+    ops: readView('ops', recordGuard<OpsDataView>()),
+    opsDetail: readView('ops-detail', recordGuard<OpsDetailDataView>()),
+    reliability: readView('reliability', isReliabilityReportView),
+    product: readView('product', recordGuard<ProductDataView>()),
+    library: readView('library', recordGuard<ProductDataView>()),
+    libraryEntry: readView(
+      'library-entry',
+      recordGuard<{ readonly content?: unknown; readonly ref?: unknown }>(),
+    ),
+    libraryRebuildStatus: readView('library-rebuild-status', recordGuard<RebuildRunView>()),
+    libraryRebuildRun: readView('library-rebuild-run', recordGuard<RebuildRunView>()),
+    libraryRebuildCancel: readView('library-rebuild-cancel', recordGuard<RebuildRunView>()),
+    libraryRebuildConfirm: readView('library-rebuild-confirm', isRecord),
+    projectMigrationPlan: readView(
+      'project-migration-plan',
+      recordGuard<{ readonly counts?: unknown; readonly entries?: unknown }>(),
+    ),
+    projectMigrationRun: readView('project-migration-run', isRecord),
     retry: async (body, signal) => read('retry', body, signal),
   }
 }

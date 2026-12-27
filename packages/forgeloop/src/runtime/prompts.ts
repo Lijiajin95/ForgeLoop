@@ -688,7 +688,6 @@ ${actions}
 const DEFAULT_ENGINEERING_FACTS: readonly string[] = [
   '插件活动源码在 packages/forgeloop/src/（入口 src/index.ts，运行时 src/runtime/service.ts，工具 src/tools.ts，记录 src/records/，领域 src/domain/）',
   '行为测试在 packages/forgeloop/tests/（vitest）',
-  '正式检查命令：["npm","run","check","--workspace","forgeloop-dsh"]',
   '仓库根目录另有 contracts/、justfile 与根 package.json。项目文档由 ForgeLoop 管理，不要在仓库新增文档副本',
   '不存在 packages/dsh 或 packages/forgeloop-dsh；不要新建并行插件包',
 ]

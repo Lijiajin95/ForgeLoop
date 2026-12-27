@@ -20,46 +20,105 @@ function valueText(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : String(value)
 }
 
+function emptyText(t: Translator, key: string) {
+  return h('div', { className: 'flb-rel-empty' }, t(key))
+}
+
+function blockSection(className: string, title: string, ...children: React.ReactNode[]) {
+  return h(
+    'section',
+    { className },
+    h('div', { className: 'flb-rel-block-title' }, title),
+    ...children,
+  )
+}
+
+function dataTable(className: string, rows: React.ReactNode, head?: React.ReactNode) {
+  return h('table', { className }, ...(head === undefined ? [] : [head]), h('tbody', null, rows))
+}
+
+function tableHead(...cells: React.ReactNode[]) {
+  return h('thead', null, h('tr', null, ...cells))
+}
+
+function kpi(label: React.ReactNode, value: React.ReactNode, tone: string, note?: React.ReactNode) {
+  return h(
+    ReliabilityKpi,
+    note === undefined ? { label, value, tone } : { label, value, note, tone },
+  )
+}
+
+function kpiRow(...children: React.ReactNode[]) {
+  return h('div', { className: 'flb-rel-kpis' }, ...children)
+}
+
+function row(key: string, ...cells: React.ReactNode[]) {
+  return h('tr', { key }, ...cells)
+}
+
+function cell(content: React.ReactNode) {
+  return h('td', null, content)
+}
+
+function note(...children: React.ReactNode[]) {
+  return h('p', { className: 'flb-rel-note' }, ...children)
+}
+
+function mutationTone(score: number | null, breakValue: number | null): string {
+  if (score === null || breakValue === null) return 'idle'
+  return score >= breakValue ? 'success' : 'warn'
+}
+
+function perRequirementText(value: number, requirements: number): string {
+  return requirements === 0 ? '—' : (value / requirements).toFixed(2)
+}
+
+function statusChip(t: Translator, status: ReliabilityContract.ReliabilityGate['status']) {
+  return h(Chip, { tone: GATE_TONES[status] ?? 'idle' }, t(`reliability.status.${status}`))
+}
+
+function mutationScoreKpi(t: Translator, mutation: MutationView | null) {
+  const score = mutation?.score ?? null
+  return kpi(
+    t('reliability.sections.mutationScore'),
+    rateText(score),
+    mutationTone(score, mutation?.thresholds.break ?? null),
+    mutation ? `break ${String(mutation.thresholds.break)}` : t('reliability.value.notCollected'),
+  )
+}
+
 interface SummaryStats {
   readonly gatePassed: number
   readonly gateFailed: number
   readonly gateSkipped: number
   readonly gateNotRun: number
   readonly gateTotal: number
+  readonly testSamples: number | null
   readonly testRate: number | null
   readonly perFileRate: number | null
-  readonly mutationScore: number | null
-  readonly mutationBreak: number | null
 }
 
 function summaryStats(snapshot: SnapshotView): SummaryStats {
-  let gatePassed = 0
-  let gateFailed = 0
-  let gateSkipped = 0
-  let gateNotRun = 0
-  for (const gate of snapshot.gates) {
-    if (gate.status === 'pass') gatePassed += 1
-    else if (gate.status === 'fail') gateFailed += 1
-    else if (gate.status === 'skipped') gateSkipped += 1
-    else gateNotRun += 1
-  }
+  const gates = { pass: 0, fail: 0, skipped: 0, not_run: 0 }
+  for (const gate of snapshot.gates) gates[gate.status] += 1
   const tests = snapshot.tests
+  let testSamples: number | null = null
   let testRate: number | null = null
   if (tests !== null && tests.passed !== null && tests.failed !== null) {
-    testRate = percentOrNull(tests.passed, tests.passed + tests.failed)
+    testSamples = tests.passed + tests.failed
+    testRate = percentOrNull(tests.passed, testSamples)
   }
   const perFile = snapshot.coverage?.perFile
   const perFileRate = perFile === undefined ? null : percentOrNull(perFile.passed, perFile.total)
   return {
-    gatePassed,
-    gateFailed,
-    gateSkipped,
-    gateNotRun,
-    gateTotal: gatePassed + gateFailed,
+    gatePassed: gates.pass,
+    gateFailed: gates.fail,
+    gateSkipped: gates.skipped,
+    gateNotRun: gates.not_run,
+    gateTotal: gates.pass + gates.fail,
+    testSamples,
     testRate,
     perFileRate,
-    mutationScore: snapshot.mutation?.score ?? null,
-    mutationBreak: snapshot.mutation?.thresholds.break ?? null,
   }
 }
 
@@ -84,13 +143,7 @@ function summaryTones(stats: SummaryStats) {
   const gate = stats.gateFailed > 0 ? 'error' : stats.gateTotal > 0 ? 'success' : 'idle'
   const coverage =
     stats.perFileRate === null ? 'idle' : stats.perFileRate === 100 ? 'success' : 'error'
-  const mutation =
-    stats.mutationScore === null || stats.mutationBreak === null
-      ? 'idle'
-      : stats.mutationScore >= stats.mutationBreak
-        ? 'success'
-        : 'warn'
-  return { gate, coverage, mutation }
+  return { gate, coverage }
 }
 
 export function snapshotSummarySection(props: {
@@ -102,49 +155,38 @@ export function snapshotSummarySection(props: {
   const stats = summaryStats(snapshot)
   const risks = summaryRisks(t, snapshot)
   const tones = summaryTones(stats)
-  return h(
-    'section',
-    { className: 'flb-rel-block flb-test-summary' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.summary')),
-    h(
-      'div',
-      { className: 'flb-rel-kpis' },
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.gatesPassed'),
-        value:
-          stats.gateTotal === 0 ? '—' : `${String(stats.gatePassed)}/${String(stats.gateTotal)}`,
-        note: t('reliability.gates.summary', {
+  return blockSection(
+    'flb-rel-block flb-test-summary',
+    t('reliability.sections.summary'),
+    kpiRow(
+      kpi(
+        t('reliability.sections.gatesPassed'),
+        stats.gateTotal === 0 ? '—' : `${String(stats.gatePassed)}/${String(stats.gateTotal)}`,
+        tones.gate,
+        t('reliability.gates.summary', {
           pass: stats.gatePassed,
           fail: stats.gateFailed,
           skipped: stats.gateSkipped,
           notRun: stats.gateNotRun,
         }),
-        tone: tones.gate,
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.testPassRate'),
-        value: rateText(stats.testRate),
-        note: snapshot.tests
-          ? t('reliability.sample', { count: snapshot.tests.total ?? 0 })
-          : t('reliability.value.notCollected'),
-        tone: stats.testRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.perFileCoverage'),
-        value: rateText(stats.perFileRate),
-        note: snapshot.coverage?.perFile
+      ),
+      kpi(
+        t('reliability.sections.testPassRate'),
+        rateText(stats.testRate),
+        stats.testRate === null ? 'idle' : 'brand',
+        stats.testSamples === null
+          ? t('reliability.value.notCollected')
+          : t('reliability.sample', { count: stats.testSamples }),
+      ),
+      kpi(
+        t('reliability.sections.perFileCoverage'),
+        rateText(stats.perFileRate),
+        tones.coverage,
+        snapshot.coverage?.perFile
           ? `${String(snapshot.coverage.perFile.passed)}/${String(snapshot.coverage.perFile.total)}`
           : t('reliability.value.notCollected'),
-        tone: tones.coverage,
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.mutationScore'),
-        value: rateText(stats.mutationScore),
-        note: snapshot.mutation
-          ? `break ${String(snapshot.mutation.thresholds.break)}`
-          : t('reliability.value.notCollected'),
-        tone: tones.mutation,
-      }),
+      ),
+      mutationScoreKpi(t, snapshot.mutation),
     ),
     risks.length > 0
       ? h(
@@ -157,7 +199,7 @@ export function snapshotSummarySection(props: {
             risks.map((risk) => h('li', { key: risk }, risk)),
           ),
         )
-      : h('p', { className: 'flb-rel-note' }, t('reliability.sections.noRisks')),
+      : note(t('reliability.sections.noRisks')),
   )
 }
 
@@ -170,20 +212,10 @@ function testsTable(t: Translator, tests: TestsView) {
     ['skipped', valueText(tests.skipped)],
     ['duration', reliabilityDuration(tests.durationMs)],
   ]
-  return h(
-    'table',
-    { className: 'flb-rel-table flb-test-execution-table' },
-    h(
-      'tbody',
-      null,
-      rows.map(([key, value]) =>
-        h(
-          'tr',
-          { key },
-          h('th', { scope: 'row' }, t(`reliability.sections.${key}`)),
-          h('td', null, value),
-        ),
-      ),
+  return dataTable(
+    'flb-rel-table flb-test-execution-table',
+    rows.map(([key, value]) =>
+      row(key, h('th', { scope: 'row' }, t(`reliability.sections.${key}`)), cell(value)),
     ),
   )
 }
@@ -194,13 +226,10 @@ export function snapshotExecutionSection(props: {
 }) {
   const t = props.t
   const tests = props.snapshot.tests
-  return h(
-    'section',
-    { className: 'flb-rel-block flb-test-execution' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.execution')),
-    tests
-      ? testsTable(t, tests)
-      : h('div', { className: 'flb-rel-empty' }, t('reliability.sections.executionNotCollected')),
+  return blockSection(
+    'flb-rel-block flb-test-execution',
+    t('reliability.sections.execution'),
+    tests ? testsTable(t, tests) : emptyText(t, 'reliability.sections.executionNotCollected'),
   )
 }
 
@@ -212,12 +241,11 @@ function coverageRows(t: Translator, coverage: CoverageView) {
     ['branches', coverage.branches, coverage.thresholds.branches],
   ]
   return rows.map(([key, value, threshold]) =>
-    h(
-      'tr',
-      { key },
+    row(
+      key,
       h('th', { scope: 'row' }, t(`reliability.coverage.${key}`)),
-      h('td', null, rateText(value)),
-      h('td', null, `≥${String(threshold)}%`),
+      cell(rateText(value)),
+      cell(`≥${String(threshold)}%`),
     ),
   )
 }
@@ -229,25 +257,19 @@ export function snapshotCoverageSection(props: {
   const t = props.t
   const coverage = props.snapshot.coverage
   if (coverage === null) {
-    return h(
-      'section',
-      { className: 'flb-rel-block flb-test-coverage' },
-      h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.coverage')),
-      h('div', { className: 'flb-rel-empty' }, t('reliability.sections.coverageNotCollected')),
+    return blockSection(
+      'flb-rel-block flb-test-coverage',
+      t('reliability.sections.coverage'),
+      emptyText(t, 'reliability.sections.coverageNotCollected'),
     )
   }
   const perFile = coverage.perFile
-  return h(
-    'section',
-    { className: 'flb-rel-block flb-test-coverage' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.coverage')),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-test-coverage-table' },
-      h('tbody', null, coverageRows(t, coverage)),
-    ),
+  return blockSection(
+    'flb-rel-block flb-test-coverage',
+    t('reliability.sections.coverage'),
+    dataTable('flb-rel-table flb-test-coverage-table', coverageRows(t, coverage)),
     perFile === undefined
-      ? h('p', { className: 'flb-rel-note' }, t('reliability.coverage.perFileMissing'))
+      ? note(t('reliability.coverage.perFileMissing'))
       : h(
           'div',
           { className: 'flb-rel-note' },
@@ -260,15 +282,28 @@ export function snapshotCoverageSection(props: {
                 'ul',
                 null,
                 perFile.failures.flatMap((failure) =>
-                  failure.gaps.map((gap) =>
-                    h(
-                      'li',
-                      { key: `${failure.path}-${gap.metric}` },
-                      `${failure.path} · ${t(`reliability.coverage.${gap.metric}`)} ${valueText(gap.actual)}% < ${String(gap.target)}%`,
-                    ),
-                  ),
+                  failure.gaps.length === 0
+                    ? [
+                        h(
+                          'li',
+                          { key: failure.path },
+                          failure.path + ' · ' + t('reliability.coverage.perFileLegacyGap'),
+                        ),
+                      ]
+                    : failure.gaps.map((gap) =>
+                        h(
+                          'li',
+                          { key: `${failure.path}-${gap.metric}` },
+                          `${failure.path} · ${t(`reliability.coverage.${gap.metric}`)} ${gap.actual === null ? '—' : String(gap.actual) + '%'} < ${String(gap.target)}%`,
+                        ),
+                      ),
                 ),
               )
+            : perFile.passed < perFile.total
+              ? note(t('reliability.coverage.perFileLegacy'))
+              : null,
+          perFile.omittedFailures > 0
+            ? note(t('reliability.coverage.perFileOmitted', { count: perFile.omittedFailures }))
             : null,
         ),
   )
@@ -279,52 +314,34 @@ export function snapshotMutationSection(props: {
   readonly snapshot: SnapshotView
 }) {
   const t = props.t
-  const mutation: MutationView | null = props.snapshot.mutation
-  return h(
-    'section',
-    { className: 'flb-rel-block flb-test-mutation' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.mutation')),
-    mutation === null
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.sections.mutationNotCollected'))
-      : h(
-          'div',
-          null,
-          h(
-            'div',
-            { className: 'flb-rel-kpis' },
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.mutationScore'),
-              value: rateText(mutation.score),
-              note: `break ${String(mutation.thresholds.break)}`,
-              tone:
-                mutation.score === null
-                  ? 'idle'
-                  : mutation.score >= mutation.thresholds.break
-                    ? 'success'
-                    : 'warn',
-            }),
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.killed'),
-              value: String(mutation.killed),
-              tone: 'brand',
-            }),
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.survived'),
-              value: String(mutation.survived),
-              tone: mutation.survived > 0 ? 'warn' : 'success',
-            }),
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.timeout'),
-              value: String(mutation.timeout),
-              tone: 'brand',
-            }),
-          ),
-          h(
-            'p',
-            { className: 'flb-rel-note' },
-            `${t('reliability.sections.noCoverage')} ${String(mutation.noCoverage)} · ${t('reliability.sections.oracleGap')}：${t('reliability.value.notCollected')}`,
-          ),
+  const mutation = props.snapshot.mutation
+  if (mutation === null) {
+    return blockSection(
+      'flb-rel-block flb-test-mutation',
+      t('reliability.sections.mutation'),
+      emptyText(t, 'reliability.sections.mutationNotCollected'),
+    )
+  }
+  return blockSection(
+    'flb-rel-block flb-test-mutation',
+    t('reliability.sections.mutation'),
+    h(
+      'div',
+      null,
+      kpiRow(
+        mutationScoreKpi(t, mutation),
+        kpi(t('reliability.sections.killed'), String(mutation.killed), 'brand'),
+        kpi(
+          t('reliability.sections.survived'),
+          String(mutation.survived),
+          mutation.survived > 0 ? 'warn' : 'success',
         ),
+        kpi(t('reliability.sections.timeout'), String(mutation.timeout), 'brand'),
+      ),
+      note(
+        `${t('reliability.sections.noCoverage')} ${String(mutation.noCoverage)} · ${t('reliability.sections.oracleGap')}：${t('reliability.value.notCollected')}`,
+      ),
+    ),
   )
 }
 
@@ -348,115 +365,85 @@ export function snapshotDeliverySection(props: {
   const t = props.t
   const archive = props.archive
   if (archive === null) {
-    return h(
-      'section',
-      { className: 'flb-rel-block flb-test-delivery' },
-      h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.delivery')),
-      h('div', { className: 'flb-rel-empty' }, t('reliability.sections.deliveryNotCollected')),
+    return blockSection(
+      'flb-rel-block flb-test-delivery',
+      t('reliability.sections.delivery'),
+      emptyText(t, 'reliability.sections.deliveryNotCollected'),
     )
   }
   const totals = archive.totals
-  const firstAttemptRate =
-    totals.requirements === 0
-      ? null
-      : Math.round((totals.firstAttemptPass / totals.requirements) * 1000) / 10
-  const firstCandidateRate =
-    totals.requirements === 0
-      ? null
-      : Math.round((totals.firstCandidateSuccess / totals.requirements) * 1000) / 10
-  const attemptsPerRequirement =
-    totals.requirements === 0 ? '—' : (totals.attempts / totals.requirements).toFixed(2)
-  const distinctPerRequirement =
-    totals.requirements === 0 ? '—' : (totals.distinctCandidates / totals.requirements).toFixed(2)
-  return h(
-    'section',
-    { className: 'flb-rel-block flb-test-delivery' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.delivery')),
-    h(
-      'div',
-      { className: 'flb-rel-kpis' },
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.deliveryPassedRuns'),
-        value: `${String(totals.passedRuns)}/${String(totals.runs)}`,
-        note: `${t('reliability.sections.deliveryOutcome.fail')} ${String(totals.failedRuns)} · ${t('reliability.sections.deliveryOutcome.invalid')} ${String(totals.invalidRuns)}`,
-        tone: totals.passedRuns > 0 ? 'success' : 'idle',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.deliveryRequirements'),
-        value: String(totals.requirements),
-        note: `${t('reliability.sections.deliveryCommitted')} ${String(totals.committed)} · ${t('reliability.sections.deliveryBlocked')} ${String(totals.blocked)}`,
-        tone: 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.deliveryFirstAttempt'),
-        value: rateText(firstAttemptRate),
-        note: `${String(totals.firstAttemptPass)}/${String(totals.requirements)}`,
-        tone: firstAttemptRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.deliveryFirstCandidate'),
-        value: rateText(firstCandidateRate),
-        note: `${String(totals.firstCandidateSuccess)}/${String(totals.requirements)}`,
-        tone: firstCandidateRate === null ? 'idle' : 'brand',
-      }),
-    ),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-test-delivery-table' },
-      h(
-        'thead',
-        null,
-        h(
-          'tr',
-          null,
-          h('th', null, t('reliability.sections.deliveryRun')),
-          h('th', null, t('reliability.sections.deliveryMain')),
-          h('th', null, t('reliability.sections.deliveryOutcome')),
-          h('th', null, t('reliability.sections.deliveryRequirementsShort')),
-          h('th', null, t('reliability.sections.deliveryCandidates')),
-          h('th', null, t('reliability.sections.deliveryAttempts')),
-          h('th', null, t('reliability.sections.deliveryFirstAttemptShort')),
-          h('th', null, t('reliability.sections.deliveryFirstCandidateShort')),
-          h('th', null, t('reliability.sections.deliveryUpgrade')),
-          h('th', null, t('reliability.sections.deliveryDuration')),
-        ),
+  const firstAttemptRate = percentOrNull(totals.firstAttemptPass, totals.requirements)
+  const firstCandidateRate = percentOrNull(totals.firstCandidateSuccess, totals.requirements)
+  const attemptsPerRequirement = perRequirementText(totals.attempts, totals.requirements)
+  const distinctPerRequirement = perRequirementText(totals.distinctCandidates, totals.requirements)
+  return blockSection(
+    'flb-rel-block flb-test-delivery',
+    t('reliability.sections.delivery'),
+    kpiRow(
+      kpi(
+        t('reliability.sections.deliveryPassedRuns'),
+        `${String(totals.passedRuns)}/${String(totals.runs)}`,
+        totals.passedRuns > 0 ? 'success' : 'idle',
+        `${t('reliability.sections.deliveryOutcome.fail')} ${String(totals.failedRuns)} · ${t('reliability.sections.deliveryOutcome.invalid')} ${String(totals.invalidRuns)}`,
       ),
-      h(
-        'tbody',
-        null,
-        archive.runs.map((run) =>
-          h(
-            'tr',
-            { key: run.run },
-            h('td', null, run.run),
-            h('td', null, run.main),
+      kpi(
+        t('reliability.sections.deliveryRequirements'),
+        String(totals.requirements),
+        'brand',
+        `${t('reliability.sections.deliveryCommitted')} ${String(totals.committed)} · ${t('reliability.sections.deliveryBlocked')} ${String(totals.blocked)}`,
+      ),
+      kpi(
+        t('reliability.sections.deliveryFirstAttempt'),
+        rateText(firstAttemptRate),
+        firstAttemptRate === null ? 'idle' : 'brand',
+        `${String(totals.firstAttemptPass)}/${String(totals.requirements)}`,
+      ),
+      kpi(
+        t('reliability.sections.deliveryFirstCandidate'),
+        rateText(firstCandidateRate),
+        firstCandidateRate === null ? 'idle' : 'brand',
+        `${String(totals.firstCandidateSuccess)}/${String(totals.requirements)}`,
+      ),
+    ),
+    dataTable(
+      'flb-rel-table flb-test-delivery-table',
+      archive.runs.map((run) =>
+        row(
+          run.run,
+          cell(run.run),
+          cell(run.main),
+          cell(
             h(
-              'td',
-              null,
-              h(
-                Chip,
-                { tone: deliveryOutcomeTone(run.outcome) },
-                t(`reliability.sections.deliveryOutcome.${run.outcome}`),
-              ),
+              Chip,
+              { tone: deliveryOutcomeTone(run.outcome) },
+              t(`reliability.sections.deliveryOutcome.${run.outcome}`),
             ),
-            h('td', null, `${String(run.committed)}/${String(run.blocked)}`),
-            h('td', null, `${String(run.candidates)}/${String(run.distinctCandidates)}`),
-            h(
-              'td',
-              null,
-              `${String(run.attempts)} (${String(run.passedAttempts)}/${String(run.blockedAttempts)})`,
-            ),
-            h('td', null, `${String(run.firstAttemptPass)}/${String(run.requirements)}`),
-            h('td', null, `${String(run.firstCandidateSuccess)}/${String(run.requirements)}`),
-            h('td', null, t(`reliability.sections.deliveryUpgrade.${run.selfUpgrade}`)),
-            h('td', null, deliveryDurationText(run.durationSeconds)),
           ),
+          cell(`${String(run.committed)}/${String(run.blocked)}`),
+          cell(`${String(run.candidates)}/${String(run.distinctCandidates)}`),
+          cell(
+            `${String(run.attempts)} (${String(run.passedAttempts)}/${String(run.blockedAttempts)})`,
+          ),
+          cell(`${String(run.firstAttemptPass)}/${String(run.requirements)}`),
+          cell(`${String(run.firstCandidateSuccess)}/${String(run.requirements)}`),
+          cell(t(`reliability.sections.deliveryUpgrade.${run.selfUpgrade}`)),
+          cell(deliveryDurationText(run.durationSeconds)),
         ),
       ),
+      tableHead(
+        h('th', null, t('reliability.sections.deliveryRun')),
+        h('th', null, t('reliability.sections.deliveryMain')),
+        h('th', null, t('reliability.sections.deliveryOutcome')),
+        h('th', null, t('reliability.sections.deliveryRequirementsShort')),
+        h('th', null, t('reliability.sections.deliveryCandidates')),
+        h('th', null, t('reliability.sections.deliveryAttempts')),
+        h('th', null, t('reliability.sections.deliveryFirstAttemptShort')),
+        h('th', null, t('reliability.sections.deliveryFirstCandidateShort')),
+        h('th', null, t('reliability.sections.deliveryUpgrade')),
+        h('th', null, t('reliability.sections.deliveryDuration')),
+      ),
     ),
-    h(
-      'p',
-      { className: 'flb-rel-note' },
+    note(
       t('reliability.sections.deliveryDerived', {
         attemptsPerRequirement,
         distinctPerRequirement,
@@ -465,9 +452,7 @@ export function snapshotDeliverySection(props: {
         partial: totals.selfUpgradePartial,
       }),
     ),
-    h(
-      'p',
-      { className: 'flb-rel-note' },
+    note(
       t('reliability.sections.deliveryTotalDuration'),
       deliveryDurationText(totals.totalDurationSeconds),
     ),
@@ -530,40 +515,26 @@ export function TestScopeCatalog(props: {
       { className: 'flb-rel-section-head' },
       h('span', { className: 'flb-rel-section-title' }, title),
     ),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-rel-test-scopes' },
-      h(
-        'thead',
-        null,
-        h(
-          'tr',
-          null,
-          h('th', { scope: 'col' }, t('reliability.testScope.item')),
-          h('th', { scope: 'col' }, t('reliability.testScope.scope')),
-          h('th', { scope: 'col' }, t('reliability.testScope.result')),
+    dataTable(
+      'flb-rel-table flb-rel-test-scopes',
+      items.map((item) => {
+        const gate = gates.find((entry) => item.gates.includes(entry.id))
+        const key = 'reliability.testScope.' + item.key
+        return row(
+          item.key,
+          h('th', { scope: 'row' }, t(key + '.name')),
+          cell(t(key + '.scope')),
+          cell(
+            gate
+              ? statusChip(t, gate.status)
+              : h('span', { className: 'flb-muted' }, t('reliability.testScope.unreported')),
+          ),
+        )
+      }),
+      tableHead(
+        ...['item', 'scope', 'result'].map((key) =>
+          h('th', { scope: 'col' }, t(`reliability.testScope.${key}`)),
         ),
-      ),
-      h(
-        'tbody',
-        null,
-        items.map((item) => {
-          const gate = gates.find((entry) => item.gates.includes(entry.id))
-          const key = 'reliability.testScope.' + item.key
-          return h(
-            'tr',
-            { key: item.key },
-            h('th', { scope: 'row' }, t(key + '.name')),
-            h('td', null, t(key + '.scope')),
-            h(
-              'td',
-              null,
-              gate
-                ? h(Chip, { tone: GATE_TONES[gate.status] }, t('reliability.status.' + gate.status))
-                : h('span', { className: 'flb-muted' }, t('reliability.testScope.unreported')),
-            ),
-          )
-        }),
       ),
     ),
   )
@@ -589,45 +560,23 @@ export function snapshotScopeSection(props: {
 }) {
   const t = props.t
   const snapshot = props.snapshot
-  return h(
-    'section',
-    { className: 'flb-rel-block flb-test-scope' },
-    h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.scope')),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-test-scope-table' },
-      h(
-        'thead',
-        null,
-        h(
-          'tr',
-          null,
-          h('th', null, t('reliability.gates.gate')),
-          h('th', null, t('reliability.gates.status')),
-          h('th', null, t('reliability.gates.measured')),
-          h('th', null, t('reliability.gates.threshold')),
+  return blockSection(
+    'flb-rel-block flb-test-scope',
+    t('reliability.sections.scope'),
+    dataTable(
+      'flb-rel-table flb-test-scope-table',
+      snapshot.gates.map((gate) =>
+        row(
+          gate.id,
+          cell(gate.label || gate.id),
+          cell(statusChip(t, gate.status)),
+          cell(valueText(gate.measured)),
+          cell(valueText(gate.threshold)),
         ),
       ),
-      h(
-        'tbody',
-        null,
-        snapshot.gates.map((gate) =>
-          h(
-            'tr',
-            { key: gate.id },
-            h('td', null, gate.label || gate.id),
-            h(
-              'td',
-              null,
-              h(
-                Chip,
-                { tone: GATE_TONES[gate.status] ?? 'idle' },
-                t(`reliability.status.${gate.status}`),
-              ),
-            ),
-            h('td', null, valueText(gate.measured)),
-            h('td', null, valueText(gate.threshold)),
-          ),
+      tableHead(
+        ...['gate', 'status', 'measured', 'threshold'].map((key) =>
+          h('th', null, t(`reliability.gates.${key}`)),
         ),
       ),
     ),

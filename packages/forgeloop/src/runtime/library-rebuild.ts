@@ -1,7 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
-import { mkdirSync, realpathSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, sep } from 'node:path'
+import {
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { basename, dirname, join, sep } from 'node:path'
 import { projectDir, sessionsDir, type ForgeLoopConfig } from '../config.js'
 import { parseLibraryEntry, renderLibraryIndex } from '../domain/library.js'
 import { AGENT_PRODUCT } from '../domain/agents.js'
@@ -108,16 +116,18 @@ export interface RebuildBatchLogEntry {
   readonly candidates: number
   readonly status: 'ok' | 'failed'
   readonly durationMs: number
+  readonly reusedOutput?: boolean
   readonly reused?: boolean
   readonly error: string
 }
 
 interface BatchResult {
-  readonly reused?: boolean
   readonly candidates: readonly RebuildCandidate[]
   readonly nodes: readonly TaxonomyNode[]
   readonly error: string
   readonly rejected: readonly RejectedCandidate[]
+  readonly unverifiedDispatch?: boolean
+  readonly reusedOutput?: boolean
 }
 
 function checkBatchEvidence(result: BatchResult, batch: readonly RebuildMaterial[]) {
@@ -228,6 +238,8 @@ function reportRecovery(run: LibraryRebuildRun): Recovery {
 
 function savedRecovery(store: LibraryRebuildStore, run: LibraryRebuildRun): Recovery {
   if (run.reportPath) return reportRecovery(run)
+  if (run.published !== 0 || run.publishedJson !== '[]')
+    throw new RebuildError('该运行已进入发布，待核对')
   const raw = store.checkpoint(run.project, run.runId)
   const state = raw ? asRecord(JSON.parse(raw)) : null
   const responses = asRecord(state?.['responses'])
@@ -251,9 +263,42 @@ function savedRecovery(store: LibraryRebuildStore, run: LibraryRebuildRun): Reco
   }
 }
 
-export function hasRebuildCheckpoint(store: LibraryRebuildStore, run: LibraryRebuildRun): boolean {
+function recoveryPlan(config: ForgeLoopConfig, run: LibraryRebuildRun) {
+  if (run.project !== config.project || run.status !== 'failed')
+    throw new RebuildError('重建记录与本项目运行不匹配')
+  if (!/^lrb-\d{14}-[a-f0-9]{8}$/u.test(run.runId)) throw new RebuildError('运行身份待核对')
+  const path = join(projectDir(config), 'library-rebuild', run.runId, 'batch-plan.json')
+  if (!existsSync(path)) throw new RebuildError('缺少该运行的批次回执，待核对')
+  if (
+    run.published !== 0 ||
+    run.publishedJson !== '[]' ||
+    existsSync(join(dirname(path), 'publication-issued'))
+  ) {
+    throw new RebuildError('该运行已进入发布，需按已写入回执逐项待核对')
+  }
+  if (!hostReleased(run.pid)) throw new RebuildError('原宿主仍在运行或存活状态不明，待核对')
+  const raw = parseReceiptRecord(readFileSync(path, 'utf8'))
+  const completed = savedEvidence(raw, run)
+  return { path, completed, batches: raw?.['batches'] }
+}
+export function hasRebuildCheckpoint(
+  store: LibraryRebuildStore,
+  run: LibraryRebuildRun,
+  config: ForgeLoopConfig,
+): boolean {
   try {
-    savedRecovery(store, run)
+    if (store.checkpoint(run.project, run.runId)) {
+      savedRecovery(store, run)
+      return run.published === 0 && run.publishedJson === '[]'
+    }
+    const { path, batches } = recoveryPlan(config, run)
+    if (
+      !Array.isArray(batches) ||
+      batches.length > REBUILD_MAX_BATCHES ||
+      batches.length < run.batchesDone
+    )
+      return false
+    verifyBatchReceipts(dirname(path), batches.length, run.batchesDone)
     return true
   } catch {
     return false
@@ -288,16 +333,31 @@ export class LibraryRebuildService {
   }): Promise<LibraryRebuildStartResult> {
     try {
       if (this.active) throw new RebuildError('已有重建在运行；请等待完成或先取消')
-      const recovery = this.resumeEvidence(input.resumeFrom)
-      const runId = `lrb-${stamp(this.now())}-${randomUUID().slice(0, 8)}`
-      const record = emptyRun({
-        runId,
-        project: this.deps.config.project,
-        startedAt: this.now(),
-        requestedBy: input.by,
-        source: input.source,
-      })
-      this.deps.store.save(record)
+      const prior =
+        input.resumeFrom === undefined || input.resumeFrom === ''
+          ? null
+          : this.status(input.resumeFrom)
+      const retry =
+        prior?.status === 'failed' &&
+        this.deps.publishVersion &&
+        !this.deps.store.checkpoint(prior.project, prior.runId)
+          ? prior
+          : undefined
+      const recovery = retry
+        ? { completedEvidence: [...this.initialEvidence(retry)], responses: {}, pending: '' }
+        : this.resumeEvidence(input.resumeFrom)
+      const record =
+        retry ??
+        emptyRun({
+          runId: `lrb-${stamp(this.now())}-${randomUUID().slice(0, 8)}`,
+          project: this.deps.config.project,
+          startedAt: this.now(),
+          requestedBy: input.by,
+          source: input.source,
+        })
+      const runId = record.runId
+      if (retry) this.deps.store.claimRecovery(retry, process.pid)
+      else this.deps.store.save(record)
       const controller = new AbortController()
       this.active = { runId, controller }
       this.completion = this.execute(record, controller, recovery)
@@ -312,6 +372,19 @@ export class LibraryRebuildService {
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
     }
+  }
+
+  private initialEvidence(run: LibraryRebuildRun): Set<string> {
+    const { path, completed } = recoveryPlan(this.deps.config, run)
+    const snapshot = JSON.stringify(run)
+    const history = join(dirname(path), `interrupted-${sha256Of(snapshot)}.json`)
+    if (existsSync(history)) {
+      if (readFileSync(history, 'utf8') !== snapshot)
+        throw new RebuildError('原中断记录摘要不符，待核对')
+    } else {
+      writeCheckpoint(history, snapshot)
+    }
+    return completed
   }
 
   private resumeEvidence(runId: string | undefined): Recovery {
@@ -538,6 +611,15 @@ export class LibraryRebuildService {
       perBatch: REBUILD_MATERIALS_PER_BATCH,
       maxBatches: REBUILD_MAX_BATCHES,
     })
+    checkBatchPlan({
+      dir: join(projectDir(this.deps.config), 'library-rebuild', runId),
+      run: initial,
+      completed: completedEvidence,
+      batches: domainPlan.batches,
+      existing,
+      taxonomy,
+      projectPath,
+    })
     this.patch(runId, { batches: domainPlan.batches.length })
     const errors = [...materials.skipped, ...taxonomyErrors]
     const conflicts: RebuildCandidateConflict[] = []
@@ -569,12 +651,7 @@ export class LibraryRebuildService {
     }
 
     const nodes = mergeRebuildNodes(taxonomy.nodes, proposedNodes, errors)
-    const rejectedBeforePlacement = invalidCandidates.length
     const candidates = this.placeCandidates(merged, nodes, invalidCandidates)
-    const misplaced = invalidCandidates.slice(rejectedBeforePlacement)
-    const retryEvidence = new Set(
-      misplaced.flatMap((item) => item.candidate.evidence.map((cite) => cite.evidenceId)),
-    )
     const comparison = this.compareBeforePublish({
       candidates,
       existing,
@@ -600,26 +677,40 @@ export class LibraryRebuildService {
       return
     }
 
-    const { fatal, issues, remainingMaterials, published, assignments } = this.publishReviewed({
+    const { published, assignments, publishError, partial } = this.publishReviewed({
       runId,
       plan,
       baseline,
-      processedEvidence,
-      retryEvidence,
-      completedEvidence,
-      taxonomy,
-      nodes,
-      candidates,
       errors,
+      taxonomy,
+      candidates,
+      nodes,
       taxonomyErrors,
       failure,
-      rejection: misplaced[0]?.reasons[0] ?? '',
-      invalidCount: invalidCandidates.length,
-      batchIssue,
-      materials,
     })
+    const outcome = rebuildOutcome({
+      batchIssue: partial || batchIssue,
+      failure,
+      publishError,
+      indexError: taxonomyErrors[0],
+      placementError:
+        merged.size > candidates.length ? invalidCandidates.at(-1)?.reasons[0] : undefined,
+      placed: candidates.length,
+    })
+    if (taxonomyErrors.length === 0) {
+      for (const id of completedBatchEvidence({
+        plan,
+        published,
+        invalidCandidates,
+        conflicts,
+        processedEvidence,
+        proposalsSaved: this.deps.publishVersion !== undefined,
+      }))
+        completedEvidence.add(id)
+    }
     const reportPath = this.writeReport({
       runId,
+      outcome,
       baseline: baselineSummary(baseline),
       plan,
       summary,
@@ -644,101 +735,82 @@ export class LibraryRebuildService {
       completedEvidence: materials.materials
         .filter(({ evidenceId }) => completedEvidence.has(evidenceId))
         .map(({ evidenceId }) => evidenceId),
-      remainingMaterials,
+      remainingMaterials: materials.materials.filter(
+        ({ evidenceId }) => !completedEvidence.has(evidenceId),
+      ).length,
     })
-    const problem = fatal || (!reportPath.complete ? '重建报告写入失败' : '')
     this.patch(runId, {
-      status: problem ? 'failed' : 'done',
-      error: problem || (issues.length ? '部分完成：' + issues.join('、') : ''),
+      ...outcome,
       stage: 'done',
       conflicts: summary.conflicts,
       unresolved: summary.unresolved,
       finishedAt: this.now(),
-      reportPath: reportPath.dir,
+      reportPath,
     })
   }
 
-  private publishReviewed(input: {
-    runId: string
-    plan: RebuildPlan
-    baseline: LibraryBaseline
-    processedEvidence: readonly string[]
-    retryEvidence: ReadonlySet<string>
-    completedEvidence: Set<string>
-    taxonomy: LibraryTaxonomy
-    nodes: readonly TaxonomyNode[]
-    candidates: readonly RebuildCandidate[]
-    errors: string[]
-    taxonomyErrors: string[]
-    failure: string
-    rejection: string
-    invalidCount: number
-    batchIssue: string
-    materials: RebuildMaterials
-  }) {
-    const {
-      runId,
-      plan,
-      baseline,
-      processedEvidence,
-      retryEvidence,
-      completedEvidence,
-      taxonomy,
-      nodes,
-      candidates,
-      errors,
-      taxonomyErrors,
-      failure,
-      rejection,
-      invalidCount,
-      batchIssue,
-      materials,
-    } = input
-    this.deps.store.saveCheckpoint(this.deps.config.project, runId, '')
+  private beginPublication(
+    runId: string,
+    plan: RebuildPlan,
+    baseline: LibraryBaseline,
+    mayWrite: boolean,
+  ): void {
+    if (mayWrite) {
+      this.deps.store.saveCheckpoint(this.deps.config.project, runId, '')
+      writeFileSync(
+        join(projectDir(this.deps.config), 'library-rebuild', runId, 'publication-issued'),
+        runId,
+        { flag: 'wx', mode: 0o600 },
+      )
+    }
     this.patch(runId, { stage: 'publish' })
     if (this.deps.publishVersion)
       this.deps.store.saveProposals(
         this.deps.config.project,
         buildProposals(plan, baseline, runId, this.now().slice(0, 10)),
       )
-    const publicationErrors: string[] = []
+  }
+
+  private publishReviewed(input: {
+    runId: string
+    plan: RebuildPlan
+    baseline: LibraryBaseline
+    errors: string[]
+    taxonomy: LibraryTaxonomy
+    candidates: readonly RebuildCandidate[]
+    nodes: readonly TaxonomyNode[]
+    taxonomyErrors: string[]
+    failure: string
+  }) {
+    const { runId, plan, baseline, errors, taxonomy, candidates, nodes, taxonomyErrors, failure } =
+      input
+    this.beginPublication(runId, plan, baseline, !failure || candidates.length > 0)
+    const publishErrors: string[] = []
     const skipped: string[] = []
-    const published = this.publish(plan, { errors: publicationErrors, skipped }, runId, baseline)
-    errors.push(...publicationErrors, ...skipped)
-    const receipts = {
+    const published = this.publish(plan, { errors: publishErrors, skipped }, runId, baseline)
+    errors.push(...skipped)
+    errors.push(...publishErrors)
+    const publication = {
       published: published.length,
       drafts: published.length,
       publishedJson: JSON.stringify(published),
     }
-    this.patch(runId, receipts)
-    if (published.length === plan.publish.length) {
-      for (const id of processedEvidence) if (!retryEvidence.has(id)) completedEvidence.add(id)
-    }
+    this.patch(runId, publication)
     const publishedIds = new Set(published.map(({ id }) => id))
     const assignments = mergeAssignments(
       taxonomy.assignments,
       candidates.filter(({ id }) => publishedIds.has(id)),
     )
-    const fatal =
-      failure ||
-      (!published.length ? publicationErrors.join('、') : '') ||
-      (!candidates.length ? rejection : '')
-    const beforeIndex = errors.length
-    if (!fatal && taxonomyErrors.length === 0) this.saveTaxonomyIfNeeded(nodes, assignments, errors)
-    const issues = [
-      ...publicationErrors,
-      ...skipped,
-      ...errors.slice(beforeIndex),
-      ...taxonomyErrors,
-    ]
-    if (rejection) issues.push(rejection)
-    if (invalidCount) issues.push('未通过核对的候选 ' + invalidCount + ' 条')
-    if (batchIssue) issues.push(batchIssue)
-    const remainingMaterials = materials.materials.filter(
-      ({ evidenceId }) => !completedEvidence.has(evidenceId),
-    ).length
-    if (remainingMaterials > 0) issues.push('待处理材料 ' + remainingMaterials + ' 份')
-    return { fatal, issues, remainingMaterials, published, assignments }
+    if (!failure && taxonomyErrors.length === 0) {
+      this.saveTaxonomyIfNeeded(nodes, assignments, taxonomyErrors)
+      errors.push(...taxonomyErrors)
+    }
+    return {
+      published,
+      assignments,
+      publishError: published.length ? undefined : (publishErrors[0] ?? skipped[0]),
+      partial: [...publishErrors, ...skipped].join('、'),
+    }
   }
 
   private compareBeforePublish(input: {
@@ -844,6 +916,7 @@ export class LibraryRebuildService {
     const log: RebuildBatchLogEntry[] = []
     const processedEvidence: string[] = []
     let discarded = 0
+    let unverified = ''
     for (const [index, plan] of input.batches.entries()) {
       try {
         input.controller.signal.throwIfAborted()
@@ -886,9 +959,9 @@ export class LibraryRebuildService {
         domain: plan.domainId,
         materials: batch.length,
         candidates: checked.valid.length,
-        ...(result.reused === true ? { reused: true } : {}),
         status: checked.error ? 'failed' : 'ok',
         durationMs,
+        ...(result.reusedOutput === true ? { reused: true, reusedOutput: true } : {}),
         error: checked.error,
       })
       this.patch(input.runId, {
@@ -896,8 +969,13 @@ export class LibraryRebuildService {
         candidates: merged.size,
         batchLogJson: JSON.stringify(log),
       })
+      if (result.unverifiedDispatch === true) {
+        unverified = result.error
+        break
+      }
     }
-    return { merged, invalid, nodes, processedEvidence, ...batchProblems(log, discarded) }
+    const { failure, batchIssue } = batchProblems(log, discarded)
+    return { merged, invalid, nodes, processedEvidence, failure: unverified || failure, batchIssue }
   }
 
   private async runBatch(input: {
@@ -928,56 +1006,55 @@ export class LibraryRebuildService {
     )
     mkdirSync(dirname(transcriptPath), { recursive: true })
     const parentWorkKey = `library-rebuild:${input.runId}`
-    const key = sha256Of(JSON.stringify([input.projectPath, prompt, attempt]))
-    const state = input.recovery
-    const save = () =>
-      this.deps.store.saveCheckpoint(this.deps.config.project, input.runId, JSON.stringify(state))
-    const cached = state.responses[key]
-    if (cached !== undefined) {
-      save()
-      const parsed = parseRebuildOutput(cached, input.batch)
-      return { ...parsed, error: '', reused: true }
-    }
-    state.pending = key
-    save()
-    let result: AgentRunResult
+    let result: BatchResponse
     try {
-      result = await this.deps.runner.run({
-        role: AGENT_PRODUCT,
-        cwd: input.projectPath,
-        attempt,
-        prompt:
-          attempt === 1
-            ? prompt
-            : `上次仅返回了工具调用。本轮无法执行工具，请直接根据所附证据返回候选 JSON。\n${prompt}`,
-        permission: 'workspace-write',
-        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-        transcriptPath,
-        parentSessionId: input.parentSessionId,
-        parentWorkKey,
-        workKey: `${parentWorkKey}:batch:${input.index + 1}`,
-        signal: input.controller.signal,
-        tools: 'none',
-      })
+      const receiptPath = join(
+        projectDir(this.deps.config),
+        'library-rebuild',
+        input.runId,
+        `batch-${input.index + 1}-${attempt}.json`,
+      )
+      const dispatch = () =>
+        this.deps.runner.run({
+          role: AGENT_PRODUCT,
+          cwd: input.projectPath,
+          attempt,
+          prompt:
+            attempt === 1
+              ? prompt
+              : `上次仅返回了工具调用。本轮无法执行工具，请直接根据所附证据返回候选 JSON。\n${prompt}`,
+          permission: 'workspace-write',
+          timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+          transcriptPath,
+          parentSessionId: input.parentSessionId,
+          parentWorkKey,
+          workKey: `${parentWorkKey}:batch:${input.index + 1}`,
+          signal: input.controller.signal,
+          tools: 'none',
+        })
+      const key = sha256Of(JSON.stringify([input.projectPath, prompt, attempt]))
+      result =
+        this.deps.publishVersion && input.recovery.responses[key] === undefined
+          ? await batchResponse(receiptPath, dispatch)
+          : await this.checkpointResponse(input.runId, input.recovery, key, dispatch)
     } catch (error) {
       return {
         candidates: [],
         nodes: [],
-        error: `批次 ${input.index + 1} 调用失败：${errorMessage(error)}`,
+        error: `批次 ${input.index + 1} 调用失败，待核对：${errorMessage(error)}`,
+        unverifiedDispatch: true,
         rejected: [],
       }
     }
-    state.pending = ''
-    if (result.status !== 'completed') {
+    if (!result.completed) {
       return {
         candidates: [],
         nodes: [],
-        error: `批次 ${input.index + 1} 未完成：${result.reason || result.status}`,
+        error: `批次 ${input.index + 1} 未完成：${result.reason}`,
         rejected: [],
+        reusedOutput: result.reusedOutput,
       }
     }
-    state.responses[key] = result.text
-    save()
     try {
       const parsed = parseRebuildOutput(result.text, input.batch)
       return {
@@ -985,14 +1062,13 @@ export class LibraryRebuildService {
         nodes: parsed.nodes,
         error: '',
         rejected: parsed.rejected,
+        reusedOutput: result.reusedOutput,
       }
     } catch (error) {
-      delete state.responses[key]
-      save()
       if (
         error instanceof RebuildToolCallError &&
         attempt === 1 &&
-        result.toolCalls.length === 0 &&
+        !result.calledTools &&
         !input.controller.signal.aborted
       ) {
         input.errors.push(`批次 ${input.index + 1} 首次输出不可用：${error.message}，补问一次`)
@@ -1003,7 +1079,38 @@ export class LibraryRebuildService {
         nodes: [],
         error: `批次 ${input.index + 1} 输出不可用：${errorMessage(error)}`,
         rejected: [],
+        reusedOutput: result.reusedOutput,
       }
+    }
+  }
+
+  private async checkpointResponse(
+    runId: string,
+    state: Recovery,
+    key: string,
+    dispatch: () => Promise<AgentRunResult>,
+  ): Promise<BatchResponse> {
+    const save = () =>
+      this.deps.store.saveCheckpoint(this.deps.config.project, runId, JSON.stringify(state))
+    const cached = state.responses[key]
+    if (cached !== undefined) {
+      save()
+      return { completed: true, calledTools: false, text: cached, reason: '', reusedOutput: true }
+    }
+    state.pending = key
+    save()
+    const result = await dispatch()
+    state.pending = ''
+    if (result.status === 'completed') {
+      state.responses[key] = result.text
+      save()
+    }
+    return {
+      completed: result.status === 'completed',
+      calledTools: result.toolCalls.length > 0,
+      text: result.text,
+      reason: result.reason || result.status,
+      reusedOutput: false,
     }
   }
 
@@ -1135,18 +1242,18 @@ export class LibraryRebuildService {
     for (const item of plan.publish) {
       const receipt = publicationRecord(item, candidates)
       const result = this.deps.publishVersion?.({
-        afterWrite: () =>
-          this.patch(runId, {
-            published: published.length + 1,
-            drafts: published.length + 1,
-            publishedJson: JSON.stringify([...published, receipt]),
-          }),
         id: item.id,
         body: item.content,
         sourcePath: item.path,
         changeReason: `需求库重建 ${runId}`,
         changedBy: 'library-rebuild',
         now: this.now(),
+        afterWrite: () =>
+          this.patch(runId, {
+            published: published.length + 1,
+            drafts: published.length + 1,
+            publishedJson: JSON.stringify([...published, receipt]),
+          }),
         ...(item.replacesSha === ''
           ? {}
           : {
@@ -1164,6 +1271,7 @@ export class LibraryRebuildService {
   }
 
   private writeReport(input: {
+    outcome: ReturnType<typeof rebuildOutcome>
     runId: string
     baseline: ReturnType<typeof baselineSummary>
     plan: RebuildPlan
@@ -1185,13 +1293,15 @@ export class LibraryRebuildService {
     unclassifiedEntries: readonly string[]
     completedEvidence: readonly string[]
     remainingMaterials: number
-  }): { dir: string; complete: boolean } {
+  }): string {
     const dir = join(projectDir(this.deps.config), 'library-rebuild', input.runId)
     mkdirSync(dir, { recursive: true })
+    const completedIds = new Set(input.completedEvidence)
     const detail = {
       runId: input.runId,
       project: this.deps.config.project,
       generatedAt: this.now(),
+      outcome: input.outcome,
       baseline: input.baseline,
       totalMaterials: input.materials.materials.length,
       processedMaterials: input.completedEvidence.length,
@@ -1207,12 +1317,15 @@ export class LibraryRebuildService {
       unclassifiedEntries: input.unclassifiedEntries,
       completedEvidence: input.completedEvidence,
       remainingMaterials: input.remainingMaterials,
+      remainingEvidence: input.materials.materials
+        .map(({ evidenceId }) => evidenceId)
+        .filter((id) => !completedIds.has(id)),
       reviews: input.plan.reviews,
       published: input.published,
       overflow: input.plan.overflow,
       summary: input.summary,
     }
-    const jsonSaved = writeAtomic(join(dir, 'run.json'), `${JSON.stringify(detail, null, 2)}\n`)
+    writeReportPart(join(dir, 'run.json'), `${JSON.stringify(detail, null, 2)}\n`)
     const lines = [
       `# 需求库重建报告 ${input.runId}`,
       '',
@@ -1282,9 +1395,203 @@ export class LibraryRebuildService {
         : []),
       '',
     ]
-    const markdownSaved = writeAtomic(join(dir, 'report.md'), `${lines.join('\n')}\n`)
-    return { dir, complete: jsonSaved && markdownSaved }
+    writeReportPart(join(dir, 'report.md'), `${lines.join('\n')}\n`)
+    return dir
   }
+}
+
+function rebuildOutcome(input: {
+  batchIssue: string
+  failure: string
+  publishError: string | undefined
+  indexError: string | undefined
+  placementError: string | undefined
+  placed: number
+}): { status: 'failed' | 'done'; error: string } {
+  const failure = input.failure || (input.publishError ?? input.indexError ?? '')
+  const placement = input.placementError ?? ''
+  return {
+    status: failure || (placement && input.placed === 0) ? 'failed' : 'done',
+    error: failure || placement || (input.batchIssue ? '部分完成：' + input.batchIssue : ''),
+  }
+}
+
+function writeReportPart(path: string, content: string): void {
+  if (!writeAtomic(path, content)) throw new RebuildError(`报告写入失败：${basename(path)}`)
+}
+
+function hostReleased(pid: number): boolean {
+  if (pid === process.pid) return true
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return asRecord(error)?.['code'] === 'ESRCH'
+  }
+}
+
+function checkBatchPlan(input: {
+  dir: string
+  run: LibraryRebuildRun
+  completed: ReadonlySet<string>
+  batches: ReadonlyArray<{ materials: readonly RebuildMaterial[] }>
+  existing: readonly RebuildEntrySnapshot[]
+  taxonomy: LibraryTaxonomy
+  projectPath: string
+}) {
+  const { dir, run, completed, batches } = input
+  const path = join(dir, 'batch-plan.json')
+  const plan = JSON.stringify({
+    project: run.project,
+    runId: run.runId,
+    completedEvidence: [...completed],
+    projectPath: sha256Of(realpathSync(input.projectPath)),
+    context: sha256Of(JSON.stringify([input.existing, input.taxonomy])),
+    batches: batches.map((batch) => sha256Of(JSON.stringify(batch.materials))),
+  })
+  if (run.status !== 'failed') {
+    writeCheckpoint(path, plan)
+    return
+  }
+  if (readFileSync(path, 'utf8') !== plan)
+    throw new RebuildError('材料、项目、分类或需求库基线已变化，待核对')
+  verifyBatchReceipts(dir, batches.length, run.batchesDone)
+}
+
+function verifyBatchReceipts(dir: string, count: number, done: number) {
+  for (let i = 0; i < count; i++) {
+    for (const attempt of [1, 2]) {
+      verifyDispatch(join(dir, `batch-${i + 1}-${attempt}.json`), attempt === 1 && i < done)
+    }
+  }
+}
+
+function writeCheckpoint(path: string, body: string): void {
+  if (!writeAtomic(path, body, 0o600))
+    throw new RebuildError(`回执 ${basename(path)} 未能写入，待核对`)
+}
+
+interface BatchResponse {
+  reusedOutput: boolean
+  completed: boolean
+  calledTools: boolean
+  text: string
+  reason: string
+}
+
+function receiptDigest(path: string, payload: string): string {
+  return sha256Of(JSON.stringify([basename(dirname(path)), basename(path), payload]))
+}
+
+function parseReceiptRecord(raw: string) {
+  try {
+    return asRecord(JSON.parse(raw))
+  } catch {
+    throw new RebuildError('回执内容无法解析，待核对')
+  }
+}
+
+function readBatchResponse(path: string): BatchResponse {
+  const receipt = parseReceiptRecord(readFileSync(path, 'utf8'))
+  if (receipt?.['state'] === 'issued') {
+    throw new RebuildError(`批次 ${basename(path)} 已派发且缺少返回回执，待核对`)
+  }
+  const payload = receipt?.['payload']
+  if (typeof payload !== 'string' || receipt?.['digest'] !== receiptDigest(path, payload)) {
+    throw new RebuildError('批次回执摘要不一致，待核对')
+  }
+  const response = parseReceiptRecord(payload)
+  const completed = response?.['completed']
+  const calledTools = response?.['calledTools']
+  const text = response?.['text']
+  const reason = response?.['reason']
+  if (
+    typeof completed !== 'boolean' ||
+    typeof calledTools !== 'boolean' ||
+    typeof text !== 'string' ||
+    typeof reason !== 'string'
+  ) {
+    throw new RebuildError('批次回执内容缺失，待核对')
+  }
+  return { completed, calledTools, text, reason, reusedOutput: true }
+}
+
+function verifyDispatch(path: string, logged: boolean): void {
+  if (existsSync(path)) {
+    readBatchResponse(path)
+    return
+  }
+  if (logged) {
+    throw new RebuildError(`批次 ${basename(path)} 缺少完整调用回执，待核对`)
+  }
+}
+
+async function batchResponse(
+  path: string,
+  call: () => Promise<AgentRunResult>,
+): Promise<BatchResponse> {
+  if (existsSync(path)) return readBatchResponse(path)
+  writeFileSync(path, '{"state":"issued"}', { flag: 'wx', mode: 0o600 })
+  const result = await call()
+  const response = {
+    completed: result.status === 'completed',
+    calledTools: result.toolCalls.length > 0,
+    text: result.text,
+    reason: result.reason || result.status,
+  }
+  const payload = JSON.stringify({
+    ...response,
+    sessionId: result.sessionId,
+    durationMs: result.durationMs,
+  })
+  writeCheckpoint(path, JSON.stringify({ payload, digest: receiptDigest(path, payload) }))
+  return { ...response, reusedOutput: false }
+}
+
+function savedEvidence(
+  saved: Record<string, unknown> | undefined,
+  run: LibraryRebuildRun,
+): Set<string> {
+  const values = saved?.['completedEvidence']
+  if (!isEvidenceList(values)) {
+    throw new RebuildError('重建报告没有续跑记录，待核对')
+  }
+  if (saved?.['runId'] !== run.runId || saved['project'] !== run.project) {
+    throw new RebuildError('重建记录的运行或项目身份不一致，待核对')
+  }
+  return new Set(values)
+}
+
+function completedBatchEvidence(input: {
+  processedEvidence: readonly string[]
+  plan: RebuildPlan
+  published: readonly PublishedEntry[]
+  invalidCandidates: ReadonlyArray<{ candidate: RebuildCandidate }>
+  conflicts: readonly RebuildCandidateConflict[]
+  proposalsSaved: boolean
+}): string[] {
+  const { plan, published, invalidCandidates, conflicts, proposalsSaved } = input
+  const publishedIds = new Set(published.map(({ id }) => id))
+  const pending = new Set<string>()
+  const hold = (candidate: RebuildCandidate) => {
+    for (const evidence of candidate.evidence) pending.add(evidence.evidenceId)
+  }
+  for (const { candidate } of invalidCandidates) hold(candidate)
+  for (const review of plan.reviews) {
+    if (review.kind === 'unchanged') continue
+    if (review.kind === 'create' || review.kind === 'update') {
+      if (publishedIds.has(review.candidate.id)) continue
+    } else if (review.kind === 'proposed' || review.kind === 'stale') {
+      if (proposalsSaved) continue
+    }
+    hold(review.candidate)
+  }
+  for (const conflict of conflicts) {
+    hold(conflict.left)
+    hold(conflict.right)
+  }
+  return input.processedEvidence.filter((id) => !pending.has(id))
 }
 
 function emptyRun(input: {
@@ -1620,11 +1927,11 @@ function headerConfirmed(text: string, source: string, today: string): string | 
   return `${next}${text.slice(end)}`
 }
 
-function writeAtomic(path: string, content: string): boolean {
+function writeAtomic(path: string, content: string, mode = 0o666): boolean {
   const temporary = `${path}.tmp-${randomUUID()}`
   try {
     mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(temporary, content, 'utf8')
+    writeFileSync(temporary, content, { encoding: 'utf8', mode })
     renameSync(temporary, path)
     return true
   } catch {

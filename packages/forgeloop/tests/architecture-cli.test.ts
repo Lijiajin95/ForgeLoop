@@ -53,6 +53,60 @@ function args(...params: string[]) {
   process.exitCode = 0
   process.argv = ['node', 'cli', ...params]
 }
+
+it.each([
+  [],
+  ['../escape', 'root', sha],
+  ['example'],
+  ['example', '', sha],
+  ['example', 'root', 'HEAD'],
+])('rejects invalid sync arguments without starting a collector: %s', async (...values) => {
+  args(...values)
+  await import('../src/cli/architecture-sync.js')
+  await vi.waitFor(() => expect(process.exitCode).toBe(1))
+  expect(errors.join(' ')).toContain('需要项目、记录根和完整主线提交')
+})
+
+it('cancels an active sync on termination and reports the worker failure', async () => {
+  const previous = new Set(process.listeners('SIGTERM'))
+  const started: string[] = []
+  vi.doMock('../src/runtime/architecture-collector.js', () => ({
+    syncArchitectureMainline: async (
+      repo: Repository,
+      config: { project: string },
+      head: string,
+      signal: AbortSignal,
+    ) => {
+      started.push(config.project, head)
+      expect(repo.architectureMetrics.history(config.project)).toEqual([])
+      await new Promise<void>((resolve) =>
+        signal.addEventListener('abort', () => resolve(), { once: true }),
+      )
+      throw new Error('sync cancelled')
+    },
+  }))
+  try {
+    args('example', root, sha)
+    await import('../src/cli/architecture-sync.js')
+    expect(started).toEqual(['example', sha])
+    const onStop = process.listeners('SIGTERM').find((f) => !previous.has(f))
+    if (!onStop) throw new Error('Sync did not register shutdown')
+    onStop('SIGTERM')
+    await vi.waitFor(() => expect(process.exitCode).toBe(1))
+    expect(errors).toEqual(['sync cancelled'])
+    const db = new DatabaseSync(database, { readOnly: true })
+    try {
+      expect(db.prepare('PRAGMA quick_check').get()).toMatchObject({ quick_check: 'ok' })
+    } finally {
+      db.close()
+    }
+  } finally {
+    for (const listener of process.listeners('SIGTERM')) {
+      if (!previous.has(listener)) process.removeListener('SIGTERM', listener)
+    }
+    vi.doUnmock('../src/runtime/architecture-collector.js')
+  }
+})
 async function observe(...source: string[]) {
   args('--db', database, '--project', 'example', ...source)
   await import('../src/cli/architecture-observe.js')

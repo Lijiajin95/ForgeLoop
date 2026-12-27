@@ -74,3 +74,68 @@ it('scopes citations to the project, commit, verified body and visible productio
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+it('keeps the confirmed version visible before subsequent edits and respects each confirmation time', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fl-semantic-time-'))
+  const db = Database.open(join(root, 'projects', 'p', 'records.sqlite'))
+  const repo = new Repository(db)
+  try {
+    const publish = (id: string, day: number, source: string, status: string) => {
+      const date = '2026-12-' + day
+      const result = publishLibraryEntry({
+        repo,
+        recordsRoot: root,
+        body:
+          '<!-- library\n' +
+          JSON.stringify({
+            id,
+            status,
+            title: id,
+            source,
+            topics: ['rule'],
+            summary: id,
+            updatedAt: date,
+          }) +
+          '\n-->\n\nrevision ' +
+          day,
+        changedBy: 'fixture',
+        changeReason: 'fixture',
+        now: date + 'T00:00:00.000Z',
+      })
+      if (!result.ok) throw new Error(result.reason)
+    }
+    publish('rules.history', 10, 'user:initial', 'confirmed')
+    publish('rules.history', 11, 'user:next', 'confirmed')
+    publish('rules.history', 12, 'code:proposed', 'draft')
+    publish('rules.code', 10, 'code:legacy', 'confirmed')
+    db.handle
+      .prepare(
+        "UPDATE library_entries SET confirmed_version=1,confirmed_by='fixture',confirmed_at='2026-12-11T00:00:00Z' WHERE id='rules.code'",
+      )
+      .run()
+    const atDay = (day: number) =>
+      semanticLibraryInput({
+        recordsRoot: root,
+        project: 'p',
+        commits,
+        cutoff: '2026-12-' + day + 'T12:00:00Z',
+      }).library
+    expect(atDay(10).find((entry) => entry.id === 'rules.history')).toMatchObject({
+      status: 'confirmed',
+      versions: [{ version: 1, body: 'revision 10' }],
+    })
+    expect(atDay(11).find((entry) => entry.id === 'rules.history')).toMatchObject({
+      status: 'confirmed',
+      versions: [{ version: 2 }],
+    })
+    expect(atDay(12).find((entry) => entry.id === 'rules.history')).toMatchObject({
+      status: 'confirmed',
+      versions: [{ version: 2 }],
+    })
+    expect(atDay(10).find((entry) => entry.id === 'rules.code')?.status).toBe('draft')
+    expect(atDay(11).find((entry) => entry.id === 'rules.code')?.status).toBe('confirmed')
+  } finally {
+    db.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

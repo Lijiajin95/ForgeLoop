@@ -243,6 +243,17 @@ export class LibraryRebuildStore {
     if (change.changes !== 1) throw new RuleViolationError('提案已处理或已变化')
   }
 
+  claimRecovery(run: LibraryRebuildRun, pid: number): void {
+    const updated = this.db
+      .prepare(
+        `UPDATE library_rebuilds SET status='queued',pid=?,finished_at='',error=''
+       WHERE run_id=? AND project=? AND status='failed' AND pid=? AND finished_at=?
+       AND batch_log_json=? AND published=0 AND published_json='[]'`,
+      )
+      .run(pid, run.runId, run.project, run.pid, run.finishedAt, run.batchLogJson)
+    if (updated.changes !== 1) throw new RuleViolationError('重建回执或运行归属已变化，待核对')
+  }
+
   markInterrupted(project: string, pid: number, now: string): number {
     const result = this.db
       .prepare(

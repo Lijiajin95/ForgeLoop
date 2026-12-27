@@ -109,12 +109,14 @@ export interface VerificationEvidenceMetrics {
   }[]
 
   readonly evaluatedRequirements: number
+  readonly requirementsToEvaluate?: number
   readonly unreadableReports: number
   readonly attemptsWithReport: number
   readonly identityMismatches: number
   readonly identityMismatchFields: readonly VerificationIdentityMismatch[]
   readonly identityIncomplete: number
   readonly missingReports: number
+  readonly missingReportDigests?: number
   readonly reportHashMismatches: number
   readonly legacyReports: number
   readonly validReports: number
@@ -155,7 +157,7 @@ export interface VerificationEfficiencyMetrics {
   readonly reuseViolations: number
 }
 
-interface ReportEvidence {
+interface ReportIdentity {
   readonly candidateSha256: string | null
   readonly requirementVersion: number | null
   readonly attemptNumber: number | null
@@ -165,6 +167,9 @@ interface ReportEvidence {
   readonly workspaceSha256: string | null
   readonly project: string | null
   readonly materialsSha256: string | null
+}
+
+interface ReportEvidence extends ReportIdentity {
   readonly requiredScenarios: number
   readonly requiredScenariosPassed: number
   readonly acceptanceCriteria: number
@@ -196,13 +201,7 @@ function inWindow(at: string, from: Date | null, to: Date): boolean {
 type Attempt = DevMetricFacts['attempts'][number]
 
 function groupAttempts(attempts: readonly Attempt[]): Map<string, Attempt[]> {
-  const byRequirement = new Map<string, Attempt[]>()
-  for (const attempt of attempts) {
-    const list = byRequirement.get(attempt.reqId) ?? []
-    list.push(attempt)
-    byRequirement.set(attempt.reqId, list)
-  }
-  return byRequirement
+  return Map.groupBy(attempts, (attempt) => attempt.reqId)
 }
 
 function attemptGroupKey(attempt: Attempt): string {
@@ -252,21 +251,13 @@ function candidateTimeSort(left: DevCandidateFact, right: DevCandidateFact): num
   )
 }
 
-interface FirstCandidateOutcomes {
-  readonly total: number
-  readonly verified: number
-  readonly reviewed: number
-  readonly committed: number
-  readonly delivered: number
-}
-
 function firstCandidateOutcomes(input: {
   readonly facts: DevMetricFacts
   readonly reviews?: readonly VerificationReviewFact[]
   readonly deliveries?: readonly VerificationDeliveryFact[]
   readonly from: Date | null
   readonly to: Date
-}): FirstCandidateOutcomes {
+}) {
   const cohort = new Set<string>()
   for (const candidate of input.facts.candidates) {
     if (inWindow(candidate.at, input.from, input.to)) cohort.add(candidateGroupKey(candidate))
@@ -601,39 +592,25 @@ function parseReportEvidence(json: string): ReportEvidence | null {
   }
 }
 
-function reportIdentityOf(report: Record<string, unknown>): {
-  readonly candidateSha256: string | null
-  readonly requirementVersion: number | null
-  readonly attemptNumber: number | null
-  readonly reqId: string | null
-  readonly planVersion: number | null
-  readonly attemptId: string | null
-  readonly workspaceSha256: string | null
-  readonly project: string | null
-  readonly materialsSha256: string | null
-} {
-  const attemptId =
-    typeof report['attemptId'] === 'string'
-      ? report['attemptId']
-      : typeof report['attempt_id'] === 'string'
-        ? report['attempt_id']
-        : null
+function stringOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' ? value : null
+}
+
+function reportIdentityOf(report: Record<string, unknown>): ReportIdentity {
   return {
-    candidateSha256:
-      typeof report['candidateSha256'] === 'string' ? report['candidateSha256'] : null,
-    requirementVersion:
-      typeof report['requirementVersion'] === 'number' ? report['requirementVersion'] : null,
-    attemptNumber: typeof report['attemptNumber'] === 'number' ? report['attemptNumber'] : null,
-    reqId: typeof report['reqId'] === 'string' ? report['reqId'] : null,
-    planVersion: typeof report['planVersion'] === 'number' ? report['planVersion'] : null,
-    attemptId,
-    workspaceSha256:
-      typeof report['workspaceSha256'] === 'string' ? report['workspaceSha256'] : null,
-    project: typeof report['project'] === 'string' ? report['project'] : null,
-    materialsSha256:
-      typeof report['verificationMaterialsSha256'] === 'string'
-        ? report['verificationMaterialsSha256']
-        : null,
+    candidateSha256: stringOrNull(report['candidateSha256']),
+    requirementVersion: numberOrNull(report['requirementVersion']),
+    attemptNumber: numberOrNull(report['attemptNumber']),
+    reqId: stringOrNull(report['reqId']),
+    planVersion: numberOrNull(report['planVersion']),
+    attemptId: stringOrNull(report['attemptId']) ?? stringOrNull(report['attempt_id']),
+    workspaceSha256: stringOrNull(report['workspaceSha256']),
+    project: stringOrNull(report['project']),
+    materialsSha256: stringOrNull(report['verificationMaterialsSha256']),
   }
 }
 
@@ -654,13 +631,7 @@ function attemptOrder(attempt: VerificationReportFact): number {
   return Date.parse(attempt.verifiedAt) * 1000 + attempt.attemptNumber
 }
 
-interface IdentityCheck {
-  readonly mismatches: readonly string[]
-  readonly missing: readonly string[]
-  readonly legacy: boolean
-}
-
-function identityCheck(fact: VerificationReportFact, evidence: ReportEvidence): IdentityCheck {
+function compareReportIdentity(fact: VerificationReportFact, evidence: ReportEvidence) {
   const mismatches: string[] = []
   const missing: string[] = []
   const pairs: readonly (readonly [string, string | number | null, string | number])[] = [
@@ -691,29 +662,41 @@ function identityCheck(fact: VerificationReportFact, evidence: ReportEvidence): 
   ) {
     mismatches.push('verificationMaterialsSha256')
   }
+  return { mismatches, missing }
+}
+
+function evidenceCheck(fact: VerificationReportFact, evidence: ReportEvidence) {
+  const { mismatches, missing } = compareReportIdentity(fact, evidence)
+  const digest = reportDigestStatus(fact)
+  const identityMatches = mismatches.length === 0 && missing.length === 0
   return {
     mismatches,
     missing,
-    legacy: evidence.attemptId === null || fact.reportSha256 === '',
+    digest,
+    legacy:
+      identityMatches &&
+      digest !== 'mismatch' &&
+      (evidence.attemptId === null || digest === 'missing'),
+    accepted: identityMatches && digest === 'verified',
   }
 }
 
-function reportHashMismatch(fact: VerificationReportFact): boolean {
-  if (fact.reportSha256 === '') return false
-  return createHash('sha256').update(fact.reportJson).digest('hex') !== fact.reportSha256
+function reportDigestStatus(fact: VerificationReportFact): 'missing' | 'mismatch' | 'verified' {
+  if (fact.reportSha256.trim() === '') return 'missing'
+  return createHash('sha256').update(fact.reportJson).digest('hex') === fact.reportSha256
+    ? 'verified'
+    : 'mismatch'
 }
 
 function planChangeCounts(
   attempts: readonly VerificationReportFact[],
   parsed: ReadonlyMap<string, ReportEvidence | null>,
 ): { readonly withReason: number; readonly withoutReason: number } {
-  const byCandidate = new Map<string, VerificationReportFact[]>()
-  for (const attempt of attempts) {
-    const key = `${attempt.reqId}\u0000${String(attempt.planVersion)}\u0000${attempt.candidateSha256}`
-    const list = byCandidate.get(key) ?? []
-    list.push(attempt)
-    byCandidate.set(key, list)
-  }
+  const byCandidate = Map.groupBy(
+    attempts,
+    (attempt) =>
+      `${attempt.reqId}\u0000${String(attempt.planVersion)}\u0000${attempt.candidateSha256}`,
+  )
   let withReason = 0
   let withoutReason = 0
   for (const list of byCandidate.values()) {
@@ -721,7 +704,8 @@ function planChangeCounts(
     let previous: ReportEvidence | null | undefined
     for (const attempt of ordered) {
       const before = previous
-      const after = parsed.get(attempt.attemptId)
+      const evidence = parsed.get(attempt.attemptId)
+      const after = evidence && evidenceAccepted(attempt, evidence) ? evidence : null
       previous = after
       if (!before || !after || before.planDigest === after.planDigest) continue
       if (after.changeReason === '') withoutReason += 1
@@ -732,14 +716,15 @@ function planChangeCounts(
 }
 
 function reviewedOutcome(attempt: VerificationReportFact, to: Date) {
+  const reviewedAt = attempt.reviewedAt
   if (
     attempt.verdict !== 'pass' ||
-    attempt.reviewedAt === undefined ||
-    attempt.reviewedAt === '' ||
+    reviewedAt === undefined ||
+    reviewedAt === '' ||
     !attempt.reportSha256
   )
     return null
-  if (!inWindow(attempt.reviewedAt, new Date(attempt.verifiedAt), to)) return null
+  if (!inWindow(reviewedAt, new Date(attempt.verifiedAt), to)) return null
   const verdict = attempt.reviewVerdict
   return verdict === 'block' || verdict === 'pass' ? verdict : null
 }
@@ -788,56 +773,52 @@ export function computeVerificationEvidence(input: {
   for (const attempt of attempts) {
     parsed.set(attempt.attemptId, parseReportEvidence(attempt.reportJson))
   }
-  const summary = evidenceValidationSummary(attempts, parsed)
+  const { missingReportDigests, ...summary } = evidenceValidationSummary(attempts, parsed)
   const coverage = latestEvidenceCoverage(attempts, parsed)
   const changes = planChangeCounts(attempts, parsed)
   const requiredScenarios = coverage.requiredScenarios
+  const coverageRate = (pass: number, total: number): number | null =>
+    coverage.invalidLatestReports === 0 ? rateOf(pass, total).rate : null
   return {
     ...summary,
-    ...(attempts.length > 0 ? verificationTrace(attempts, parsed, input.to) : {}),
+    ...(attempts.length > 0
+      ? {
+          ...verificationTrace(attempts, parsed, input.to),
+          requirementsToEvaluate: coverage.evaluatedRequirements + coverage.invalidLatestReports,
+          missingReportDigests,
+        }
+      : {}),
     evaluatedRequirements: coverage.evaluatedRequirements,
     unreadableReports: coverage.unreadableReports,
     invalidLatestReports: coverage.invalidLatestReports,
     requiredScenarios,
     requiredScenariosPassed: coverage.requiredScenariosPassed,
-    requiredScenarioRate: rateOf(coverage.requiredScenariosPassed, requiredScenarios).rate,
+    requiredScenarioRate: coverageRate(coverage.requiredScenariosPassed, requiredScenarios),
     acceptanceCriteria: coverage.acceptanceCriteria,
     acceptanceCovered: coverage.acceptanceCovered,
-    acceptanceCoverage: rateOf(coverage.acceptanceCovered, coverage.acceptanceCriteria).rate,
+    acceptanceCoverage: coverageRate(coverage.acceptanceCovered, coverage.acceptanceCriteria),
     positiveCovered: coverage.positiveCovered,
-    positiveCoverage: rateOf(coverage.positiveCovered, requiredScenarios).rate,
+    positiveCoverage: coverageRate(coverage.positiveCovered, requiredScenarios),
     negativeCovered: coverage.negativeCovered,
-    negativeCoverage: rateOf(coverage.negativeCovered, requiredScenarios).rate,
+    negativeCoverage: coverageRate(coverage.negativeCovered, requiredScenarios),
     integrityViolations: coverage.integrityViolations,
     planChangeReasons: changes.withReason,
     planChangesWithoutReason: changes.withoutReason,
   }
 }
 
-interface EvidenceValidationSummary {
-  readonly attemptsWithReport: number
-  readonly identityMismatches: number
-  readonly identityMismatchFields: readonly VerificationIdentityMismatch[]
-  readonly identityIncomplete: number
-  readonly missingReports: number
-  readonly reportHashMismatches: number
-  readonly legacyReports: number
-  readonly validReports: number
-  readonly invalidReports: number
-}
-
 function evidenceAccepted(attempt: VerificationReportFact, evidence: ReportEvidence): boolean {
-  const check = identityCheck(attempt, evidence)
-  return check.mismatches.length === 0 && check.missing.length === 0 && !reportHashMismatch(attempt)
+  return evidenceCheck(attempt, evidence).accepted
 }
 
 function evidenceValidationSummary(
   attempts: readonly VerificationReportFact[],
   parsed: ReadonlyMap<string, ReportEvidence | null>,
-): EvidenceValidationSummary {
+) {
   let attemptsWithReport = 0
   let identityMismatches = 0
   let identityIncomplete = 0
+  let missingReportDigests = 0
   let reportHashMismatches = 0
   let legacyReports = 0
   let validReports = 0
@@ -846,21 +827,16 @@ function evidenceValidationSummary(
     const evidence = parsed.get(attempt.attemptId)
     if (evidence === undefined || evidence === null) continue
     attemptsWithReport += 1
-    const check = identityCheck(attempt, evidence)
+    const check = evidenceCheck(attempt, evidence)
     if (check.mismatches.length > 0) identityMismatches += 1
     for (const field of check.mismatches) {
       mismatchCounts.set(field, (mismatchCounts.get(field) ?? 0) + 1)
     }
     if (check.missing.length > 0) identityIncomplete += 1
-    if (reportHashMismatch(attempt)) reportHashMismatches += 1
-    if (
-      check.mismatches.length === 0 &&
-      check.missing.length === 0 &&
-      !reportHashMismatch(attempt)
-    ) {
-      validReports += 1
-      if (check.legacy) legacyReports += 1
-    }
+    if (check.digest === 'missing') missingReportDigests += 1
+    if (check.digest === 'mismatch') reportHashMismatches += 1
+    if (check.legacy) legacyReports += 1
+    if (check.accepted) validReports += 1
   }
   return {
     attemptsWithReport,
@@ -870,6 +846,7 @@ function evidenceValidationSummary(
       .sort((left, right) => right.count - left.count || left.field.localeCompare(right.field)),
     identityIncomplete,
     missingReports: attempts.filter((attempt) => attempt.reportJson.trim() === '').length,
+    missingReportDigests,
     reportHashMismatches,
     legacyReports,
     validReports,
@@ -877,24 +854,11 @@ function evidenceValidationSummary(
   }
 }
 
-interface LatestEvidenceCoverage {
-  evaluatedRequirements: number
-  unreadableReports: number
-  invalidLatestReports: number
-  requiredScenarios: number
-  requiredScenariosPassed: number
-  acceptanceCriteria: number
-  acceptanceCovered: number
-  positiveCovered: number
-  negativeCovered: number
-  integrityViolations: number
-}
-
 function latestEvidenceCoverage(
   attempts: readonly VerificationReportFact[],
   parsed: ReadonlyMap<string, ReportEvidence | null>,
-): LatestEvidenceCoverage {
-  const coverage: LatestEvidenceCoverage = {
+) {
+  const coverage = {
     evaluatedRequirements: 0,
     unreadableReports: 0,
     invalidLatestReports: 0,

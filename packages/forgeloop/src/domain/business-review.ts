@@ -162,10 +162,12 @@ function parseAttribution(value: unknown): BusinessReviewAttribution | undefined
   }
 }
 
-function matchesExitCodeEvidence(run: BusinessReviewCommandRun, evidence: string): boolean {
-  if (run.exitCode !== 0) return false
-  const needle = evidence.replace(/\s+/g, ' ').trim().toLowerCase()
-  return needle.length >= 8 && /exit[_ ]?code\s*:\s*0/.test(needle)
+function matchesPositiveEvidence(run: BusinessReviewCommandRun, item: BusinessReviewItem): boolean {
+  if (run.expectFailure === true || (run.exitCode !== undefined && run.exitCode !== 0)) return false
+  if (/^(?:（无输出）\s*)?exit[_ ]?code\s*:\s*0$/iu.test(item.evidence.trim())) {
+    return item.id === undefined && run.exitCode === 0 && !run.output.trim()
+  }
+  return matchesCommandOutput(run.output, item.evidence)
 }
 
 function checkItem(
@@ -204,14 +206,7 @@ function checkItem(
       issues.push(`${what}引用的错误对照没有失败：${text}`)
     }
   }
-  if (
-    !referenced.some(
-      (run) =>
-        run.expectFailure !== true &&
-        (matchesCommandOutput(run.output, item.evidence) ||
-          matchesExitCodeEvidence(run, item.evidence)),
-    )
-  ) {
+  if (!referenced.some((run) => matchesPositiveEvidence(run, item))) {
     issues.push(`${what}证据无法在验证输出中核对：${text}`)
   }
   return issues

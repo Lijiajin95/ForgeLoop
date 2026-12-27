@@ -454,6 +454,8 @@ async function fastForwardTarget(
       detail: `提交 ${result.commitSha.slice(0, 12)} 已创建，但目标工作树或 HEAD 已变化；未归并，保留现场`,
     }
   }
+  const binding = input.preWrite?.()
+  if (binding && !binding.ok) return { ...result, ok: false, detail: binding.detail }
   const merge = await runCommand(
     'git',
     ['merge', '--ff-only', result.commitSha],
@@ -518,6 +520,21 @@ async function recoverExistingCommit(
   checkPath: string,
   checkSha256: string,
 ): Promise<IntegrationResult> {
+  const parent = await git(input.projectPath, ['show', '-s', '--format=%P', existing])
+  const diff = await git(input.projectPath, ['diff', input.candidateBaseline, existing, '--binary'])
+  if (
+    parent.code !== 0 ||
+    parent.stdout.trim() !== input.candidateBaseline ||
+    diff.code !== 0 ||
+    sha256OfText(diff.stdout) !== input.expectedDiffSha256
+  ) {
+    return failure('已有提交的基线或候选差异与当前获准材料不符，保留现场，不自动归并', {
+      commitSha: existing,
+      checkPassed: true,
+      checkLogPath: checkPath,
+      checkSha256,
+    })
+  }
   const files = await commitFiles(input.projectPath, existing)
   const dropRef = async (): Promise<void> => {
     await runCommand(

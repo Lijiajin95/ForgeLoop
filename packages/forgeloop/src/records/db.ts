@@ -787,6 +787,45 @@ CREATE TABLE IF NOT EXISTS requirement_stops (
     resumed_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS architecture_mainline_sync (
+  project TEXT PRIMARY KEY,
+  owner TEXT NOT NULL DEFAULT '',
+  expires_ms INTEGER NOT NULL DEFAULT 0,
+  status_json TEXT CHECK (status_json IS NULL OR json_valid(status_json))
+);
+
+CREATE TABLE IF NOT EXISTS architecture_semantic_reviews (
+  revision INTEGER PRIMARY KEY,
+  project TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  entry_version INTEGER NOT NULL,
+  body_sha256 TEXT NOT NULL,
+  original_path TEXT NOT NULL,
+  candidate_digest TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('confirm','reject')),
+  target_path TEXT NOT NULL,
+  capability TEXT NOT NULL,
+  component TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  source TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS architecture_review_window ON architecture_semantic_reviews(project,reviewed_at);
+
+CREATE TABLE IF NOT EXISTS architecture_execution_baselines (
+    project TEXT NOT NULL,
+    req_id TEXT NOT NULL,
+    requirement_version INTEGER NOT NULL,
+    plan_version INTEGER NOT NULL,
+    baseline_commit TEXT NOT NULL,
+    snapshot_commit TEXT NOT NULL,
+    measured_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+    digest TEXT NOT NULL,
+    PRIMARY KEY (project,req_id,requirement_version,plan_version,baseline_commit,snapshot_commit)
+);
 CREATE TABLE IF NOT EXISTS requirement_code_candidates (
     req_id TEXT NOT NULL,
     plan_version INTEGER NOT NULL,

@@ -12,8 +12,7 @@ export const NS = 'forgeloop-board'
 export const BOARD_PATH = '/api/forgeloop/board'
 /** 与服务端 TERMINAL_STATUSES 保持一致：committed 也是终态，不再算“进行中”。 */
 export const TERMINAL_STATUSES = new Set(['committed', 'accepted', 'rejected', 'cancelled'])
-/** 一级页面顺序：工作台（复用 hierarchy 入口）、产品、度量、运维。 */
-export const PAGE_VIEWS = ['hierarchy', 'product', 'reliability', 'ops']
+export const PAGE_VIEWS = ['hierarchy', 'reliability'] as const
 /** 页面请求的默认条数；服务端上限同为 100。 */
 export const BOARD_LIMIT = 100
 /** 待办队列每页条数；服务端另有 1..100 的校验。 */

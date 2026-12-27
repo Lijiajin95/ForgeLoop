@@ -4,8 +4,8 @@ import type { ElementType } from 'react'
 
 import { BoardView } from '../src/client/parts/part-apply-05'
 import { setT } from '../src/client/parts/part-apply-01'
-import { AllTasksPane, DetailPane, QueuePane } from '../src/client/parts/part-apply-01'
-import { ProductPane } from '../src/client/parts/part-apply-02'
+import { DetailPane, QueuePane, TaskRow } from '../src/client/parts/part-apply-01'
+import { ProductPane, ProjectMigrationPanel } from '../src/client/parts/part-apply-02'
 import { ReliabilityPane } from '../src/client/parts/part-apply-03'
 import { OpsPane, StageBoard } from '../src/client/parts/part-apply-04'
 import { StageActivity } from '../src/client/parts/part-01'
@@ -46,37 +46,36 @@ const HOOK: Record<string, number> = {
   view: 6,
   filter: 7,
   mode: 8,
-  queueFrom: 9,
-  selection: 10,
-  tab: 11,
-  selectedPoint: 12,
-  overlay: 13,
-  activityStage: 14,
-  detailNonce: 16,
-  taskNonce: 17,
-  queueNonce: 18,
-  opsNonce: 19,
-  reliabilityNonce: 20,
-  productNonce: 21,
-  priority: 22,
-  queue: 23,
-  requirementDetail: 24,
-  taskDetail: 26,
-  ops: 28,
-  opsSelectedId: 29,
-  opsDetail: 30,
-  opsFilter: 31,
-  opsBusy: 32,
-  opsReadAt: 33,
-  windowKey: 34,
-  reliability: 35,
-  product: 37,
-  productReadAt: 38,
-  action: 39,
-  retry: 40,
+  selection: 9,
+  tab: 10,
+  selectedPoint: 11,
+  overlay: 12,
+  activityStage: 13,
+  detailNonce: 15,
+  taskNonce: 16,
+  queueNonce: 17,
+  opsNonce: 18,
+  reliabilityNonce: 19,
+  productNonce: 20,
+  priority: 21,
+  queue: 22,
+  requirementDetail: 23,
+  taskDetail: 25,
+  ops: 27,
+  opsSelectedId: 28,
+  opsDetail: 29,
+  opsFilter: 30,
+  opsBusy: 31,
+  opsReadAt: 32,
+  windowKey: 33,
+  reliability: 34,
+  product: 36,
+  productReadAt: 37,
+  action: 38,
+  retry: 39,
 }
 
-const SLOT_COUNT = 41
+const SLOT_COUNT = 40
 
 type SlotSeed = Record<string, unknown>
 
@@ -245,16 +244,22 @@ async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 20; index += 1) await Promise.resolve()
 }
 
+function renderSessionBoard(): unknown {
+  const props = { sessionId: SESSION }
+  const { type: SessionBoard } = BoardView(props)
+  return SessionBoard(props)
+}
+
 function render(seed: SlotSeed = {}): unknown {
   beginMount(seed)
-  const node = BoardView({ sessionId: SESSION })
+  const node = renderSessionBoard()
   expect(hookCursor).toBe(SLOT_COUNT)
   return node
 }
 
 function rerender(): unknown {
   beginRender()
-  const node = BoardView({ sessionId: SESSION })
+  const node = renderSessionBoard()
   expect(hookCursor).toBe(SLOT_COUNT)
   return node
 }
@@ -365,7 +370,7 @@ interface EventSeed {
 }
 
 function domEvent(seed: EventSeed = {}): Record<string, unknown> {
-  const target = { value: seed.value ?? '', checked: seed.checked ?? false }
+  const target = { value: seed.value ?? '', checked: seed.checked ?? false, closest: () => null }
   const currentTarget = seed.sameTarget === false ? { value: 'other' } : target
   return { target, currentTarget, key: seed.key }
 }
@@ -376,6 +381,11 @@ function invoke(element: ElementNode, name: string, event: unknown = domEvent())
 
 function invokeArgs(element: ElementNode, name: string, ...args: unknown[]): unknown {
   return handlerOf(element, name)(...args)
+}
+
+function renderComponent(element: ElementNode): unknown {
+  if (!isHandler(element.type)) throw new Error('expected a callable component')
+  return element.type(element.props)
 }
 
 interface EndpointCall {
@@ -546,7 +556,7 @@ function assertLoadedBoardHeader(node: unknown): void {
   expect(textOf(oneClass(node, 'flb-readat'))).toBe(
     'page.readAt(time=' + new Date('2026-12-01T08:00:00Z').toLocaleString() + ')',
   )
-  expect(textOf(oneClass(node, 'flb-queue-link'))).toBe('wb.queue(count=3) ›')
+  expect(buttonByText(oneClass(node, 'flb-reqscope'), 'wb.queue(count=3)')).toBeDefined()
 }
 
 function assertLoadedBoardSelection(node: unknown): void {
@@ -585,10 +595,9 @@ function assertLoadedBoardSearch(node: unknown): void {
 }
 
 function assertLoadedBoardStageActions(node: unknown): void {
-  const stageActions = oneType(node, StageActions)
+  const stageActions = oneType(oneClass(node, 'flb-reqpick'), StageActions)
   expect(propText(stageActions, 'stage')).toBe('all')
   expect(propText(stageActions, 'busy')).toBe('')
-  invoke(stageActions, 'onToggle')
   invoke(stageActions, 'onAction', 'advance')
   expect(stateOf('action')).toMatchObject({ busy: 'advance' })
 }
@@ -609,7 +618,7 @@ function assertLoadedBoardPanes(node: unknown): void {
   expect(stateOf('selection')).toMatchObject({ kind: 'task', taskId: 't1' })
   invoke(boardPane, 'onOpenQueue')
   expect(stateOf('mode')).toBe('issues')
-  expect(stateOf('queueFrom')).toBe('requirement')
+
   expect(textOf(oneClass(node, 'flb-footer'))).toContain('overview.boundarySource')
 }
 
@@ -633,20 +642,14 @@ describe('board shell', () => {
     expect(stateOf('auto')).toBe(false)
 
     const tabs = byClass(node, 'flb-tab')
-    expect(tabs).toHaveLength(4)
-    expect(tabs.map((item) => propText(item, 'aria-selected'))).toEqual([
-      'true',
-      'false',
-      'false',
-      'false',
-    ])
+    expect(tabs.map((item) => textOf(item))).toEqual(['nav.requirements', 'nav.reliability'])
+    expect(tabs.map((item) => item.props['aria-current'])).toEqual(['page', undefined])
     for (const tab of tabs) invoke(tab, 'onClick')
-    expect(stateOf('view')).toBe('ops')
+    expect(stateOf('view')).toBe('reliability')
     expect(stateOf('overlay')).toBe('')
 
-    expect(textOf(oneClass(node, 'flb-queue-link'))).toBe('wb.queue(count=0) ›')
-    invoke(oneClass(node, 'flb-queue-link'), 'onClick')
-    expect(stateOf('queueFrom')).toBe('requirement')
+    invoke(buttonByText(oneClass(node, 'flb-reqscope'), 'wb.queue(count=0)'), 'onClick')
+
     expect(stateOf('mode')).toBe('issues')
 
     expect(byClass(node, 'flb-filter').map((item) => textOf(item))).toEqual([
@@ -660,7 +663,7 @@ describe('board shell', () => {
     expect(matchingClassTexts(node, 'flb-empty')).toContain('wb.loading')
     expect(textOf(oneClass(node, 'flb-footer'))).toContain('overview.boundarySource')
     expect(byClass(node, 'flb-overlay')).toHaveLength(0)
-    expect(byClass(node, 'flb-stagebar')).toHaveLength(0)
+    expect(byClass(node, 'flb-stage-next')).toHaveLength(0)
     expect(byClass(node, 'flb-point')).toHaveLength(0)
   })
 
@@ -713,7 +716,7 @@ describe('board shell', () => {
       'page.readAt(time=' + new Date('2026-12-01T09:00:00Z').toLocaleString() + ')',
     )
     expect(oneType(node, ProductPane)).toBeDefined()
-    expect(byClass(node, 'flb-modebar')).toHaveLength(0)
+    expect(byClass(node, 'flb-reqscope')).toHaveLength(0)
     expect(byClass(node, 'flb-search')).toHaveLength(0)
   })
 
@@ -754,14 +757,10 @@ describe('board shell', () => {
         view: 'hierarchy',
       }),
     )
-    const tabs = byClass(node, 'flb-tab')
-    const reliabilityTab = tabs.at(2)
-    const opsTab = tabs.at(3)
-    if (!reliabilityTab || !opsTab) throw new Error('missing board tabs')
-    invoke(reliabilityTab, 'onClick')
+    invoke(buttonByText(node, 'nav.reliability'), 'onClick')
     expect(stateOf('view')).toBe('reliability')
     expect(stateOf('overlay')).toBe('')
-    invoke(opsTab, 'onClick')
+    invoke(buttonByText(oneClass(node, 'flb-project-menu'), 'nav.ops'), 'onClick')
     expect(stateOf('view')).toBe('ops')
   })
 })
@@ -769,6 +768,98 @@ describe('board shell', () => {
 function matchingToolbarPressed(node: unknown): boolean[] {
   return byClass(node, 'flb-filter').map((item) => item.props['aria-pressed'] === true)
 }
+
+describe('primary navigation and project materials', () => {
+  it('opens architecture and project materials without losing the selected requirement', () => {
+    const node = render(
+      baseSeed({
+        feed: readyFeed(
+          makeBoard({ requirements: [makeRequirement(), makeRequirement({ reqId: 'req-2' })] }),
+        ),
+        selection: { kind: 'requirement', reqId: 'req-2', taskId: '', issueId: '' },
+        overlay: 'detail',
+      }),
+    )
+    expect(byClass(node, 'flb-tab').map((element) => textOf(element))).toEqual([
+      'nav.requirements',
+      'nav.reliability',
+    ])
+    invoke(buttonByText(node, 'nav.reliability'), 'onClick')
+    expect(byClass(rerender(), 'flb-overlay')).toHaveLength(0)
+    const overview = oneType(rerender(), ReliabilityPane)
+    expect(overview.props['tab']).toBe('overview')
+    invoke(overview, 'onTab', 'tests')
+    expect(oneType(rerender(), ReliabilityPane).props['tab']).toBe('tests')
+    const menu = oneClass(rerender(), 'flb-project-menu')
+    expect(textOf(menu)).toContain('nav.projectMaterials')
+    invoke(buttonByText(menu, 'nav.product'), 'onClick')
+    expect(oneType(rerender(), ProductPane)).toBeDefined()
+    invoke(buttonByText(menu, 'nav.checks'), 'onClick')
+    const checks = oneType(rerender(), ReliabilityPane)
+    expect(checks.props['tab']).toBe('tests')
+    invoke(checks, 'onTab', 'overview')
+    expect(oneType(rerender(), ReliabilityPane).props['tab']).toBe('overview')
+    invoke(buttonByText(menu, 'nav.ops'), 'onClick')
+    const maintenance = rerender()
+    expect(oneType(maintenance, OpsPane)).toBeDefined()
+    expect(oneType(maintenance, ProjectMigrationPanel)).toBeDefined()
+    invoke(buttonByText(maintenance, 'nav.requirements'), 'onClick')
+    const restored = rerender()
+    expect(oneType(restored, StageBoard).props['requirement']).toMatchObject({ reqId: 'req-2' })
+    expect(elementsOf(restored).some((element) => element.type === ProjectMigrationPanel)).toBe(
+      false,
+    )
+  })
+
+  it('closes project materials and returns focus to the disclosure after following its link', () => {
+    const board = makeBoard({ requirements: [makeRequirement()] })
+    const node = render(baseSeed({ feed: readyFeed(board) }))
+    const focus = vi.fn()
+    const disclosure = { open: true, querySelector: vi.fn(() => ({ focus })) }
+    invoke(buttonByText(oneClass(node, 'flb-project-menu'), 'nav.checks'), 'onClick', {
+      currentTarget: { closest: vi.fn(() => disclosure) },
+    })
+    expect(disclosure.open).toBe(false)
+    expect(disclosure.querySelector).toHaveBeenCalledExactlyOnceWith('summary')
+    expect(focus).toHaveBeenCalledOnce()
+    expect(oneType(rerender(), ReliabilityPane).props['tab']).toBe('tests')
+  })
+
+  it('keeps the architecture report accessible when the requirements feed is unavailable', () => {
+    const report = { snapshot: {}, history: {} }
+    const node = render(
+      baseSeed({
+        view: 'reliability',
+        feed: readyFeed(makeBoard(), { phase: 'error', board: null, error: '无法读取需求' }),
+        reliability: emptyReliability({ phase: 'ready', data: report }),
+      }),
+    )
+    expect(oneType(node, ReliabilityPane).props['data']).toBe(report)
+  })
+
+  it('counts all matching requirements and project attention items independently', () => {
+    const node = render(
+      baseSeed({
+        feed: readyFeed(
+          makeBoard({
+            requirements: [makeRequirement()],
+            summary: { requirements: 104, attention: 13 },
+          }),
+        ),
+        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
+      }),
+    )
+    const scopes = oneClass(node, 'flb-reqscope')
+    const all = buttonByText(scopes, 'filter.requirement.all · 104')
+    expect(propText(all, 'aria-pressed')).toBe('true')
+    invoke(buttonByText(scopes, 'wb.queue(count=13)'), 'onClick')
+    const queue = rerender()
+    expect(oneType(queue, QueuePane).props['total']).toBe(13)
+    expect(propText(buttonByText(queue, 'wb.queue(count=13)'), 'aria-pressed')).toBe('true')
+    invoke(buttonByText(queue, 'filter.requirement.all · 104'), 'onClick')
+    expect(oneType(rerender(), StageBoard).props['requirement']).toMatchObject({ reqId: 'req-1' })
+  })
+})
 
 function firstSearchInput(node: unknown): ElementNode {
   const found = first(
@@ -810,23 +901,23 @@ describe('board chrome controls', () => {
     expect(plainCalls.map((call) => call.endpoint)).toEqual(['board'])
   })
 
-  it('switches the hierarchy mode and records where the queue was opened from', () => {
-    const node = render(baseSeed({ mode: 'requirement' }))
-    const switches = byClass(node, 'flb-switch-btn')
-    expect(switches.map((item) => propText(item, 'aria-pressed'))).toEqual(['true', 'false'])
-    invoke(buttonByText(node, 'wb.mode.tasks'), 'onClick')
-    expect(stateOf('mode')).toBe('tasks')
-    invoke(buttonByText(node, 'wb.mode.requirement'), 'onClick')
-    expect(stateOf('mode')).toBe('requirement')
-
-    invoke(oneClass(node, 'flb-queue-link'), 'onClick')
-    expect(stateOf('queueFrom')).toBe('requirement')
-    expect(stateOf('mode')).toBe('issues')
-
-    const tasksMode = render(baseSeed({ mode: 'tasks' }))
-    invoke(oneClass(tasksMode, 'flb-queue-link'), 'onClick')
-    expect(stateOf('queueFrom')).toBe('tasks')
-    expect(stateOf('mode')).toBe('issues')
+  it('uses requirement navigation and returns from the queue to the selected requirement', () => {
+    const node = render(
+      baseSeed({
+        feed: readyFeed(
+          makeBoard({ requirements: [makeRequirement(), makeRequirement({ reqId: 'req-2' })] }),
+        ),
+        selection: { kind: 'requirement', reqId: 'req-2', taskId: '', issueId: '' },
+      }),
+    )
+    expect(textOf(node)).not.toContain('wb.mode.tasks')
+    expect(byClass(node, 'flb-switch-btn')).toHaveLength(0)
+    expect(oneType(node, StageBoard).props['requirement']).toMatchObject({ reqId: 'req-2' })
+    invoke(buttonByText(oneClass(node, 'flb-reqscope'), 'wb.queue(count=0)'), 'onClick')
+    const queue = rerender()
+    expect(oneType(queue, QueuePane)).toBeDefined()
+    invoke(buttonByText(queue, 'filter.requirement.all · 0'), 'onClick')
+    expect(oneType(rerender(), StageBoard).props['requirement']).toMatchObject({ reqId: 'req-2' })
   })
 
   it('renders an empty picker and no gate, focus or stage bar without a visible requirement', () => {
@@ -834,12 +925,12 @@ describe('board chrome controls', () => {
     const select = first(node, (element) => element.type === 'select')
     if (!select) throw new Error('missing requirement select')
     expect(propText(select, 'value')).toBe('')
-    expect(textOf(oneClass(node, 'flb-reqpick'))).toContain('selector.count(count=0)')
+    expect(textOf(oneClass(node, 'flb-reqscope'))).toContain('filter.requirement.all · 0')
     expect(byClass(node, 'flb-focus')).toHaveLength(0)
     expect(byClass(node, 'flb-actions-menu')).toHaveLength(0)
     expect(byType(node, Chip)).toHaveLength(0)
     expect(byClass(node, 'flb-link-button')).toHaveLength(0)
-    expect(byClass(node, 'flb-stagebar')).toHaveLength(0)
+    expect(byClass(node, 'flb-stage-next')).toHaveLength(0)
   })
 
   it('hides the gate and focus for terminal requirements and falls back to an idle tone', () => {
@@ -903,7 +994,7 @@ describe('board chrome controls', () => {
       }),
     )
     expect(byClass(node, 'flb-actions-menu')).toHaveLength(0)
-    expect(byClass(node, 'flb-stagebar')).toHaveLength(1)
+    expect(byClass(node, 'flb-stage-next')).toHaveLength(1)
     expect(oneType(node, StageActions).props['actions']).toEqual(['verify'])
   })
 
@@ -914,7 +1005,7 @@ describe('board chrome controls', () => {
         selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
       }),
     )
-    expect(byClass(node, 'flb-stagebar')).toHaveLength(0)
+    expect(byClass(node, 'flb-stage-next')).toHaveLength(0)
   })
 
   it('opens the requirement detail from the picker and resets the selection', () => {
@@ -1021,7 +1112,8 @@ describe('board body content', () => {
     invoke(reliabilityPane, 'onOpenRequirement', 'req-9')
     expect(stateOf('view')).toBe('hierarchy')
     expect(stateOf('selection')).toMatchObject({ reqId: 'req-9' })
-    expect(stateOf('overlay')).toBe('')
+    expect(stateOf('overlay')).toBe('detail')
+    expect(stateOf('query')).toBe('req-9')
 
     const windowButtons = byClass(reliabilityNode, 'flb-rel-window').at(0)
     if (!windowButtons) throw new Error('missing reliability window bar')
@@ -1080,7 +1172,7 @@ describe('board body content', () => {
     const queue = queueData({
       items: [
         makeIssue({ issueId: 'i1', taskId: 't1', priority: 'blocked' }),
-        makeIssue({ issueId: 'i2', severity: 'blocking' }),
+        makeIssue({ issueId: 'i2', severity: 'blocking', reqId: 'req-2' }),
       ],
       total: 5,
       nextOffset: 20,
@@ -1089,35 +1181,34 @@ describe('board body content', () => {
       baseSeed({
         feed: readyFeed(makeBoard({ requirements: [makeRequirement()] })),
         mode: 'issues',
-        queueFrom: 'tasks',
         priority: 'blocked',
         queue: idleState({ phase: 'ready', data: queue }),
       }),
     )
     const pane = oneType(node, QueuePane)
-    expect(pane.props['rows']).toHaveLength(2)
+    const rows = pane.props['rows']
+    expect(rows).toHaveLength(2)
+    if (!Array.isArray(rows)) throw new Error('missing attention rows')
     expect(propText(pane, 'total')).toBe('5')
     expect(propText(pane, 'hasMore')).toBe('true')
     expect(propText(pane, 'blockedOnly')).toBe('true')
     expect(propText(pane, 'phase')).toBe('ready')
-    expect(propText(pane, 'from')).toBe('tasks')
     invoke(pane, 'onBlockedOnly', true)
     expect(stateOf('priority')).toBe('blocked')
     invoke(pane, 'onBlockedOnly', false)
     expect(stateOf('priority')).toBe('all')
     invoke(pane, 'onRefresh')
     expect(stateOf('queueNonce')).toBe(1)
-    invoke(pane, 'onBack')
-    expect(stateOf('mode')).toBe('tasks')
-    invoke(pane, 'onOpen', { reqId: 'req-1', taskId: 't1' })
+    invoke(pane, 'onOpen', rows[0])
     expect(stateOf('selection')).toEqual({
       kind: 'task',
       reqId: 'req-1',
       taskId: 't1',
       issueId: '',
+      planVersion: 1,
     })
     expect(stateOf('overlay')).toBe('detail')
-    invoke(pane, 'onOpen', { reqId: 'req-2' })
+    invoke(pane, 'onOpen', rows[1])
     expect(stateOf('selection')).toEqual({
       kind: 'requirement',
       reqId: 'req-2',
@@ -1143,7 +1234,6 @@ describe('board body content', () => {
     expect(propText(pane, 'total')).toBe('4')
     expect(propText(pane, 'hasMore')).toBe('false')
     expect(propText(pane, 'blockedOnly')).toBe('false')
-    expect(propText(pane, 'from')).toBe('requirement')
     expect(propText(pane, 'error')).toBe('')
 
     const undefinedNext = render(
@@ -1161,55 +1251,6 @@ describe('board body content', () => {
     const undefinedPane = oneType(undefinedNext, QueuePane)
     expect(propText(undefinedPane, 'total')).toBe('0')
     expect(propText(undefinedPane, 'hasMore')).toBe('false')
-  })
-
-  it('renders the all-tasks pane and forwards its navigation', () => {
-    const issue = makeIssue({ issueId: 'i1', reqId: 'req-1', taskId: 't1' })
-    const node = render(
-      baseSeed({
-        feed: readyFeed(
-          makeBoard({
-            requirements: [makeRequirement(), makeRequirement({ reqId: 'req-2' })],
-            tasks: [makeTask(), makeTask({ taskId: 't2', reqId: 'req-2' })],
-            issues: [issue],
-          }),
-        ),
-        mode: 'tasks',
-        selection: { kind: 'task', reqId: 'req-1', taskId: 't2', issueId: '' },
-      }),
-    )
-    const pane = oneType(node, AllTasksPane)
-    expect(pane.props['requirements']).toHaveLength(2)
-    expect(pane.props['tasks']).toHaveLength(2)
-    expect(pane.props['issues']).toHaveLength(1)
-    expect(propText(pane, 'selectedTaskId')).toBe('t2')
-    invoke(pane, 'onOpenRequirement', 'req-2')
-    expect(stateOf('selection')).toMatchObject({ reqId: 'req-2', taskId: '' })
-    invokeArgs(pane, 'onOpenTask', 'req-1', 't1', 'activity')
-    expect(stateOf('selection')).toMatchObject({ kind: 'task', reqId: 'req-1', taskId: 't1' })
-    expect(stateOf('tab')).toBe('activity')
-    invoke(pane, 'onOpenIssue', issue)
-    expect(stateOf('selection')).toEqual({
-      kind: 'issue',
-      reqId: 'req-1',
-      taskId: 't1',
-      issueId: 'i1',
-    })
-
-    const withoutTask = render(
-      baseSeed({
-        feed: readyFeed(
-          makeBoard({
-            requirements: [makeRequirement()],
-            issues: [makeIssue({ issueId: 'i2' })],
-          }),
-        ),
-        mode: 'tasks',
-      }),
-    )
-    const issuePane = oneType(withoutTask, AllTasksPane)
-    invoke(issuePane, 'onOpenIssue', makeIssue({ issueId: 'i2' }))
-    expect(stateOf('selection')).toMatchObject({ kind: 'issue', taskId: '' })
   })
 
   it('renders the stage board with matching tasks and issues', () => {
@@ -1241,7 +1282,153 @@ describe('board body content', () => {
     expect(stateOf('overlay')).toBe('activity')
     invoke(pane, 'onOpenQueue')
     expect(stateOf('mode')).toBe('issues')
-    expect(stateOf('queueFrom')).toBe('requirement')
+  })
+})
+
+describe('requirement task navigation', () => {
+  it('opens the issue linked to the selected plan when another requirement has the same task ID', async () => {
+    const requirement = makeRequirement({ reqId: 'req-target', planVersion: 3 })
+    const task = makeTask({ reqId: 'req-target', planVersion: 3, state: 'failed' })
+    const issue = makeIssue({ reqId: 'req-target', taskId: 't1', title: '核对失败证据' })
+    const board = makeBoard({
+      requirements: [makeRequirement(), requirement],
+      tasks: [makeTask(), makeTask({ reqId: 'req-target', planVersion: 2 }), task],
+      issues: [makeIssue({ taskId: 't1' }), issue],
+    })
+    const calls = stubFetch({ board: () => board })
+    const node = render(
+      baseSeed({
+        feed: readyFeed(board),
+        auto: false,
+        overlay: 'detail',
+        tab: 'relations',
+        selection: { kind: 'requirement', reqId: 'req-target', taskId: '', issueId: '' },
+      }),
+    )
+    const relations = renderComponent(oneType(node, DetailPane))
+    const taskRow = renderComponent(oneType(relations, TaskRow))
+    invoke(buttonByText(taskRow, '⚠ 核对失败证据'), 'onClick')
+
+    const selected = oneType(rerender(), DetailPane)
+    expect(selected.props['selection']).toMatchObject({
+      kind: 'issue',
+      reqId: 'req-target',
+      taskId: 't1',
+      issueId: 'i1',
+      planVersion: 3,
+    })
+    expect(selected.props['tab']).toBe('overview')
+    expect(selected.props['issue']).toEqual(issue)
+    expect(selected.props['task']).toEqual(task)
+    runEffects()
+    await flushMicrotasks()
+    expect(calls.find((call) => call.endpoint === 'task')?.body).toMatchObject({
+      reqId: 'req-target',
+      taskId: 't1',
+      planVersion: 3,
+    })
+  })
+
+  it.each(['t1', '当前任务目标'])(
+    'opens the owning requirement and its current plan from search for %s',
+    async (query) => {
+      vi.useFakeTimers()
+      const firstRequirement = makeRequirement({ reqId: 'req-first' })
+      const current = makeRequirement({ reqId: 'req-current', planVersion: 3 })
+      const task = makeTask({ reqId: 'req-current', planVersion: 3, goal: '当前任务目标' })
+      const initial = makeBoard({ requirements: [firstRequirement] })
+      const matches = makeBoard({
+        query,
+        requirements: [firstRequirement, current],
+        tasks: [
+          makeTask({ reqId: 'req-first' }),
+          makeTask({ reqId: 'req-current', planVersion: 2, goal: '旧计划任务' }),
+          task,
+        ],
+      })
+      const calls = stubFetch({
+        board: (call) => (call.body['query'] === query ? matches : initial),
+      })
+      const workbench = render(baseSeed({ auto: false, feed: readyFeed(initial) }))
+      invoke(firstSearchInput(workbench), 'onChange', domEvent({ value: query }))
+      rerender()
+      runEffects()
+      await vi.advanceTimersByTimeAsync(300)
+      rerender()
+      runEffects()
+      await flushMicrotasks()
+      const result = rerender()
+      const selector = first(result, (element) => element.type === 'select')
+      if (!selector) throw new Error('missing requirement selector')
+      invoke(selector, 'onChange', domEvent({ value: 'req-current' }))
+      const stage = oneType(rerender(), StageBoard)
+      expect(stage.props['tasks']).toEqual([task])
+      invokeArgs(stage, 'onOpenTask', 't1', 'overview')
+      const detail = oneType(rerender(), DetailPane)
+      expect(detail.props['task']).toEqual(task)
+      runEffects()
+      expect(calls.find((call) => call.endpoint === 'task')?.body).toMatchObject({
+        reqId: 'req-current',
+        planVersion: 3,
+        taskId: 't1',
+      })
+    },
+  )
+
+  it('opens a later attention page task outside the current search and requirement page', async () => {
+    vi.useFakeTimers()
+    const initial = makeBoard({ query: 'previous search', requirements: [makeRequirement()] })
+    const requirement = makeRequirement({ reqId: 'req-page-2', planVersion: 3 })
+    const task = makeTask({ reqId: 'req-page-2', planVersion: 3 })
+    const issue = makeIssue({ issueId: 'i2', reqId: 'req-page-2', taskId: 't1' })
+    let result = makeBoard({ requirements: [requirement], tasks: [task], issues: [issue] })
+    const calls = stubFetch({
+      attention: (call) =>
+        call.body['offset'] === 20
+          ? queueData({ items: [issue], offset: 20, total: 21 })
+          : queueData({ items: [makeIssue()], nextOffset: 20, total: 21 }),
+      board: (call) => (call.body['query'] === requirement['reqId'] ? result : initial),
+    })
+    render(
+      baseSeed({
+        auto: false,
+        query: 'previous search',
+        appliedQuery: 'previous search',
+        feed: readyFeed(initial),
+        mode: 'issues',
+      }),
+    )
+    runEffects()
+    await flushMicrotasks()
+    invoke(oneType(rerender(), QueuePane), 'onLoadMore')
+    await flushMicrotasks()
+    const pane = oneType(rerender(), QueuePane)
+    expect(pane.props['rows']).toHaveLength(2)
+    invoke(pane, 'onOpen', { key: 'i2', reqId: 'req-page-2', taskId: 't1' })
+    const loading = oneType(rerender(), DetailPane)
+    expect(loading.props['requirement']).toBeNull()
+    runEffects()
+    await vi.advanceTimersByTimeAsync(300)
+    rerender()
+    runEffects()
+    await flushMicrotasks()
+    const detail = oneType(rerender(), DetailPane)
+    expect(detail.props['requirement']).toEqual(requirement)
+    expect(detail.props['task']).toEqual(task)
+    runEffects()
+    expect(calls.find((call) => call.endpoint === 'task')?.body).toMatchObject({
+      reqId: 'req-page-2',
+      planVersion: 3,
+      taskId: 't1',
+    })
+
+    result = makeBoard({
+      requirements: [makeRequirement({ reqId: 'req-page-2', planVersion: 4 })],
+      tasks: [makeTask({ reqId: 'req-page-2', planVersion: 4 })],
+    })
+    invoke(oneClass(rerender(), 'flb-refresh'), 'onClick')
+    await flushMicrotasks()
+    expect(oneType(rerender(), DetailPane).props['task']).toBeNull()
   })
 })
 
@@ -1433,7 +1620,7 @@ describe('board overlays', () => {
 
   it('skips focus restore for a stored node without a focus method', () => {
     const node = render(baseSeed({ overlay: 'detail' }))
-    const focusRef = refOf(15)
+    const focusRef = refOf(14)
     if (!focusRef) throw new Error('missing focus ref')
     focusRef.current = { value: 'plain' }
     invoke(oneClass(node, 'flb-overlay-close'), 'onClick')

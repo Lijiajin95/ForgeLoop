@@ -404,6 +404,27 @@ describe('prompt snapshots', () => {
 })
 
 describe('remaining prompt snapshots', () => {
+  it.each(['测试命令：node scripts/m1-check.mjs', 'Acceptance test: node scripts/m1-check.mjs'])(
+    'keeps the requested command without injecting a different workspace for %s',
+    (text) => {
+      const req = requirement(1)
+      const source = { ...req, versions: req.versions.map((v) => ({ ...v, text })) }
+      const prompt = devPlanningPrompt(source, analysis, { engineeringFacts: [] })
+      expect(prompt).toContain(text)
+      expect(prompt).toContain('packages/forgeloop/tests/')
+      expect(prompt).not.toContain('--workspace')
+      expect(prompt).not.toContain('--commit')
+      const custom = 'test_command = ["node","checks/smoke.mjs"]'
+      const configured = devPlanningPrompt(req, analysis, {
+        tools: 'read',
+        engineeringFacts: [custom],
+      })
+      expect(configured).toContain(custom)
+      expect(configured).not.toContain('--workspace')
+      expect(configured).not.toContain('scripts/m1-check.mjs')
+    },
+  )
+
   const analysis: RequirementAnalysis = {
     analysisVersion: 1,
     requirementVersion: 1,

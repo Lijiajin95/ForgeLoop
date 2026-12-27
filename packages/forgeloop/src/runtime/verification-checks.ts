@@ -9,7 +9,15 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, isAbsolute, join, posix, relative as relativePath } from 'node:path'
+import {
+  basename,
+  isAbsolute,
+  join,
+  posix,
+  relative as relativePath,
+  resolve,
+  sep,
+} from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
 import type { ForgeLoopConfig } from '../config.js'
@@ -199,17 +207,23 @@ async function hasNoIgnoredInputs(workspace: string): Promise<boolean> {
 }
 
 function missingMaterialPaths(workspace: string, argv: readonly string[]): string[] {
-  const missing: string[] = []
+  const missing = new Set<string>()
   const shell = SHELL_COMMANDS.has(basename(argv[0] ?? ''))
+  const inspect = (path: string) => {
+    const absolute = resolve(workspace, path)
+    const relative = relativePath(workspace, absolute).split(sep).join('/')
+    if (!relative.startsWith(VERIFICATION_MATERIAL_DIR)) return false
+    if (!existsSync(absolute)) missing.add(relative)
+    return true
+  }
   for (const [index, arg] of argv.entries()) {
     if (shell && argv[index - 1] === '-c') continue
-    const relative = /(?:^|[\s'"=])(verification\/[^\s'"]+)/.exec(arg)?.[1]
-    if (relative === undefined || relative.includes('..')) continue
-    if (!existsSync(join(workspace, relative)) && !missing.includes(relative)) {
-      missing.push(relative)
+    if (inspect(arg)) continue
+    for (const match of arg.matchAll(/[\s'"=](?:\.\/)*verification\/[^\s'"]+/g)) {
+      inspect(match[0].slice(1))
     }
   }
-  return missing
+  return [...missing]
 }
 
 export class VerificationCheckRegistry {
@@ -409,23 +423,35 @@ export class VerificationCheckRegistry {
     check: VerificationCheckPlan,
     missing: readonly string[],
   ): VerificationCheckOutcome {
-    const record: VerificationCheckRecord = {
+    const materialsSha256 =
+      context.materialsSha256 ?? verificationMaterialsDigest(context.activation.workspace)
+    const diagnostic =
+      JSON.stringify({
+        reason: '验证脚本未创建，命令未执行',
+        candidateSha256: context.activation.candidateSha256,
+        materialsSha256,
+        labelSha256: sha256OfText(check.label),
+        missingCount: missing.length,
+      }) + '\n'
+    const logSha256 = sha256OfText(diagnostic)
+    const logPath = join(context.activation.dir, 'verification-refused-' + logSha256 + '.log')
+    context.rejections.add('验证脚本未创建')
+    const text =
+      '验证脚本未创建：' + missing.join('、') + '。命令未执行，请先用测试材料工具写入后再执行该命令'
+    const data = {
       label: check.label,
-      argv: check.argv,
-      expectFailure: check.expectFailure,
-      ...(check.category ? { category: check.category } : {}),
-      materialsSha256:
-        context.materialsSha256 ?? verificationMaterialsDigest(context.activation.workspace),
-      exitCode: 1,
-      timedOut: false,
-      aborted: false,
-      durationMs: 0,
-      output: `验证脚本未创建：${missing.join('、')}；请先用测试材料工具写入后再执行该命令`,
-      logPath: '',
-      logSha256: '',
+      category: check.category,
+      materialsSha256,
+      executed: false,
+      exitCode: null,
     }
-    context.runs.set(check.label, record)
-    return this.outcome(record, context, false)
+    try {
+      mkdirSync(context.activation.dir, { recursive: true })
+      writeFileSync(logPath, diagnostic, { mode: 0o600 })
+    } catch {
+      return { ok: false, text: text + '。拒绝记录未能保存', data }
+    }
+    return { ok: false, text, data: { ...data, logPath, logSha256 } }
   }
 
   private async executePlannedCheck(

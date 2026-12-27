@@ -1,3 +1,4 @@
+import { MainlineMonitor } from './architecture-mainline.js'
 import { hostname } from 'node:os'
 import { errorMessage } from '../domain/errors.js'
 import { staleActionMs } from '../domain/action-liveness.js'
@@ -35,6 +36,7 @@ export class Coordinator {
   private opsCurrent: Promise<void> | undefined
   private deliveryTimer: NodeJS.Timeout | undefined
   private deliveryCurrent: Promise<void> | undefined
+  private mainline?: MainlineMonitor
   private reliabilityTimer: NodeJS.Timeout | undefined
   private opsFactsTimer: NodeJS.Timeout | undefined
   private stopped = true
@@ -134,6 +136,7 @@ export class Coordinator {
     this.deliveryTimer = setInterval(() => void this.kickDelivery(), this.pollSeconds * 1000)
     this.deliveryTimer.unref()
     setTimeout(() => void this.kickDelivery(), 90).unref()
+    this.mainline = new MainlineMonitor(this.runtime.repo, this.runtime.config).start()
     this.reliabilityTimer = setInterval(
       () => {
         void this.sampleReliability()
@@ -178,6 +181,7 @@ export class Coordinator {
     await this.opsCurrent?.catch(() => undefined)
     /* v8 ignore next -- deliveryTick 的异常由 kickDelivery 捕获，deliveryCurrent 永不 reject */
     await this.deliveryCurrent?.catch(() => undefined)
+    await this.mainline?.stop()
     this.lock?.release()
     this.lock = undefined
   }

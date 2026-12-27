@@ -131,7 +131,13 @@ export interface RuntimeOptions {
 
 import { existingPackageNames, planReviewBlocking } from './service-helpers.js'
 
-import { AnalysisQueue, analysisModeOf } from './analysis-queue.js'
+import {
+  AnalysisQueue,
+  QUEUED_ANALYSIS_SOURCE,
+  analysisModeOf,
+  queuedAnalysisSource,
+  queuedAnalysisVersionOf,
+} from './analysis-queue.js'
 
 export class ForgeLoopRuntime {
   readonly config: ForgeLoopConfig
@@ -381,8 +387,8 @@ export class ForgeLoopRuntime {
     const queued = this.requestOperation({
       reqId: requirement.reqId,
       action: 'analyze',
-      by: 'system:intake',
-      source: 'system:intake',
+      by: QUEUED_ANALYSIS_SOURCE,
+      source: queuedAnalysisSource(requirement.versions.length),
     })
     return queued.ok
   }
@@ -564,6 +570,7 @@ ${answer}`
     if (isTerminal(requirement.status)) {
       return fail('terminal', `需求 ${reqId} 已处于终态 ${requirement.status}，不能再分析`)
     }
+    if (this.repo.activeStop(reqId)) return fail('stopped', `需求 ${reqId} 已停止`)
     const outcome = await this.executionPlan.executeAnalysis(
       reqId,
       signal ?? new AbortController().signal,
@@ -609,17 +616,16 @@ ${answer}`
     this.repo.dismissPendingFor(input.reqId, '需求修订：旧请求所依据的版本已过期', this.now())
     let handoff = ''
     if (this.config.autoAdvance) {
-      const queued =
-        this.requirementQueue.pending().some((entry) => entry.requirementId === input.reqId) ||
-        this.requirementQueue.inFlight()?.requirementId === input.reqId
-      if (!queued) {
-        this.requirementQueue.enqueue({
+      const schedule = this.repo.activeStop(input.reqId) === null
+      this.requirementQueue.rescheduleRevision(
+        {
           requirementId: input.reqId,
-          project: this.config.project,
+          project: updated.project,
           enqueuedAt: this.now(),
-        })
-      }
-      handoff = '；已加入自动推进队列，等待协调器重新分析'
+        },
+        schedule,
+      )
+      if (schedule) handoff = '；已加入自动推进队列，等待协调器重新分析'
     }
     return ok(
       `已追加需求 ${input.reqId} 版本 ${updated.versions.length}；既有任务包与批准对该版本过期，需重新分析与规划${handoff}`,
@@ -1381,9 +1387,11 @@ ${answer}`
     const requests = this.repo.failClaimedOnRestart(now)
     const discarded: string[] = []
     for (const request of requests) {
+      const requirement = this.repo.getRequirement(request.reqId)
+      if (!requirement || isTerminal(requirement.status) || this.repo.activeStop(request.reqId))
+        continue
       if (request.action === 'analyze') {
-        const requirement = this.repo.getRequirement(request.reqId)
-        if (requirement && !isTerminal(requirement.status)) {
+        if (!this.intakeAnalysisSuperseded(request, requirement)) {
           this.repo.setStatus(
             request.reqId,
             ANALYSIS_FAILED,
@@ -1400,7 +1408,8 @@ ${answer}`
         continue
       }
       const plan = this.repo.latestTaskPlan(request.reqId)
-      if (!plan) continue
+      if (!plan || (request.planVersion > 0 && request.planVersion !== plan.planVersion)) continue
+      if (requirement.versions.length !== plan.requirementVersion) continue
       for (const task of plan.tasks) {
         const dir = workspaceDir(this.config, request.reqId, plan.planVersion, task.taskId)
         if (!existsSync(dir)) continue
@@ -1775,6 +1784,12 @@ ${answer}`
       return { state: 'failed', detail: `需求已处于终态 ${requirement.status}` }
     }
     if (request.action === 'analyze') {
+      if (this.intakeAnalysisSuperseded(request, requirement)) {
+        return { state: 'failed', detail: '需求已修订，原分析请求已过期' }
+      }
+      if (this.repo.activeStop(request.reqId)) {
+        return { state: 'failed', detail: `需求 ${request.reqId} 已停止` }
+      }
       return this.executionPlan.executeAnalysis(
         request.reqId,
         signal,
@@ -1815,6 +1830,18 @@ ${answer}`
       }
     }
     return this.advancePipeline.executeContinuousAdvance(request.reqId, signal, request.requestId)
+  }
+
+  private intakeAnalysisSuperseded(
+    request: ServiceRequestRecord,
+    requirement: Requirement,
+  ): boolean {
+    const version = queuedAnalysisVersionOf(request.source)
+    if (version !== null) return version !== requirement.versions.length
+    return (
+      request.source === QUEUED_ANALYSIS_SOURCE &&
+      this.requirementQueue.pending().some((entry) => entry.requirementId === request.reqId)
+    )
   }
 
   private async reviewPlan(
