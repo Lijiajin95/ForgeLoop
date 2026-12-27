@@ -9,10 +9,11 @@ import {
   statSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import {
   credentialSourceAvailable,
   credentialsSourcePath,
+  realDshHome,
   seedCredentialsInto,
 } from '../src/runtime/credentials-seed.js'
 
@@ -123,4 +124,11 @@ describe('credentials seeding for isolated verification', () => {
     expect(result.copied).toBe(true)
     expect(readFileSync(join(isolated, '.credentials.yaml'), 'utf8')).toBe('token: mounted\n')
   })
+})
+
+it('uses the account home only when an isolated DSH home is absent or blank', () => {
+  const fallback = join(homedir(), '.dsh')
+  expect(realDshHome({})).toBe(fallback)
+  expect(realDshHome({ DSH_HOME: '    ' })).toBe(fallback)
+  expect(realDshHome({ DSH_HOME: '  profile-1  ' })).toBe('profile-1')
 })

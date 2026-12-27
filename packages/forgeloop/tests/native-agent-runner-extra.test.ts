@@ -1532,6 +1532,7 @@ describe('AgentRunner persisted and concurrent session evidence', () => {
       reqId: 'req-1',
       attempt: 2,
       requirementVersion: 3,
+      candidateSha256: 'd'.repeat(64),
       state: 'completed',
       workKey: '',
     })
@@ -1549,6 +1550,7 @@ describe('AgentRunner persisted and concurrent session evidence', () => {
       reqId: 'req-1',
       attempt: 2,
       requirementVersion: 3,
+      candidateSha256: 'd'.repeat(64),
       state: 'completed',
     })
   })

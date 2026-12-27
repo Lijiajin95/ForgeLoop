@@ -295,3 +295,16 @@ describe('web tool transport failures', () => {
     expect(calls).toHaveLength(0)
   })
 })
+
+it('blocks an HTTP address with missing host information at the URL parser boundary before forwarding', async () => {
+  const host = vi.spyOn(URL.prototype, 'hostname', 'get').mockReturnValueOnce('')
+  try {
+    expect(await fetchWeb('https://example.com/absent-host')).toEqual({
+      ok: false,
+      reason: '页面地址必须包含主机名',
+    })
+    expect(calls).toEqual([])
+  } finally {
+    host.mockRestore()
+  }
+})

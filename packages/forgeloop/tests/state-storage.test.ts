@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -198,4 +198,25 @@ describe('状态快照落盘', () => {
     expect(row?.bodyPath.includes('\\')).toBe(false)
     expect(readStateSnapshot(records, repo, 'status-live')).toContain('正文。')
   })
+})
+
+it('removes the staged body on a non-Error storage rejection and reports its reason', () => {
+  const append = vi.spyOn(repo.stateStore, 'append').mockImplementationOnce(() => {
+    throw 'storage offline'
+  })
+  try {
+    const result = publishStateSnapshot({
+      recordsRoot: records,
+      repo,
+      snapshotId: 'rejected',
+      at: '2026-12-04T00:00:00.000Z',
+      kind: 'status',
+      summary: 'offline',
+      body: 'temporary body',
+    })
+    expect(result).toEqual({ ok: false, reason: '登记状态快照失败：storage offline' })
+    expect(existsSync(stateBodyPath(records, 'rejected'))).toBe(false)
+  } finally {
+    append.mockRestore()
+  }
 })

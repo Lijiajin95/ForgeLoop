@@ -37,9 +37,10 @@ function reuseDecision(
   deps: CommitmentDecisionDeps,
   input: CommitmentDecisionInput,
   version: number,
+  decisionId: string,
 ): OperationResult | null {
-  const stored = deps.repo.commitments.customerDecision(input.decisionId ?? '')
-  if (!stored) return fail('decision_not_found', `未找到客户决定 ${input.decisionId ?? ''}`)
+  const stored = deps.repo.commitments.customerDecision(decisionId)
+  if (!stored) return fail('decision_not_found', `未找到客户决定 ${decisionId}`)
   if (stored.reqId !== input.reqId) {
     return fail(
       'decision_cross_requirement',
@@ -101,7 +102,7 @@ export function resolveCommitment(
   const version = requirement.versions.length
   const decisionId = input.decisionId
   if (hasText(decisionId)) {
-    const reused = reuseDecision(deps, input, version)
+    const reused = reuseDecision(deps, input, version, decisionId)
     if (reused) return reused
   }
   if (

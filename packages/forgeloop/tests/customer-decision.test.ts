@@ -488,3 +488,28 @@ it('keeps a repeated conflict tied to one decision across analysis revisions', (
     { decisionId, existingReqId: 'req-old' },
   ])
 })
+
+it('does not attribute a decision to a different commitment when the same conflict was reported twice', () => {
+  const reqId = 'req-repeated'
+  submitAndAnalyze(reqId)
+  runtime.repo.recordAnalysis({
+    reqId,
+    analysisVersion: 2,
+    requirementVersion: 1,
+    goal: '修订目标',
+    scenarios: ['复验'],
+    acceptanceCriteria: ['一致'],
+    clarifications: [],
+    conflicts: [conflict],
+    createdAt: '2026-11-09T00:05:00.000Z',
+  })
+  const result = runtime.resolveCommitment({
+    reqId,
+    existingReqId: 'different',
+    decision: 'revise',
+    reason: 'verify scope',
+    by: OWNER,
+    source: 'web-decision:fixture',
+  })
+  expect(result).toMatchObject({ ok: false, code: 'commitment_not_found' })
+})

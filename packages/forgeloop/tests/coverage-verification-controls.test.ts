@@ -6,6 +6,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -286,19 +287,44 @@ describe('control names and dependency links', () => {
     expect(outcome.issues).toEqual([])
   })
 
-  it('keeps the copied node_modules when the link target already exists', async () => {
+  it('isolates Git metadata when the source workspace has a trailing dot', async () => {
     const { root, ws } = await workspace()
-    mkdirSync(join(ws, 'node_modules', 'kept'), { recursive: true })
-    writeFileSync(join(ws, 'node_modules', 'kept', 'index.js'), 'module.exports = 2\n', 'utf8')
-    // 以 “workspace/.” 传入时复制路径规范化会保留 node_modules，使符号链接目标已存在。
-    const outcome = await execute({ root, ws: `${ws}/.` })
+    const sentinel = 'forgeloop-source-marker'
+    writeFileSync(join(ws, '.git', sentinel), 'original')
+    mkdirSync(join(ws, 'node_modules', 'source-only'), { recursive: true })
+    const outcome = await execute({ root, ws: ws + '/.' })
     expect(outcome.issues).toEqual([])
-    const controlDir = requireValue(outcome.results[0]).controlDir
-    const modules = join(controlDir, 'node_modules')
-    expect(lstatSync(modules).isSymbolicLink()).toBe(false)
-    expect(lstatSync(modules).isDirectory()).toBe(true)
-    expect(existsSync(join(modules, 'kept', 'index.js'))).toBe(true)
+    const dir = requireValue(outcome.results[0]).controlDir
+    expect(existsSync(join(dir, '.git', sentinel))).toBe(false)
+    expect(readFileSync(join(ws, '.git', sentinel), 'utf8')).toBe('original')
+    expect(git(dir, ['rev-list', '--count', 'HEAD']).trim()).toBe('1')
+    expect(realpathSync(join(dir, 'node_modules'))).toBe(realpathSync(join(ws, 'node_modules')))
     expect(outcome.results[0]).toMatchObject({ applied: true, exitCode: 1 })
+  })
+
+  it('preserves dependencies created in the control directory before linking', async () => {
+    const { root, ws } = await workspace()
+    mkdirSync(join(ws, 'node_modules'))
+    const link = sharedModules.linkSharedModules
+    const existing = vi
+      .spyOn(sharedModules, 'linkSharedModules')
+      .mockImplementationOnce((target, destination) => {
+        mkdirSync(join(destination, 'kept'), { recursive: true })
+        writeFileSync(join(destination, 'kept', 'index.js'), 'module.exports = 2\n')
+        return link(target, destination)
+      })
+    try {
+      const outcome = await execute({ root, ws })
+      expect(outcome.issues).toEqual([])
+      const controlDir = requireValue(outcome.results[0]).controlDir
+      const modules = join(controlDir, 'node_modules')
+      expect(lstatSync(modules).isSymbolicLink()).toBe(false)
+      expect(lstatSync(modules).isDirectory()).toBe(true)
+      expect(readFileSync(join(modules, 'kept', 'index.js'), 'utf8')).toBe('module.exports = 2\n')
+      expect(outcome.results[0]).toMatchObject({ applied: true, exitCode: 1 })
+    } finally {
+      existing.mockRestore()
+    }
   })
 })
 

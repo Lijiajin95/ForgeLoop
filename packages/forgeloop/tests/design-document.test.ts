@@ -576,6 +576,26 @@ describe('design document unusable inputs', () => {
   })
 })
 
+it('does not report a duplicate when an imported document refers to a removed requirement', () => {
+  const root = projectRoot()
+  const runtime = runtimeFor(root)
+  try {
+    const path = 'docs/product/moved.md'
+    writeDoc(root, path, DOC)
+    const intake = designDocumentIntakeOf(runtime)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:doc', analyze: false }
+    const first = dataOf(intake.intake(input))
+    runtime.repo.db.prepare('DELETE FROM requirements WHERE req_id=?').run(first.reqId)
+    const next = dataOf(intake.intake(input))
+    expect(next).toMatchObject({ outcome: 'created', requirementVersion: 1 })
+    expect(next.reqId).not.toBe(first.reqId)
+    expect(runtime.repo.latestDocumentByPath('testproj', path)?.reqId).toBe(next.reqId)
+    expect(runtime.repo.activeRequests()).toEqual([])
+  } finally {
+    runtime.close()
+  }
+})
+
 it('schedules analysis by default on intake without requeueing an unchanged document', () => {
   const root = projectRoot()
   const path = 'docs/product/created.md'

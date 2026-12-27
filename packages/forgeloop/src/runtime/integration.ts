@@ -297,7 +297,8 @@ async function applyAndCheck(
       checkSha256: sha256OfText(content),
     })
   }
-  if (input.checkCommand.length === 0) {
+  const [executable, ...args] = input.checkCommand
+  if (executable === undefined) {
     const detail = '未配置提交检查命令；不能提交。请先配置 autonomy.commitCheckCommand 并修复问题'
     const checkOutput = `${detail}\n`
     await writeFile(checkPath, checkOutput, 'utf8')
@@ -306,12 +307,7 @@ async function applyAndCheck(
       checkSha256: sha256OfText(checkOutput),
     })
   }
-  const check = await runCommand(
-    input.checkCommand[0] ?? '',
-    input.checkCommand.slice(1),
-    worktree,
-    input.timeoutMs,
-  )
+  const check = await runCommand(executable, args, worktree, input.timeoutMs)
   const checkPassed = check.code === 0
   const checkDetail = `提交检查退出码 ${check.code}`
   const checkOutput = redactText(

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { projectDeliveryCosts } from '../src/records/architecture-delivery.js'
 import { taskEvidenceChains } from '../src/records/architecture-evidence-chain.js'
 import { libraryWorkflowEvidence } from '../src/records/architecture-library-workflow.js'
@@ -957,4 +957,29 @@ it('discards unreadable task and deployment clocks rather than counting them as 
   expect(metrics).not.toContain('change-burden-debt')
   expect(metrics).not.toContain('dora-outcomes')
   expect(metrics).not.toContain('coordinated-release')
+})
+
+it('isolates a non-Error storage rejection to the affected requirement without dropping the other records', () => {
+  candidate()
+  db.prepare(
+    "INSERT INTO requirements(req_id,project,created_at,status) VALUES('other','p',?,'committed')",
+  ).run(at)
+  const prepare = db.handle.prepare.bind(db.handle)
+  let pending = true
+  const fault = vi.spyOn(db.handle, 'prepare').mockImplementation((sql) => {
+    if (pending && sql.includes('FROM requirement_code_candidates')) {
+      pending = false
+      throw 'snapshot offline'
+    }
+    return prepare(sql)
+  })
+  try {
+    expect(projectDeliveryCosts(db.handle, 'p', window)).toMatchObject({
+      items: [{ id: 'r' }],
+      exclusions: [{ id: 'other', reason: 'invalid record' }],
+    })
+  } finally {
+    fault.mockRestore()
+  }
+  expect(projectDeliveryCosts(db.handle, 'p', window).exclusions).toEqual([])
 })

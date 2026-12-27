@@ -774,3 +774,45 @@ it('rejects impact samples when different archived task identities collapse to o
   )
   expect(batches.find((row) => row.metric === 'task-impact')).toBeUndefined()
 })
+
+it('keeps the first task observation and the latest dated verdict in an imported snapshot with repeated rows', () => {
+  const id = 'repeat'
+  const diff = SHA('patch')
+  const identity = SHA('verified')
+  requirement(id)
+  plan(id, 1, ['check'])
+  run(id, 'check', 7)
+  artifact(id, 'check', diff)
+  candidate(id, 1, identity, diff)
+  commit(id, identity, ['source.ts'])
+  db.handle.exec(`
+    CREATE TEMP TABLE requirement_task_runs AS SELECT * FROM main.requirement_task_runs;
+    INSERT INTO requirement_task_runs SELECT req_id,plan_version,task_id,state,reason,99,updated_at FROM main.requirement_task_runs;
+    CREATE TEMP TABLE requirement_business_reviews AS SELECT * FROM main.requirement_business_reviews;
+  `)
+  const review = db.prepare(
+    `INSERT INTO requirement_business_reviews(req_id,plan_version,candidate_sha256,requirement_version,verification_sha256,verdict,report_json,report_path,report_sha256,session_id,reviewed_at) VALUES(?,1,?,1,'',?,'{}','','','',?)`,
+  )
+  review.run(id, identity, 'block', '2026-12-21T09:31:00.000Z')
+  review.run(id, identity, 'pass', '2026-12-21T10:00:00.000Z')
+  review.run(id, identity, 'block', '2026-12-21T09:35:00.000Z')
+  const evidence = taskEvidenceChains(db.handle, { project: 'p', from: null, to: NOW })
+  expect(evidence).toMatchObject([
+    { requirementId: id, runSeconds: 7, acceptanceVerdict: 'pass', commitSha: COMMIT },
+  ])
+})
+
+it('refuses to associate a candidate with a nonnumeric historical version', () => {
+  const diff = SHA('corrupt')
+  const identity = SHA('untrusted-version')
+  requirement('dirty')
+  plan('dirty', 1, ['check'])
+  artifact('dirty', 'check', diff)
+  candidate('dirty', 1, identity, diff)
+  commit('dirty', identity, ['src/a.ts'])
+  db.handle.exec("UPDATE requirement_code_candidates SET requirement_version='legacy'")
+  const evidence = taskEvidenceChains(db.handle, { project: 'p', from: null, to: NOW })
+  expect(evidence).toMatchObject([
+    { requirementId: 'dirty', commitSha: null, reasons: ['wrong-requirement-version'] },
+  ])
+})

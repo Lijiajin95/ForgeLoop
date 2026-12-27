@@ -85,8 +85,8 @@ export function ActionButtons(props: {
   onAction: (action: string) => void
 }) {
   const t = props.t
-  const skip = props.skip instanceof Set ? props.skip : null
-  const actions = props.actions.filter((action: string) => skip === null || !skip.has(action))
+  const skip = props.skip instanceof Set ? props.skip : new Set(props.skip)
+  const actions = props.actions.filter((action) => !skip.has(action))
   const labels: Record<string, string> = {
     advance: t('action.advance'),
     verify: t('action.verify'),

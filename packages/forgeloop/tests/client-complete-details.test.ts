@@ -106,13 +106,16 @@ const task: TaskView = {
 }
 
 describe('partial task and stage records', () => {
-  it('keeps only extra commands when the legacy stage menu passes a set', () => {
+  it.each([
+    { kind: 'array', skip: [...STAGE_ACTIONS] },
+    { kind: 'set', skip: STAGE_ACTIONS },
+  ])('keeps only extra commands for a $kind of already visible stage actions', ({ skip }) => {
     const onAction = vi.fn()
     const view = mount(() =>
       ActionButtons({
         t,
         actions: ['advance', 'stop', 'retry-analysis', 'verify', 'cancel', 'requeue'],
-        skip: STAGE_ACTIONS,
+        skip,
         onAction,
       }),
     )

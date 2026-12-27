@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { RuleViolationError } from '../domain/errors.js'
+import { errorMessage, RuleViolationError } from '../domain/errors.js'
 import type { Repository } from '../records/repository.js'
 
 export const STATE_BODY_DIR = 'state'
@@ -88,8 +88,4 @@ export function readStateSnapshot(
 /** 记录里只存相对 recordsRoot 的路径，搬移记录根后仍可解析。 */
 function relativeToRoot(recordsRoot: string, absolutePath: string): string {
   return relative(recordsRoot, absolutePath).split(sep).join('/')
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

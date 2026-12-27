@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { applyDiffFile } from '../src/runtime/diff-apply.js'
@@ -77,4 +77,25 @@ describe('idempotent upstream diff application', () => {
     expect(result.ok).toBe(false)
     expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('conflict\n')
   })
+})
+
+it('keeps the normalized input on conflict, then removes it only after the same patch applies', async () => {
+  const path = join(dir, 'file.txt')
+  writeFileSync(path, 'old\n')
+  await commit('base')
+  writeFileSync(path, 'new\n')
+  const change = git(['diff'])
+  const input = join(dir, 'retry.patch')
+  const retained = join(dir, '.apply-trial-update.diff')
+  writeFileSync(input, change)
+  writeFileSync(path, 'intervening change\n')
+  expect((await applyDiffFile(dir, input, 'update', 'trial')).ok).toBe(false)
+  expect(readFileSync(retained, 'utf8')).toBe(change + '\n')
+  expect(readFileSync(path, 'utf8')).toBe('intervening change\n')
+  writeFileSync(path, 'old\n')
+  expect((await applyDiffFile(dir, input, 'update', 'trial')).ok).toBe(true)
+  expect(readFileSync(path, 'utf8')).toBe('new\n')
+  expect(existsSync(retained)).toBe(false)
+  expect((await applyDiffFile(dir, input, 'update', 'trial')).detail).toContain('跳过重复应用')
+  expect(existsSync(retained)).toBe(false)
 })

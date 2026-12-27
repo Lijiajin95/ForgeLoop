@@ -92,23 +92,20 @@ export class DesignDocumentIntake {
 
     const document = designDocumentSnapshot(read.text, { kind: 'project-doc', path: read.path })
     const bound = this.runtime.repo.latestDocumentByPath(this.runtime.config.project, read.path)
-    if (bound && bound.sha256 === document.sha256) {
-      const requirement = this.runtime.repo.getRequirement(bound.reqId)
-      if (requirement) {
-        return ok(
-          `设计文档 ${read.path} 已受理为需求 ${requirement.reqId}（版本 ${bound.requirementVersion}），未重复创建`,
-          {
-            reqId: requirement.reqId,
-            requirementVersion: bound.requirementVersion,
-            outcome: 'duplicate',
-            document,
-            requirement: this.runtime.requirementView(requirement),
-          },
-        )
-      }
+    const previous = bound ? this.runtime.repo.getRequirement(bound.reqId) : null
+    if (previous && bound?.sha256 === document.sha256) {
+      return ok(
+        `设计文档 ${read.path} 已受理为需求 ${previous.reqId}（版本 ${bound.requirementVersion}），未重复创建`,
+        {
+          reqId: previous.reqId,
+          requirementVersion: bound.requirementVersion,
+          outcome: 'duplicate',
+          document,
+          requirement: this.runtime.requirementView(previous),
+        },
+      )
     }
 
-    const previous = bound ? this.runtime.repo.getRequirement(bound.reqId) : null
     if (previous && !isTerminal(previous.status)) {
       return this.reviseFromDocument({
         requirement: previous,

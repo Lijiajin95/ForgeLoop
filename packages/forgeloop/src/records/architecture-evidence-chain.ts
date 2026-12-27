@@ -57,7 +57,7 @@ type Commit = {
 }
 type Plan = { readonly requirementVersion: number | null; readonly taskIds: readonly string[] }
 type Loaded = {
-  readonly statuses: Map<string, string>
+  readonly statuses: Map<string, unknown>
   readonly plans: Map<string, Plan>
   readonly artifacts: Map<string, Row>
   readonly evidence: Map<string, Row>
@@ -300,7 +300,7 @@ function loadProject(db: DatabaseSync, project: string): Loaded {
     db
       .prepare('SELECT req_id, status FROM requirements WHERE project = ?')
       .all(project)
-      .map((row) => [text(row['req_id']), text(row['status'])]),
+      .map((row) => [text(row['req_id']), row['status']]),
   )
   const plans = new Map(
     joined(db, project, 'requirement_task_plans', 'req_id, plan_version, plan').map((row) => [
@@ -520,7 +520,7 @@ function resolveCommit(input: {
   readonly commits: readonly Commit[]
   readonly candidates: readonly Candidate[]
   readonly toMs: number
-  readonly artifactCount: number
+  readonly artifactCount: number | undefined
 }): Resolution {
   const eligible = input.commits.filter(
     (commit) => input.visited.has(commit.candidateSha256) && commit.committedAt <= input.toMs,
@@ -530,10 +530,10 @@ function resolveCommit(input: {
   const commit = [...distinct.values()][0]
   if (commit === undefined) {
     const anyCommit = input.commits.some((item) => item.committedAt <= input.toMs)
-    const only = input.visited.size === 1 ? ([...input.visited][0] ?? null) : null
+    const [first, second] = input.visited
     return {
       ...emptyResolution(),
-      evidenceCandidateSha256: only,
+      evidenceCandidateSha256: second === undefined && first !== undefined ? first : null,
       reasons: [anyCommit ? 'missing-candidate-lineage' : 'no-final-commit'],
     }
   }
@@ -544,7 +544,7 @@ function resolveCommit(input: {
     singleTaskScope &&
     input.start.identities.size === 1 &&
     input.visited.size === 1 &&
-    (input.start.legacy || (candidate?.diffSha256 ?? '') === input.taskDiff)
+    (input.start.legacy || candidate?.diffSha256 === input.taskDiff)
   return {
     linkedCandidateSha256: commit.candidateSha256,
     evidenceCandidateSha256: commit.candidateSha256,
@@ -629,8 +629,7 @@ function resolveTask(input: {
     commits,
     candidates,
     toMs: input.toMs,
-    artifactCount:
-      input.loaded.artifactCounts.get(key(input.id.split('|')[0], input.planVersion)) ?? 0,
+    artifactCount: input.loaded.artifactCounts.get(key(input.id.split('|')[0], input.planVersion)),
   })
   for (const reason of resolution.reasons) reasons.add(reason)
   return { ...resolution, reasons: [...reasons] }
@@ -765,7 +764,7 @@ function chainOf(
     planVersion,
     taskId,
     at: iso(input.at),
-    requirementStatus: loaded.statuses.get(requirementId) ?? '',
+    requirementStatus: text(loaded.statuses.get(requirementId)),
     taskDiffSha256: taskDiff,
     baselineCommit: baseline,
     files: filesOf(artifact?.['diff_files_json']),

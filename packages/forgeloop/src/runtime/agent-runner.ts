@@ -771,6 +771,7 @@ class NativeSubagentSession implements AgentSession {
       cwd: this.options.cwd,
       prompt: turn.prompt,
       permission: 'workspace-write',
+      candidateSha256: this.options.candidateSha256,
       transcriptPath: turn.transcriptPath,
       ...(hasText(this.options.workKey) ? { workKey: this.options.workKey } : {}),
       ...(this.options.attempt === undefined ? {} : { attempt: this.options.attempt }),

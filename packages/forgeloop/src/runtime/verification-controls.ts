@@ -77,11 +77,11 @@ async function copyCandidate(
 ): Promise<string> {
   rmSync(controlDir, { recursive: true, force: true })
   mkdirSync(controlDir, { recursive: true })
-  cpSync(workspace, controlDir, {
+  const sourceRoot = resolve(workspace)
+  cpSync(sourceRoot, controlDir, {
     recursive: true,
     filter: (source) => {
-      const relative = source.slice(workspace.length).replace(/^[/\\]/, '')
-      const segment = relative.split(/[/\\]/)[0]
+      const [segment] = relative(sourceRoot, source).split(/[/\\]/)
       return segment !== 'node_modules' && segment !== '.git'
     },
   })
