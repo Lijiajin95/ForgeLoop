@@ -222,4 +222,53 @@ describe('P1 observed risk transitions', () => {
       db.close()
     }
   })
+
+  it('filters non-string commit identities from stored risk evidence', () => {
+    const db = Database.open(':memory:')
+    try {
+      const repo = new Repository(db)
+      const store = repo.architectureP1
+      const timestamp = '2026-12-21T12:00:00.000Z'
+      for (const [commit, parent, status] of [
+        ['a', null, 'new'],
+        ['b', 'a', 'resolved'],
+      ] as const) {
+        store.replaceSnapshot({
+          project: 'p',
+          commit,
+          algorithmVersion: 'v1',
+          generatedAt: timestamp,
+          payload: {
+            parent,
+            commit,
+            committedAt: timestamp,
+            algorithmVersion: 'v1',
+            riskAlgorithm: { id: 'risks', version: '1' },
+            riskSummary: {
+              summary: { active: status === 'resolved' ? 0 : 1 },
+              assessments: [{ kind: 'god-module', evaluated: true }],
+            },
+          },
+        })
+        const value = {
+          ...sample(status),
+          detectionObject: 'src/a.ts',
+          files: ['src/a.ts'],
+          thresholds: { sloc: 800 },
+          commits: ['a', 7, 'b'],
+        }
+        db.handle
+          .prepare(
+            `INSERT INTO architecture_risk_instances(project,commit_sha,finding_id,kind,detection_object,status,classification,observed_at,payload_json)
+        VALUES ('p',?,?,?,?,?,'candidate-risk',?,?)`,
+          )
+          .run(commit, value.id, value.kind, value.object, status, timestamp, JSON.stringify(value))
+      }
+      const view = architectureP1View(repo, 'p', 'b')
+      expect(view?.riskHistory).toBeDefined()
+      expect(view?.riskHistory?.events).toHaveLength(2)
+    } finally {
+      db.close()
+    }
+  })
 })
