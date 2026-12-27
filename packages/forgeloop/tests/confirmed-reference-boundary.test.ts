@@ -105,7 +105,12 @@ function citation(id: string, version: number, digest: string): string {
   return `library:${id}@${version}#${digest}`
 }
 
-function analysisText(source: string, entryId: string, version: number): string {
+function analysisText(
+  source: string,
+  entryId: string,
+  version: number | string,
+  kind: 'library_entry' | 'project_doc' = 'library_entry',
+): string {
   return JSON.stringify({
     input_kind: 'requirement',
     goal: '批量退款前由店长二次确认',
@@ -136,7 +141,7 @@ function analysisText(source: string, entryId: string, version: number): string 
     references: [
       {
         id: 'REF-1',
-        kind: 'library_entry',
+        kind,
         locator: source,
         version: String(version),
         excerpt: '批量退款前必须由店长二次确认。',
@@ -350,5 +355,65 @@ describe('confirmed versioned reference boundary', () => {
     const current = await analyze(root, analysisText(currentSource, 'rules.same-body', 2))
     expect(current.ok, current.message).toBe(true)
     expect(current.source).toBe(currentSource)
+  })
+
+  it('rejects a versioned reference whose version is not a safe integer', async () => {
+    const root = tempProject()
+    const source = `library:rules.refund@99999999999999999999#${'a'.repeat(64)}`
+    const rejected = await analyze(
+      root,
+      analysisText(source, 'rules.refund', '99999999999999999999'),
+    )
+    expect(rejected.ok).toBe(false)
+    expect(rejected.message).toContain('library:<id>@<正整数>#<64位小写sha256>')
+    expect(rejected.source).toBeUndefined()
+  })
+
+  it('rejects a project convention reference whose document path contains a NUL byte', async () => {
+    const root = tempProject()
+    const source = 'docs/退款约定\u0000.md#确认'
+    const rejected = await analyze(root, analysisText(source, 'docs.refund', 1, 'project_doc'))
+    expect(rejected.ok).toBe(false)
+    expect(rejected.message).toContain('路径不能越出项目目录')
+    expect(rejected.source).toBeUndefined()
+  })
+
+  it('rejects a confirmed version whose stored body is unavailable beside a readable entry', async () => {
+    const root = tempProject()
+    const seed = makeRuntime(root, '')
+    let damagedDigest = ''
+    try {
+      publishVersion(
+        seed,
+        'rules.intact',
+        libraryEntryBody(
+          'rules.intact',
+          'confirmed',
+          'owner-confirm:req-intact',
+          '仍可读取的退款规则。',
+        ),
+        { changeReason: '确认可用规则', now: '2026-11-20T10:00:00Z' },
+      )
+      damagedDigest = publishVersion(
+        seed,
+        'rules.damaged',
+        libraryEntryBody(
+          'rules.damaged',
+          'confirmed',
+          'owner-confirm:req-damaged',
+          '正文文件丢失的退款规则。',
+        ),
+        { changeReason: '确认待丢失规则', now: '2026-11-20T11:00:00Z' },
+      )
+      const version = requireValue(seed.repo.libraryStore.version('rules.damaged', 1), '版本记录')
+      rmSync(join(seed.config.recordsRoot, version.path), { force: true })
+    } finally {
+      seed.close()
+    }
+    const source = citation('rules.damaged', 1, damagedDigest)
+    const rejected = await analyze(root, analysisText(source, 'rules.damaged', 1))
+    expect(rejected.ok).toBe(false)
+    expect(rejected.message).toContain('不是本项目当前有效的已确认版本或正文摘要不匹配')
+    expect(rejected.source).toBeUndefined()
   })
 })
