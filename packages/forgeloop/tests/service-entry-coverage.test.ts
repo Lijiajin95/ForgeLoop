@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -572,5 +572,58 @@ describe('runtime service recovery and admission boundaries', () => {
         check: null,
       },
     })
+  })
+})
+
+describe('stopped and interrupted requests', () => {
+  it('does not restart a queued requirement while a stop is active', () => {
+    const reqId = 'stopped-queue'
+    requestWithAnalysis(reqId)
+    expect(runtime.stop({ reqId, by: 'fixture', reason: '暂停' }).ok).toBe(true)
+    expect(runtime.analysisQueue.enqueue(reqId)).toMatchObject({
+      ok: true,
+      data: { reqId, started: false },
+    })
+    expect(runtime.requirementQueue.pending()).toEqual([])
+    expect(runtime.requirementQueue.inFlight()).toBeNull()
+    expect(runtime.repo.requestsFor(reqId)).toEqual([])
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
+  })
+
+  it('does not replay interrupted requests for missing, terminal or stopped requirements', () => {
+    const reqIds = ['terminal', 'stopped']
+    for (const reqId of reqIds) {
+      seedTask(reqId)
+      mkdirSync(workspaceDir(runtime.config, reqId, 1, 'query'), { recursive: true })
+    }
+    const terminalRequest = seedRequest('terminal', 'advance')
+    expect(runtime.repo.claimNextRequest('old-host', runtime.now())?.requestId).toBe(
+      terminalRequest.requestId,
+    )
+    runtime.cancel({ reqId: 'terminal', by: 'fixture', reason: '结束' })
+    const stoppedRequest = seedRequest('stopped', 'advance')
+    expect(runtime.repo.claimNextRequest('old-host', runtime.now())?.requestId).toBe(
+      stoppedRequest.requestId,
+    )
+    expect(runtime.stop({ reqId: 'stopped', by: 'fixture', reason: '保留现场' }).ok).toBe(true)
+    const ghostRequest = seedRequest('ghost', 'analyze')
+    expect(runtime.repo.claimNextRequest('old-host', runtime.now())?.requestId).toBe(
+      ghostRequest.requestId,
+    )
+    const recovery = runtime.recoverInterrupted(runtime.now())
+    expect(recovery.interruptedRequests.sort()).toEqual(
+      [terminalRequest.requestId, stoppedRequest.requestId, ghostRequest.requestId].sort(),
+    )
+    expect(recovery.discardedWorkspaces).toEqual([])
+    for (const reqId of reqIds)
+      expect(existsSync(workspaceDir(runtime.config, reqId, 1, 'query'))).toBe(true)
+    expect(runtime.repo.getRequirement('terminal')?.status).toBe('cancelled')
+    expect(runtime.repo.getRequirement('stopped')).toMatchObject({
+      status: 'blocked',
+      blockedReason: '停止请求：保留现场（fixture）',
+    })
+    expect(runtime.repo.activeStop('stopped')?.settledAt).toBe('')
+    for (const reqId of ['terminal', 'stopped', 'ghost'])
+      expect(runtime.repo.requestsFor(reqId)).toMatchObject([{ state: 'failed' }])
   })
 })

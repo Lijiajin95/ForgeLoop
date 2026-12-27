@@ -685,7 +685,9 @@ export class ExecutionDev {
     input: { workspace: string; signal: AbortSignal; plan: TaskPlan },
     changed: readonly string[],
     attemptDir: string,
+    stopReason: () => string | null,
   ) {
+    const head = await requireGit(input.workspace, ['rev-parse', 'HEAD'])
     const tree = await requireGit(input.workspace, ['write-tree'])
     const commands = new Map<string, readonly string[]>()
     for (const task of input.plan.tasks) {
@@ -694,16 +696,17 @@ export class ExecutionDev {
       }
     }
     const precheck = this.deps.config.devPrecheckCommand
-    commands.set(JSON.stringify(precheck), precheck)
+    if (precheck.length > 0) commands.set(JSON.stringify(precheck), precheck)
     let index = 0
     for (const argv of commands.values()) {
+      const stopped = stopReason()
+      if (stopped !== null) return { stop: true, failure: stopped, retry: '' }
       const name = argv === precheck ? 'dev-precheck.log' : 'repair-test-' + ++index + '.log'
       const check = await this.devPrecheck(input, attemptDir, argv, name)
-      if (input.signal.aborted)
-        return { stop: true, failure: '停止请求：修复未完成，现场保留', retry: '' }
       if (check) return { ...check, stop: false }
     }
     if (
+      head !== (await requireGit(input.workspace, ['rev-parse', 'HEAD'])) ||
       tree !== (await requireGit(input.workspace, ['write-tree'])) ||
       (await requireGit(input.workspace, ['diff', '--name-only'])) ||
       (await requireGit(input.workspace, ['ls-files', '--others', '--exclude-standard']))

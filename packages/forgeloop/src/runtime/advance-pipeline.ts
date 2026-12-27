@@ -753,8 +753,9 @@ export class AdvancePipeline {
     round: number
     source?: 'architecture'
   }): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const inactive = this.inactiveReason(input.reqId)
-    if (inactive !== null) return { ok: false, reason: inactive }
+    const stopReason = () =>
+      this.inactiveReason(input.reqId) ??
+      (input.signal.aborted ? '停止请求：修复未完成，现场保留' : null)
     const reportDir = join(
       verificationDir(
         this.deps.config,
@@ -764,7 +765,6 @@ export class AdvancePipeline {
       ),
       'repair',
     )
-    mkdirSync(reportDir, { recursive: true })
     const basePrompt = `你是 ForgeLoop 的研发 Agent。${input.source === 'architecture' ? '确定性架构检查' : '测试 Agent'}在候选 ${input.candidate.candidateSha256.slice(0, 16)}… 上发现缺陷。
 当前工作区就是候选的工作现场，已有成果必须保留；只修复下面列出的缺陷，不要重做全部任务，不要修改需求或验收标准，不要改版本号。
 
@@ -778,7 +778,9 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     let lastRejection = ''
     let lastFailure = ''
     for (let attempt = 1; attemptAllowed(attempt, MAX_AUTO_RETRIES); attempt += 1) {
-      if (input.signal.aborted) return { ok: false, reason: '停止请求：修复未完成，现场保留' }
+      const stopped = stopReason()
+      if (stopped !== null) return { ok: false, reason: stopped }
+      mkdirSync(reportDir, { recursive: true })
       const result = await input.session.send({
         prompt,
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
@@ -795,10 +797,15 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         lastFailure = result.reason
         continue
       }
+      const afterTurn = stopReason()
+      if (afterTurn !== null) return { ok: false, reason: afterTurn }
       const check = await this.prepareRepair(
         input,
         join(reportDir, 'attempt-' + input.round + '-' + attempt),
+        stopReason,
       )
+      const afterCheck = stopReason()
+      if (afterCheck !== null) return { ok: false, reason: afterCheck }
       if (check) {
         if (check.stop) return { ok: false, reason: check.failure }
         lastRejection = check.failure
@@ -821,6 +828,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
   private async prepareRepair(
     input: Parameters<AdvancePipeline['repairCandidate']>[0],
     attemptDir: string,
+    stopReason: () => string | null,
   ) {
     const status = await git(input.workspace, ['status', '--porcelain=v1', '--untracked-files=all'])
     if (status.code !== 0 || status.stdout.trim() === '') {
@@ -846,14 +854,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
 若修复确实需要范围外文件，请停止并说明需要的范围变更，由所有者决定；不得自行扩大范围。`,
       }
     }
-    if (this.deps.config.devPrecheckCommand.length > 0) {
-      const checked = await this.deps.executionDev.checkRepair(input, changed, attemptDir)
-      if (checked) return checked
-    }
-    const inactive = this.inactiveReason(input.reqId)
-    if (inactive !== null || input.signal.aborted)
-      return { stop: true, failure: inactive ?? '停止请求：修复未完成，现场保留', retry: '' }
-    return null
+    return this.deps.executionDev.checkRepair(input, changed, attemptDir, stopReason)
   }
 
   private continuousInputs(reqId: string):
