@@ -17,17 +17,6 @@ export function commitMessageText(value: unknown) {
   return typeof value === 'string' && value.trim() !== '' ? value : '无提交信息'
 }
 
-export function Banner(props: SimpleViewProps) {
-  return h(
-    'div',
-    {
-      className: 'flb-banner',
-      'data-tone': textOr(props.tone, 'info'),
-      role: textOr(props.role, 'status'),
-    },
-    props.children,
-  )
-}
 export function Section(props: SimpleViewProps) {
   return h(
     'section',

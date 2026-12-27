@@ -3,7 +3,6 @@ import {
   actionRequest,
   actionSuccessKey,
   flowNodeDefinition,
-  formatTime,
   latestReplyPrefix,
   statusLabel,
 } from '../src/client/parts/part-03'
@@ -31,20 +30,6 @@ describe('client status labels', () => {
 
   it('renders a dash for an empty status without a translation', () => {
     expect(statusLabel((key: string) => key, '')).toBe('—')
-  })
-})
-
-describe('client time formatting', () => {
-  it('renders the dash for empty values and keeps unparsable text', () => {
-    expect(formatTime('')).toBe('—')
-    expect(formatTime(0)).toBe('—')
-    expect(formatTime('not-a-time')).toBe('not-a-time')
-  })
-
-  it('formats parseable timestamps into a locale time string', () => {
-    const formatted = formatTime('2026-01-02T03:04:05.000Z')
-    expect(formatted).not.toBe('—')
-    expect(formatted).not.toBe('2026-01-02T03:04:05.000Z')
   })
 })
 

@@ -36,27 +36,13 @@ export const workbenchEn = {
   'search.truncated': ', showing first {limit}',
   'search.noResults': 'No records match “{query}”',
   'page.refreshing': 'Refreshing…',
-  'page.source': 'facts from SQLite and registered evidence',
-  'requirement.runningTask': 'Running: {taskId} · {goal} · last activity {time}',
-  'requirement.failedTasks': '{count} failed tasks',
-  'requirement.clarifications': '{count} clarifications',
-  'requirement.stopRequested': 'Stop requested',
   'task.awaiting_input': 'Waiting input',
-  'task.waitingCard': 'Waiting for input: {taskId} · {goal} · last activity {time}',
-  'task.goalTitle': 'Goal',
-  'task.dependsOn': 'Depends on',
   'task.verification': 'Verification task',
-  'task.openDetail': 'View execution',
-  'task.openRequirement': 'View requirement',
   'task.heartbeatStale': 'Heartbeat older than 60s; may be stalled, verify on site',
-  'task.heartbeatNote':
-    'Last activity/heartbeat only proves observation time, not progress or completion.',
   'task.waitingInputBanner':
     'Recent activity indicates the Agent may be waiting for input (ask_user_question); a heartbeat is not progress.',
   'task.stopBanner':
     'A stop request is recorded; a stop request is not proof that work has actually stopped.',
-  'task.activityMeta': 'Showing the latest {shown} of {total} activity records.',
-  'task.testLogMeta': 'Path: {path} · {bytes} bytes',
   'task.testLogTruncated':
     'Log truncated: only the last 4000 characters are shown; open the path above for the full log.',
   'task.review': 'Independent review',
@@ -68,12 +54,10 @@ export const workbenchEn = {
   'task.reviewNote':
     'This is the latest review persisted on disk; it may not be the direct cause of the current failure.',
   'task.evidence': 'Evidence identity',
-  'task.artifact': 'Delivery artifact',
   'task.artifactMissing':
     'No delivery artifact yet; the task may be undelivered or evidence not on disk.',
   'task.evidenceMissing': 'No evidence paths recorded.',
   'task.retryNotAllowed': 'Retry not available: {reason}',
-  'hint.paths': 'Evidence paths and sessions',
   'detail.original': 'Original requirement',
   'detail.currentVersion': 'Current version v{version}',
   'detail.history': 'Version history ({count} older versions)',
@@ -103,7 +87,6 @@ export const workbenchEn = {
   'detail.specChangeInvalid': 'Revalidation required',
   'detail.specChanges': 'Changes after this clarification',
   'detail.specHistory': 'Analysis and clarification history',
-  'detail.specFirst': 'First structured specification.',
   'detail.specNoChanges': 'No business point was added or changed in this round.',
   'detail.specAdded': 'Added',
   'detail.specChanged': 'Changed',
@@ -114,7 +97,6 @@ export const workbenchEn = {
   'detail.specOptions': 'Options',
   'detail.specDecision': 'Decision needed',
   'detail.specNewQuestions': 'New clarifications',
-  'detail.specAssumption': 'Assumption',
   'detail.specReviews': 'Requirement review',
   'detail.specNoReviews': 'Not reviewed yet',
   'detail.specReviewPass': 'pass',
@@ -128,7 +110,6 @@ export const workbenchEn = {
   'detail.specSolutionTradeoffs': 'Tradeoffs',
   'detail.specSolutionRationale': 'Rationale',
   'detail.specTraceability': 'Traceability',
-  'detail.specTracePoint': 'Point',
   'detail.specTraceAcceptance': 'Acceptance',
   'detail.specTraceSamples': 'Samples',
   'detail.specTraceEvidence': 'Evidence',
@@ -175,7 +156,6 @@ export const workbenchEn = {
   'detail.specBehavior': 'Expected behavior',
   'detail.specSource': 'Basis',
   'detail.specExceptions': 'Exceptions and boundaries',
-  'detail.specAcceptance': 'Observable acceptance',
   'detail.answer': 'Answer',
   'detail.specGiven': 'Given',
   'detail.specWhen': 'When',
@@ -230,7 +210,6 @@ export const workbenchEn = {
   'detail.baseline': 'Baseline',
   'detail.acceptanceRecord': 'Acceptance record',
   'detail.acceptedMeta': '{by} · {time} · {source}',
-  'detail.notAccepted': 'Not accepted; acceptance still happens in the task-package conversation.',
   'detail.candidatePackage': 'Candidate package',
   'detail.planReview': 'Pre-implementation review',
   'detail.noPlanReview': 'No pre-implementation review yet; approval is blocked.',
@@ -244,7 +223,6 @@ export const workbenchEn = {
   'detail.scenarios': 'Verification scenarios',
   'detail.clarificationHint':
     'Answer in the ForgeLoop business conversation; this page has no answer entry.',
-  'wb.release': 'Release and runtime',
   'wb.businessReview': 'Business review',
   'wb.candidate': 'Candidate package',
   'wb.deployment': 'Deployment check',
@@ -259,71 +237,13 @@ export const workbenchEn = {
   'issue.openTask': 'View task',
   'issue.openRequirement': 'View requirement',
   'issue.taskMeta': 'Task {taskId}',
-  'overview.stat.requirements': 'Requirements',
-  'overview.stat.active': 'Active',
-  'overview.stat.tasks': 'Tasks',
-  'overview.stat.delivered': 'Delivered',
-  'overview.stat.issues': 'Issues',
-  'overview.stat.blocking': 'Blocking',
-  'overview.autonomyTitle': 'Autonomy rates',
-  'overview.autonomy.devInvolvement': 'Dev human involvement',
-  'overview.autonomy.devSuccess': 'Dev autonomous success',
-  'overview.autonomy.opsInvolvement': 'Ops human involvement',
-  'overview.autonomy.opsSuccess': 'Ops autonomous recovery',
-  'overview.autonomy.sample': '{numerator}/{denominator}',
-  'overview.autonomy.noSample': 'No samples',
-  'overview.autonomyHint':
-    'Human involvement counts extra grants, budget extensions, stop/cancel, human requests and revised versions; autonomous success counts verified requirements that reached a controlled commit.',
-  'overview.runningTitle': 'Running and waiting for input',
-  'overview.runningEmpty': 'No running or waiting-for-input tasks.',
-  'overview.attentionTitle': 'Needs attention',
-  'overview.attentionEmpty': 'No pending issues.',
-  'overview.attentionMore': 'View all {count} issues',
-  'overview.nextTitle': 'What can I do next',
-  'overview.featuresTitle': 'Workbench capabilities and boundaries',
-  'overview.feature.nav': 'Unified navigation: overview / requirements / tasks / issues',
-  'overview.feature.search': 'Search requirements, analysis, tasks, failures and request text',
-  'overview.feature.detail':
-    'Requirement text/versions, task package, delivery progress and acceptance basis',
-  'overview.feature.debug':
-    'Execution state, heartbeat, logs, review conclusions and evidence identity',
-  'overview.feature.actions':
-    'Approve, advance, retry, request stop and cancel; acceptance stays in the task-package conversation',
-  'overview.boundaryHeartbeat':
-    'Heartbeat/last activity is not proof of progress; stale heartbeats are marked as possibly stalled.',
   'overview.boundarySource':
     'Facts come from SQLite and registered evidence; the page keeps no separate business state.',
-  'overview.boundaryStop':
-    'A stop request is not proof of a stopped task; undelivered work closes as failed and can be re-executed.',
-  'overview.boundaryAccept':
-    'The Forge page does not provide acceptance; acceptance stays in the task-package conversation.',
-  'overview.boundaryClarification':
-    'Clarification answers still go through the ForgeLoop business conversation; this page only lists the questions.',
-  'overview.boundaryGrant':
-    'Extra grants and re-planning have no page entry yet; retry is explicitly rejected when the budget is exhausted.',
   'overview.searchScope':
     'Search scope: requirement id/status/text/versions, analysis, task goals/files/acceptance, run reasons, failure rounds, request text and issue text; at most {limit} results.',
-  'overview.next.approvals': '{count} task packages waiting for approval',
-  'overview.next.failures': '{count} failed tasks to inspect/retry',
-  'overview.next.requestFailures': '{count} failed requests to handle',
-  'overview.next.clarifications': '{count} clarifications to answer',
-  'overview.next.running': '{count} tasks running or waiting for input',
-  'overview.next.none': 'No blocking items; continue tracking tasks or submit a new requirement.',
   'overview.next.submit':
     'No requirements yet; submit the first one in a ForgeLoop business conversation.',
   'common.yes': 'Yes',
-  'common.no': 'No',
-  'filter.task.all': 'All',
-  'filter.task.running': 'Running',
-  'filter.task.awaiting_input': 'Waiting input',
-  'filter.task.failed': 'Failed',
-  'filter.task.blocked': 'Blocked',
-  'filter.task.awaiting_user': 'Awaiting decision',
-  'filter.task.delivered': 'Delivered',
-  'filter.task.pending': 'Pending',
-  'filter.issue.all': 'All',
-  'filter.issue.blocking': 'Blocking',
-  'filter.issue.attention': 'Attention',
   'filter.requirement.all': 'All',
   'filter.requirement.active': 'Active',
   'filter.requirement.attention': 'Attention',
@@ -335,8 +255,6 @@ export const workbenchEn = {
   'filter.requirement.draft': 'Draft',
   'task.failureAction': 'Next step',
   'task.noTestLog': 'No formal test log recorded yet.',
-  'wb.hierarchy': 'Workbench',
-  'wb.attention': 'Needs attention',
   'wb.queue': '{count} need attention',
   'selector.label': 'Select requirement',
   'selector.detail': 'View details',
@@ -427,7 +345,6 @@ export const workbenchEn = {
   'wb.back': 'Back to list',
   'wb.backWorkbench': 'Back to workbench',
   'wb.full': 'Expand details',
-  'wb.close': 'Close',
   'wb.overview': 'Overview',
   'wb.relations': 'Dependencies',
   'wb.activity': 'Agent execution',
@@ -442,13 +359,8 @@ export const workbenchEn = {
   'wb.noSelection': 'Select a requirement, task or issue',
   'wb.noMatch': 'No matching records',
   'wb.clear': 'Clear search and filters',
-  'wb.progress': '{delivered}/{total} tasks delivered',
-  'wb.cancelledBanner': 'Requirement cancelled; its tasks no longer run and are kept as history.',
-  'wb.cancelledTasks': 'Cancelled; {count} tasks will not run',
-  'wb.cancelledTasksHistory': 'Show the {count} cancelled tasks',
   'wb.plan': 'Task package v{plan}',
   'wb.planLabel': 'Task package',
-  'wb.version': 'Requirement v{version}',
   'wb.attempt': 'Attempt',
   'wb.workspace': 'Development workspace',
   'wb.session': 'Session',
@@ -474,7 +386,6 @@ export const workbenchEn = {
   'wb.copied': 'Copied',
   'wb.copyFailed': 'Copy unavailable; select the path manually',
   'wb.truncated': 'Truncated; showing available range',
-  'wb.testCommand': 'Actual command',
   'wb.exitCode': 'Exit code',
   'wb.duration': 'Duration',
   'wb.path': 'Path',
@@ -487,24 +398,17 @@ export const workbenchEn = {
   'wb.toolPending': 'Pending',
   'wb.toolFailed': 'Failed',
   'wb.toolCompleted': 'Completed',
-  'wb.phase': 'Phase event',
   'wb.attemptUnavailable':
     'This historical attempt only has a summary; no separate execution record was retained',
-  'wb.history': 'Historical attempts',
   'wb.sessionUnavailable': 'No session identity recorded',
-  'wb.noAttempt': 'No attempt to switch',
   'wb.more': 'More',
-  'wb.selected': 'Selected',
   'wb.taskCount': '{count} tasks',
   'wb.issueCount': '{count} issues',
-  'wb.reqCount': '{count} requirements',
-  'wb.workbench': 'Hierarchy workbench',
   'wb.execution': 'Execution record',
   'wb.taskGoal': 'Task goal',
   'wb.acceptance': 'Acceptance',
   'wb.files': 'Allowed files',
   'wb.dependsOn': 'Predecessors',
-  'wb.artifact': 'Delivery artifact',
   'wb.failureRounds': 'Failure rounds',
   'wb.versionHistory': 'Version history',
   'wb.approval': 'Approval',
@@ -514,26 +418,16 @@ export const workbenchEn = {
   'wb.stale': 'Previous approval is stale',
   'wb.missing': 'Not recorded',
   'wb.stopRequested': 'Stop requested; verify',
-  'wb.waitingInput': 'Waiting for answer',
-  'wb.failed': 'Failed',
   'wb.blocked': 'Blocked',
-  'wb.running': 'Running',
   'wb.pendingState': 'Pending',
   'wb.deliveredState': 'Delivered',
-  'wb.awaitingUser': 'Awaiting decision',
-  'wb.awaitingInput': 'Waiting for answer',
   'wb.executionTotal': '{count} public events',
   'wb.attemptNote':
     'Only public text, tool calls and results are shown; hidden reasoning is excluded.',
   'wb.loading': 'Loading…',
   'wb.error': 'Read failed',
-  'wb.breadcrumb': 'Path',
-  'wb.noActions': 'No customer action is available',
   'wb.openTask': 'Open task',
   'wb.openRequirement': 'Open requirement',
-  'wb.openIssue': 'Open issue',
-  'wb.noIssues': 'No pending items',
-  'wb.planPending': 'Awaiting approval',
   'ops.title': 'Operations events',
   'ops.subtitle': 'Registered resources, read-only diagnosis, authorized recovery and verification',
   'ops.all': 'All',
@@ -731,15 +625,12 @@ export const workbenchEn = {
   'product.status.confirmed': 'Confirmed',
   'product.status.draft': 'Draft',
   'product.status.superseded': 'Superseded',
-  'product.topics': 'Topics',
   'product.always': 'Always injected',
   'product.ref': 'Referenced document',
   'product.source': 'Source',
   'product.updatedAt': 'Updated',
-  'product.bytes': 'bytes',
   'product.search': 'Search entry titles or summaries',
   'product.searchLabel': 'Search the requirement library',
-  'product.filter.domain': 'Domain',
   'product.filter.type': 'Type',
   'product.suggestions': 'Merge suggestions',
   'product.filter.status': 'Status',
@@ -763,14 +654,12 @@ export const workbenchEn = {
   'product.count': '{count} entries',
   'product.noMatch': 'No entry matches the current filters',
   'product.clear': 'Clear filters',
-  'product.noTopic': 'No topic',
   'product.detail': 'Library entry',
   'product.open': 'View details ↗',
   'product.dblclick': 'Double-click for details',
   'product.body.loading': 'Reading full text…',
   'product.body.error': 'Failed to read full text',
   'product.body.ref': 'Full text comes from the referenced document',
-  'product.body.truncated': 'Text truncated',
   ...proposalEn,
   'product.rebuild.start': 'Rebuild library',
   'product.rebuild.starting': 'Starting rebuild…',
@@ -986,8 +875,6 @@ export const workbenchEn = {
   'reliability.tests.kind.implementation_defect': 'Implementation defect',
   'reliability.tests.kind.insufficient_evidence': 'Insufficient evidence',
   'reliability.tests.kind.unspecified': 'Unspecified',
-  'wb.stopHelp':
-    'A stop request dismisses pending requests; it does not prove the task has stopped.',
 }
 export function initDictionaries() {
   Object.assign(zh, workbenchZh, metricsEvidenceZh)
@@ -1404,26 +1291,6 @@ export function statusLabel(t: Translator, status: string) {
   return label === key ? status || '—' : label
 }
 /** 评审与验证是批/验收的硬门禁；没有结论时显示“未评审/未验证”，不冒充通过。 */
-export function planReviewChip(t: Translator, review: PlanReviewView | null | undefined) {
-  if (!review) return h(Chip, { tone: 'warn' }, t('requirement.planReviewMissing'))
-  return h(
-    Chip,
-    { tone: review.verdict === 'pass' ? 'success' : 'error' },
-    t(review.verdict === 'pass' ? 'requirement.planReviewPassed' : 'requirement.planReviewBlocked'),
-  )
-}
-export function verificationChip(t: Translator, verification: VerificationView | null | undefined) {
-  if (!verification) return h(Chip, { tone: 'warn' }, t('requirement.verificationMissing'))
-  if (verification.verdict !== 'pass') {
-    return h(Chip, { tone: 'error' }, t('requirement.verificationBlocked'))
-  }
-  const fresh = verification.fresh === true
-  return h(
-    Chip,
-    { tone: fresh ? 'success' : 'warn' },
-    t(fresh ? 'requirement.verificationPassed' : 'requirement.verificationStale'),
-  )
-}
 /** 页脚运行身份：版本、启动时间、客户端摘要；与源码不一致时明确告警。 */
 export function BuildStamp(props: { t: Translator; build?: BuildStampView | null | undefined }) {
   const t = props.t
@@ -1454,12 +1321,6 @@ export function BuildStamp(props: { t: Translator; build?: BuildStampView | null
           )
         : null,
   )
-}
-export function formatTime(value: string | number | Date): string {
-  if (value === '') return '—'
-  if (typeof value === 'number' && (value === 0 || Number.isNaN(value))) return '—'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleTimeString()
 }
 /**
  * 读取看板与需求详情：只走本插件注册的认证 Fetch 路由。

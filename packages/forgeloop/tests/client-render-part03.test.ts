@@ -27,14 +27,11 @@ import {
   conversationMeta,
   createReader,
   flowNodeDefinition,
-  formatTime,
   initDictionaries,
   latestReplyPrefix,
   listItems,
-  planReviewChip,
   shouldRenderSessionTail,
   statusLabel,
-  verificationChip,
   workbenchEn,
 } from '../src/client/parts/part-03'
 import { asyncResult } from './support/runtime.js'
@@ -905,30 +902,6 @@ describe('part-03 chips, stamp and time', () => {
     expect(statusLabel((key) => key, '')).toBe('—')
   })
 
-  it('never shows a plan review as passed without a verdict', () => {
-    const missing = planReviewChip(t, null)
-    expect(isVNode(missing) && missing.props['tone']).toBe('warn')
-    expect(textOf(missing)).toContain('requirement.planReviewMissing')
-    const passed = planReviewChip(t, { verdict: 'pass' })
-    expect(isVNode(passed) && passed.props['tone']).toBe('success')
-    const failed = planReviewChip(t, { verdict: 'fail' })
-    expect(isVNode(failed) && failed.props['tone']).toBe('error')
-    expect(textOf(failed)).toContain('requirement.planReviewBlocked')
-  })
-
-  it('distinguishes missing, stale and fresh verification', () => {
-    expect(textOf(verificationChip(t, undefined))).toContain('requirement.verificationMissing')
-    const blocked = verificationChip(t, { verdict: 'fail' })
-    expect(isVNode(blocked) && blocked.props['tone']).toBe('error')
-    expect(textOf(blocked)).toContain('requirement.verificationBlocked')
-    const stale = verificationChip(t, { verdict: 'pass', fresh: false })
-    expect(isVNode(stale) && stale.props['tone']).toBe('warn')
-    expect(textOf(stale)).toContain('requirement.verificationStale')
-    const fresh = verificationChip(t, { verdict: 'pass', fresh: true })
-    expect(isVNode(fresh) && fresh.props['tone']).toBe('success')
-    expect(textOf(fresh)).toContain('requirement.verificationPassed')
-  })
-
   it('renders build identity and distinguishes matching sources', () => {
     expect(textOf(BuildStamp({ t }))).toContain('build.missing')
     expect(textOf(BuildStamp({ t, build: { version: '' } }))).toContain('build.missing')
@@ -975,15 +948,6 @@ describe('part-03 chips, stamp and time', () => {
         (element) => element.props['tone'] === 'success' || element.props['tone'] === 'warn',
       ),
     ).toBeUndefined()
-  })
-
-  it('formats times and keeps unparsable input visible', () => {
-    expect(formatTime('')).toBe('—')
-    expect(formatTime(0)).toBe('—')
-    expect(formatTime(Number.NaN)).toBe('—')
-    expect(formatTime(1500)).toBe(new Date(1500).toLocaleTimeString())
-    expect(formatTime('not-a-time')).toBe('not-a-time')
-    expect(formatTime('2026-01-02T03:04:05.000Z')).not.toBe('—')
   })
 })
 

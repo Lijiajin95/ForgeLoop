@@ -2,7 +2,6 @@ import { afterEach, beforeAll, describe, expect, it, vi, type Mock } from 'vites
 
 import {
   ActionButtons,
-  Banner,
   BulletList,
   Kv,
   RequirementDetail,
@@ -807,15 +806,6 @@ describe('part-04 primitives and action surfaces', () => {
   })
 
   it('renders structural primitives with their fallbacks', () => {
-    const banner = Banner({ tone: 'warn', role: 'alert', children: '注意' })
-    expect(banner.props['className']).toBe('flb-banner')
-    expect(banner.props['data-tone']).toBe('warn')
-    expect(banner.props['role']).toBe('alert')
-    expect(textOf(banner)).toBe('注意')
-    const defaultBanner = Banner({ children: '默认' })
-    expect(defaultBanner.props['data-tone']).toBe('info')
-    expect(defaultBanner.props['role']).toBe('status')
-
     const section = Section({ title: '章节', children: ['内容'] })
     expect(section.type).toBe('section')
     expect(textOf(section)).toContain('章节')

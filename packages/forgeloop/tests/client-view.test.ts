@@ -241,7 +241,6 @@ describe('client conversation view', () => {
       'product.subtitle',
       'product.loading',
       'product.empty',
-      'product.topics',
       'product.status.confirmed',
       'product.status.draft',
       'product.status.superseded',
@@ -278,7 +277,6 @@ describe('client conversation view', () => {
       'product.count',
       'product.noMatch',
       'product.clear',
-      'product.noTopic',
       'product.detail',
       'product.open',
     ]) {
@@ -322,8 +320,6 @@ describe('client conversation view', () => {
 
   it('labels the workbench, requirement selector and queue in both locales', () => {
     const dicts = boardDictionaries()
-    expect(dicts['zh']['wb.hierarchy']).toBe('工作台')
-    expect(dicts['en']['wb.hierarchy']).toBe('Workbench')
     for (const language of ['zh', 'en'] as const) {
       for (const key of [
         'wb.mode.label',
@@ -461,18 +457,9 @@ describe('client conversation view', () => {
   it('ships failure-reason, solution and retry labels for failed task cards', () => {
     const dicts = boardDictionaries()
     expect(dicts['zh']['task.failureReason']).toBe('失败原因')
-    expect(dicts['zh']['task.solution']).toBe('解决方案')
     expect(dicts['zh']['task.retry']).toBe('重试任务')
     expect(dicts['en']['task.failureReason']).toBe('Failure reason')
     expect(dicts['en']['task.retry']).toBe('Retry task')
-  })
-
-  it('ships autonomy rate labels and the no-sample fallback in both locales', () => {
-    const dicts = boardDictionaries()
-    expect(dicts['zh']['overview.autonomyTitle']).toBe('自主率统计')
-    expect(dicts['en']['overview.autonomyTitle']).toBe('Autonomy rates')
-    expect(dicts['zh']['overview.autonomy.noSample']).toBe('无样本')
-    expect(dicts['en']['overview.autonomy.devSuccess']).toBe('Dev autonomous success')
   })
 
   it('has no unknown-state labels left in either locale', () => {
