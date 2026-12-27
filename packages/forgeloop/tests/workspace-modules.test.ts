@@ -53,13 +53,20 @@ describe('dependency layout mirroring', () => {
     mkdirSync(join(host, packagePath, 'node_modules/host-only'), { recursive: true })
     mkdirSync(join(source, packagePath), { recursive: true })
     mkdirSync(join(source, localPath), { recursive: true })
-    const previous = process.cwd()
-    try {
-      process.chdir(host)
-      expect(linkDependencyLayout(source, target)).toBe('')
-    } finally {
-      process.chdir(previous)
-    }
+    const helper = new URL('../src/runtime/workspace-modules.ts', import.meta.url)
+    const result = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        'const {linkDependencyLayout}=await import(process.argv[1]);process.stdout.write(linkDependencyLayout(process.argv[2],process.argv[3]))',
+        helper.href,
+        source,
+        target,
+      ],
+      { cwd: host, encoding: 'utf8' },
+    )
+    expect(result).toBe('')
     expect(existsSync(join(target, packagePath, 'node_modules'))).toBe(false)
     expect(existsSync(join(target, localPath))).toBe(true)
   })
