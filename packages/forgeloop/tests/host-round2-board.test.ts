@@ -149,7 +149,7 @@ describe('decision and clarification responses', () => {
     expect(retry.mock.calls[0]?.[0].source).toBe('web-decision:unknown-session')
   })
 
-  it('does not disguise an unexpected enqueue failure as a duplicate answer or save the answer twice', async () => {
+  function savedClarification() {
     const raw = {
       reqId: 'r1',
       requirementVersion: 1,
@@ -203,6 +203,31 @@ describe('decision and clarification responses', () => {
         createdAt: now,
       },
     })
+    return { raw, answer }
+  }
+
+  it('retains a successful answer receipt when a second intake acquires the queue position first', async () => {
+    const { raw, answer } = savedClarification()
+    const current = runtime.requirementQueue
+    const entry = { requirementId: raw.reqId, project: 'route', enqueuedAt: now }
+    const race = vi.spyOn(runtime.analysisQueue, 'enqueue').mockImplementationOnce(() => {
+      current.enqueue(entry)
+      current.enqueue(entry)
+      throw new Error('duplicate enqueue unexpectedly succeeded')
+    })
+    const result = await request('answer-clarification', raw)
+    expect(result).toMatchObject({ status: 200, body: { value: { answeredVersion: 2 } } })
+    expect(await request('answer-clarification', raw)).toMatchObject({
+      status: 200,
+      body: { value: { answeredVersion: 2 } },
+    })
+    expect(current.pending().map((row) => row.requirementId)).toEqual([raw.reqId])
+    expect(answer).toHaveBeenCalledOnce()
+    expect(race).toHaveBeenCalledOnce()
+  })
+
+  it('does not disguise an unexpected enqueue failure as a duplicate answer or save the answer twice', async () => {
+    const { raw, answer } = savedClarification()
     const enqueue = vi.spyOn(runtime.analysisQueue, 'enqueue').mockImplementation(() => {
       throw new RuleViolationError('队列暂不可用')
     })

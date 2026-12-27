@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -512,4 +512,31 @@ it('does not attribute a decision to a different commitment when the same confli
     source: 'web-decision:fixture',
   })
   expect(result).toMatchObject({ ok: false, code: 'commitment_not_found' })
+})
+
+it('does not infer a matching commitment from an older analysis without conflict metadata', () => {
+  const reqId = 'req-legacy'
+  submitAndAnalyze(reqId, [])
+  const previous = runtime.repo.analyses(reqId)
+  const read = vi.spyOn(runtime.repo, 'analyses').mockReturnValueOnce(
+    previous.map((analysis) => {
+      const legacy = { ...analysis }
+      delete legacy.conflicts
+      return legacy
+    }),
+  )
+  try {
+    const result = runtime.resolveCommitment({
+      reqId,
+      existingReqId: 'req-old',
+      decision: 'revise',
+      reason: 'missing metadata',
+      by: OWNER,
+      source: 'web-decision:fixture',
+    })
+    expect(result).toMatchObject({ ok: false, code: 'commitment_not_found' })
+    expect(runtime.repo.commitments.customerDecisions(reqId)).toEqual([])
+  } finally {
+    read.mockRestore()
+  }
 })
