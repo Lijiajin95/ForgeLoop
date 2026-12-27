@@ -978,6 +978,54 @@ describe('queue feed', () => {
     expect(oneType(rerender(), QueuePane).props['rows']).toMatchObject(keys)
   })
 
+  it('refreshes every visible issue across the server page cap and keeps the next page reachable', async () => {
+    vi.useFakeTimers()
+    const rows = Array.from({ length: 121 }, (_, i) => makeIssue({ issueId: 'item-' + i }))
+    const calls = stubFetch({
+      board: () => board,
+      attention: ({ body }) => {
+        const start = Number(body['offset'])
+        const limit = Number(body['limit'])
+        const stop = start + limit
+        return queueData({
+          items: rows.slice(start, stop),
+          offset: start,
+          limit,
+          total: 121,
+          nextOffset: stop < rows.length ? stop : null,
+        })
+      },
+    })
+    render(queueSeed(idleState()))
+    runEffects()
+    await flushMicrotasks()
+    for (let i = 0; i < 5; i++) {
+      invoke(oneType(rerender(), QueuePane), 'onLoadMore')
+      await flushMicrotasks()
+    }
+    rows[115] = makeIssue({ issueId: 'changed' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    const refreshed = oneType(rerender(), QueuePane)
+    expect(
+      calls
+        .filter((c) => c.endpoint === 'attention')
+        .slice(-2)
+        .map((c) => c.body),
+    ).toMatchObject([
+      { offset: 0, limit: 100 },
+      { offset: 100, limit: 20 },
+    ])
+    expect(refreshed.props['rows']).toMatchObject(
+      rows.slice(0, 120).map((item) => ({ key: item['issueId'] })),
+    )
+    expect(refreshed.props['hasMore']).toBe(true)
+    invoke(refreshed, 'onLoadMore')
+    await flushMicrotasks()
+    const last = oneType(rerender(), QueuePane)
+    expect(last.props['rows']).toHaveLength(121)
+    expect(last.props['hasMore']).toBe(false)
+  })
+
   it('reports a failed queue read while keeping the previous rows', async () => {
     stubFetch({ board: () => board, attention: () => Promise.reject(new Error('队列失败')) })
     render(queueSeed(idleState()))

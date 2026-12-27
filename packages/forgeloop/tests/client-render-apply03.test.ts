@@ -802,6 +802,9 @@ describe('reliability pane', () => {
     const onOpenRequirement = vi.fn()
     const data = makeReport({
       warnings: ['快照已过期', '快照已过期'],
+      runtime: makeRuntime({
+        deploymentFailures: [null, { checkId: 'incomplete' }, { checkId: 'smoke', count: 2 }],
+      }),
       snapshot: makeSnapshot({
         availability: 'stale',
         behindCommits: 2,
@@ -870,11 +873,8 @@ describe('reliability pane', () => {
     expect(textOf(node)).toContain('reliability.runtime.ops')
     expect(textOf(node)).toContain('reliability.runtime.deploymentFailures')
     expect(textOf(node)).toContain('smoke × 2')
-    expect(textOf(node)).toContain('+10 pp')
-    expect(textOf(node)).toContain('-10 pp')
-    expect(textOf(node)).toContain('0 pp')
-    expect(textOf(node)).toContain('0 min')
-    expect(textOf(node)).toContain('-1000 min')
+    expect(textOf(node)).not.toContain('incomplete ×')
+    expectContainsAll(textOf(node), ['+10 pp', '-10 pp', '0 pp', '0 min', '-1000 min'])
     expect(textOf(node)).toContain('reliability.dev.state.no-sample')
     expect(textOf(node)).toContain('reliability.history.samplesMeta')
 

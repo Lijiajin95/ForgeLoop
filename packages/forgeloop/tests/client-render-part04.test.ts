@@ -1489,6 +1489,26 @@ describe('part-04 requirement detail', () => {
     },
   )
 
+  it('keeps legacy questions readable and suppresses empty warnings for a complete analysis', () => {
+    const render = (analysis: Analysis) =>
+      textOf(
+        RequirementDetail({
+          t,
+          detail: { phase: 'ready', reqId: 'req-1', error: '', data: { analysis, stageGaps: [] } },
+        }),
+      )
+    const resolved = render(analysisFixture({ clarifications: [] }))
+    expect(resolved).not.toContain('detail.clarificationHint')
+    expect(resolved).not.toContain('detail.specGaps')
+    const legacy = render(
+      analysisFixture({
+        clarifications: [{ questionId: '', text: '保留原始问题', status: 'open' }],
+      }),
+    )
+    expect(legacy).toContain('保留原始问题')
+    expect(legacy).not.toContain('· 保留原始问题')
+  })
+
   it('keeps explicit empty states for an empty record', () => {
     const node = RequirementDetail({
       t,
