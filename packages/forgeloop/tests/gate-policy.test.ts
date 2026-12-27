@@ -135,3 +135,30 @@ it('shares one pinned image between offline and interruption jobs', () => {
     expect(content).toContain('just verify-image-load')
   }
 })
+
+it('loads the same checked base in both manually dispatched offline scenarios', () => {
+  const workflow = read('.github/workflows/local-full.yml')
+  const [producer, consumer = ''] = workflow.split('  isolated-scenarios:')
+  expect(producer?.match(/just verify-image-build/g)).toHaveLength(1)
+  expect(producer).toContain('just verify-image-save')
+  expect(producer).toContain(
+    'cp scripts/docker/verification/base-pin.json reports/verification-base/',
+  )
+  expect(consumer).toContain('needs: verification-base')
+  expect(consumer).toContain('target: [m0-loop-e2e, real-deploy-interrupt]')
+  expect(consumer).toContain('verification-base-${{ needs.verification-base.outputs.attempt }}')
+  expect(consumer).toMatch(
+    /actions\/download-artifact@[0-9a-f]{40}[\s\S]+cp reports\/verification-base\/base-pin.json[\s\S]+just verify-image-load[\s\S]+just "\$SCENARIO"/,
+  )
+  expect(consumer).not.toContain('just verify-image-build')
+  expect(consumer).not.toContain('secrets.')
+})
+
+it('prepares the local verification base after packing the unchanged release candidate', () => {
+  const candidate = read('.github/workflows/release.yml').split('  real-host:')[0] ?? ''
+  expect(candidate.match(/just verify-image-build/g)).toHaveLength(1)
+  expect(candidate).toMatch(
+    /just package[\s\S]+just verify-image-build[\s\S]+FORGELOOP_CANDIDATE_TARBALL="\$\{files\[0\]\}" just e2e/,
+  )
+  expect(candidate).not.toContain('secrets.')
+})

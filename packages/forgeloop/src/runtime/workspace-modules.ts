@@ -8,7 +8,7 @@ import {
   symlinkSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { errorMessage } from '../domain/errors.js'
+import { errorMessage } from '../domain/errors.ts'
 
 /**
  * pnpm 把直接依赖装在 `packages/<name>/node_modules`，且 `pnpm run` 拒绝把符号链接
@@ -30,7 +30,7 @@ export function linkDependencyLayout(projectPath: string, targetPath: string): s
   } catch {
     return ''
   }
-  const sharedPackages = dirname(rootSource)
+  const sharedPackages = rootSource === '' ? undefined : dirname(rootSource)
   for (const name of names) {
     const source = packageSource(projectPath, sharedPackages, name)
     if (source === '') continue
@@ -40,9 +40,14 @@ export function linkDependencyLayout(projectPath: string, targetPath: string): s
   return ''
 }
 
-function packageSource(projectPath: string, sharedPackages: string, name: string): string {
+function packageSource(
+  projectPath: string,
+  sharedPackages: string | undefined,
+  name: string,
+): string {
   const local = join(projectPath, 'packages', name, 'node_modules')
   if (existsSync(local)) return realpathOf(local)
+  if (sharedPackages === undefined) return ''
   const shared = join(sharedPackages, 'packages', name, 'node_modules')
   if (existsSync(shared)) return realpathOf(shared)
   return ''

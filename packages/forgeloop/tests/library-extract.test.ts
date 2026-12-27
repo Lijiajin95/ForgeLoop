@@ -44,6 +44,52 @@ function commit(root: string, date: string, message: string): Promise<void> {
 }
 
 describe('multi-source extraction', () => {
+  it('reports only excerpt lines and preserves the complete file digest at a UTF-8 boundary', async () => {
+    const root = project()
+    write(root, 'src/steps.ts', '甲\r\n乙\r\n丙')
+    write(root, 'docs/pay.md', '# 付款\n确认\n结束')
+    const { materials } = await collectRebuildMaterials(root, { sourceBytes: 11, docBytes: 14 })
+    expect(materials.find((item) => item.kind === 'source')).toMatchObject({
+      locator: 'L1-L2（截断）',
+      text: '甲\r\n乙\r\n',
+      digest: 'sha256:c4a0200a1e79f64108ae2abbade1b47c',
+    })
+    expect(materials.find((item) => item.kind === 'doc')).toMatchObject({
+      locator: '付款 · L1-L2（截断）',
+      text: '# 付款\n确',
+      digest: 'sha256:ca7a5efd9e9a7388a6229771c14018c8',
+    })
+  })
+
+  it('leaves complete headings unchanged and does not count a final newline as a source line', async () => {
+    const root = project()
+    write(root, 'src/steps.ts', '甲\n乙\n')
+    write(root, 'guide.md', '# 付款\n')
+    const { materials } = await collectRebuildMaterials(root, { sourceBytes: 8, docBytes: 9 })
+    expect(materials.find((item) => item.kind === 'source')?.locator).toBe('L1-L2')
+    expect(materials.find((item) => item.kind === 'doc')?.locator).toBe('付款')
+  })
+
+  it('redacts before bounding a document and omits headings outside the excerpt', async () => {
+    const root = project()
+    write(root, 'guide.md', 'token = abcdefghijklmnop\n# 标题')
+    const { materials } = await collectRebuildMaterials(root, { docBytes: 13 })
+    expect(materials[0]).toMatchObject({ text: 'token = ****\n', locator: 'L1-L1（截断）' })
+  })
+
+  it('reports a byte budget smaller than a complete code point instead of citing an empty line', async () => {
+    const root = project()
+    write(root, 'src/steps.ts', '一')
+    write(root, 'guide.md', '二')
+    const { materials, skipped } = await collectRebuildMaterials(root, {
+      sourceBytes: 2,
+      docBytes: 2,
+    })
+    expect(materials).toEqual([])
+    expect(skipped).toContain('字节预算不足，跳过：src/steps.ts')
+    expect(skipped).toContain('字节预算不足，跳过：guide.md')
+  })
+
   it('retains recent and multiply referenced baseline paths under a tight budget', async () => {
     const root = project()
     git(root, ['init', '-q'])

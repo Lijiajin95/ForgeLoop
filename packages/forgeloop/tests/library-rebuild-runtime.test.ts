@@ -166,12 +166,14 @@ function setup(
     seed?: (store: LibraryRebuildStore) => void
     collect?: (projectPath: string) => RebuildMaterials
     baseline?: () => LibraryBaseline
-    publishVersion?: (input: PublishRequest) => {
-      readonly ok: true
-      readonly id: string
-      readonly version: number
-      readonly path: string
-    }
+    publishVersion?: (input: PublishRequest) =>
+      | { readonly ok: false; readonly reason: string }
+      | {
+          readonly ok: true
+          readonly id: string
+          readonly version: number
+          readonly path: string
+        }
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'forgeloop-rebuild-run-'))
@@ -211,6 +213,117 @@ function setup(
 }
 
 describe('library rebuild batch recovery', () => {
+  it('reconciles persisted model output after a restart without requesting it twice', async () => {
+    const { service, store, calls, dir } = setup(() =>
+      asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
+    )
+    const update = store.update.bind(store)
+    store.update = (id, patch) => {
+      if (patch.batchesDone === 1) throw new Error('lost progress')
+      update(id, patch)
+    }
+    const { runId } = await service.start({ by: 'test', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(runId)?.status).toBe('failed')
+    store.update = update
+    store.save({
+      ...requireValue(store.get(runId)),
+      pid: -1,
+      status: 'running',
+      stage: 'synthesize',
+    })
+    const config = resolveConfig(
+      { project: 'p', projectPath: dir, recordsRoot: join(dir, 'records'), owner: 'owner' },
+      dir,
+    )
+    const restarted = new LibraryRebuildService({
+      config,
+      store,
+      runner: {
+        run: (request) =>
+          asyncResult(() => {
+            calls.push(request)
+            return failed('duplicate')
+          }),
+      },
+    })
+    const next = await restarted.start({ by: 'test', source: 'test', resumeFrom: runId })
+    await restarted.whenIdle()
+    expect(calls).toHaveLength(1)
+    expect(restarted.status(next.runId)).toMatchObject({ status: 'done', published: 1 })
+    expect(loadLibrary(dir).entries[0]?.entry.id).toBe('rules.cancel-shipped-order')
+    expect(batchLogOf(requireValue(restarted.status(next.runId)))).toMatchObject([{ reused: true }])
+  })
+
+  it('runs a fresh batch if the source changed since the interrupted attempt', async () => {
+    const { service, store, calls, dir } = setup(() =>
+      asyncResult(() => completed('{"candidates":[]}')),
+    )
+    const update = store.update.bind(store)
+    store.update = (id, patch) => {
+      if (patch.batchesDone === 1) throw new Error('lost progress')
+      update(id, patch)
+    }
+    const first = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    store.update = update
+    writeFileSync(join(dir, 'docs/order.md'), '# 取消规则\n本次规则发生变化。')
+    const second = await service.start({ by: 'fixture', source: 'test', resumeFrom: first.runId })
+    await service.whenIdle()
+    expect(calls).toHaveLength(2)
+    expect(calls.at(-1)?.prompt).toContain('本次规则发生变化')
+    expect(service.status(second.runId)).toMatchObject({ status: 'done', published: 0 })
+  })
+
+  it('rejects a malformed evidence list rather than treating missing identities as new work', async () => {
+    const { service, calls } = setup(() => asyncResult(() => completed('{"candidates":[]}')))
+    const { runId } = await service.start({ by: 'fixture', source: 'test' })
+    await service.whenIdle()
+    const path = join(requireValue(service.status(runId)).reportPath, 'run.json')
+    writeFileSync(path, JSON.stringify({ runId, project: 'p', completedEvidence: [17] }))
+    await expect(
+      service.start({ by: 'fixture', source: 'test', resumeFrom: runId }),
+    ).rejects.toThrow('证据编号')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('does not resume a pending request without a durable result', async () => {
+    let release = () => {}
+    let entered = () => {}
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { service, store, dir } = setup(async () => {
+      entered()
+      await gate
+      return completed('{"candidates":[]}')
+    })
+    const { runId } = await service.start({ by: 'test', source: 'test' })
+    await started
+    store.save({ ...requireValue(store.get(runId)), pid: -1 })
+    const config = resolveConfig(
+      { project: 'p', projectPath: dir, recordsRoot: join(dir, 'records'), owner: 'owner' },
+      dir,
+    )
+    const restarted = new LibraryRebuildService({
+      config,
+      store,
+      runner: { run: () => asyncResult(() => failed('duplicate')) },
+    })
+    try {
+      await expect(
+        restarted.start({ by: 'test', source: 'test', resumeFrom: runId }),
+      ).rejects.toThrow('核对')
+    } finally {
+      service.cancel(runId)
+      release()
+      await service.whenIdle()
+    }
+  })
+
   it('keeps both domains when batches propose the same alias and protects existing names', async () => {
     const nodes = [
       { id: 'returns', name: '退款售后', aliases: ['售后', '退款', '现有别名'] },
@@ -334,6 +447,7 @@ describe('library rebuild batch recovery', () => {
     await service.whenIdle()
     const run = requireValue(service.status(runId))
     expect(run).toMatchObject({ status: 'done', batchesDone: 2 })
+    expect(run.error).toContain('部分完成')
     expect(batchLogOf(run)).toMatchObject([{ status: 'failed' }, { status: 'ok' }])
     expect(calls).toHaveLength(2)
     const resumed = await service.start({ by: 'owner', source: 'test', resumeFrom: runId })
@@ -716,6 +830,97 @@ describe('library rebuild run', () => {
 })
 
 describe('library rebuild publication safeguards', () => {
+  it('records rejected placements as unprocessed and retries after a classification correction', async () => {
+    let domain = 'unknown-node'
+    const { service, calls } = setup(() =>
+      asyncResult(() =>
+        completed(
+          JSON.stringify({
+            candidates: [candidateJson({ domain, type: 'rule' })],
+          }),
+        ),
+      ),
+    )
+    const { runId } = await service.start({ by: 'test', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
+    expect(run.error).toContain('unknown-node')
+    expect(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      completedEvidence: [],
+      remainingMaterials: 1,
+    })
+    domain = 'unclassified'
+    const next = await service.start({ by: 'test', source: 'test', resumeFrom: runId })
+    await service.whenIdle()
+    expect(calls).toHaveLength(2)
+    expect(service.status(next.runId)).toMatchObject({ status: 'done', published: 1 })
+  })
+
+  it('reports a refused version write and retains successful receipts on partial publication', async () => {
+    const { service } = setup(
+      () =>
+        asyncResult(() =>
+          completed(
+            JSON.stringify({
+              candidates: [candidateJson(), candidateJson({ id: 'rules.refused' })],
+            }),
+          ),
+        ),
+      {
+        publishVersion: (input) =>
+          input.id === 'rules.refused'
+            ? { ok: false, reason: 'version conflict' }
+            : { ok: true, id: input.id, version: 1, path: 'version.md' },
+      },
+    )
+    const { runId } = await service.start({ by: 'test', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    expect(run).toMatchObject({ status: 'done', published: 1 })
+    expect(run.error).toContain('version conflict')
+    expect(JSON.parse(run.publishedJson)).toEqual([
+      expect.objectContaining({ id: 'rules.cancel-shipped-order' }),
+    ])
+    expect(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8'))).toMatchObject({
+      remainingMaterials: 1,
+    })
+  })
+
+  it('treats a total refusal as a failure even when synthesis succeeded', async () => {
+    const { service } = setup(
+      () => asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
+      {
+        publishVersion: () => ({ ok: false, reason: 'disk full' }),
+      },
+    )
+    const { runId } = await service.start({ by: 'test', source: 'test' })
+    await service.whenIdle()
+    expect(service.status(runId)).toMatchObject({
+      status: 'failed',
+      published: 0,
+    })
+    expect(service.status(runId)?.error).toContain('disk full')
+  })
+
+  it('declines a resume report from a different run or project', async () => {
+    const { service } = setup(() => asyncResult(() => completed('{"candidates":[]}')))
+    const { runId } = await service.start({ by: 'test', source: 'test' })
+    await service.whenIdle()
+    const run = requireValue(service.status(runId))
+    const file = join(run.reportPath, 'run.json')
+    for (const override of [{ runId: 'another' }, { project: 'other' }]) {
+      writeFileSync(
+        file,
+        JSON.stringify({ project: 'p', runId, completedEvidence: [], ...override }),
+      )
+      await expect(
+        service.start({ by: 'test', source: 'test', resumeFrom: runId }),
+      ).rejects.toThrow('不匹配')
+      await service.whenIdle()
+    }
+  })
+
   it('keeps the prior library when publication cannot refresh the index', async () => {
     const { dir, service } = setup(
       () => asyncResult(() => completed(JSON.stringify({ candidates: [candidateJson()] }))),
@@ -728,7 +933,7 @@ describe('library rebuild publication safeguards', () => {
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     const run = service.status()
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
     expect(readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')).toContain(
       'index down',
     )
@@ -849,7 +1054,7 @@ describe('library rebuild publication safeguards', () => {
     await service.whenIdle()
 
     const run = service.status()
-    expect(run).toMatchObject({ status: 'done', published: 0 })
+    expect(run).toMatchObject({ status: 'failed', published: 0 })
     expect(readFileSync(join(requireValue(run).reportPath, 'run.json'), 'utf8')).toContain(
       '发布失败',
     )

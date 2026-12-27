@@ -173,6 +173,8 @@ interface BoardResponseBody {
     total: number
     items: unknown[]
     entries: unknown[]
+    rebuildRuns: unknown[]
+    rebuild: unknown
     warnings: unknown[]
     taxonomy: { unclassified: string[] }
     id: string
@@ -307,6 +309,72 @@ describe('board route', () => {
     }
   })
 
+  it('shows recent runs for the selected project without pairing a failed run with a previous report', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-run-history-'))
+    const db = Database.open(join(dir, 'records.sqlite'))
+    try {
+      const repo = new Repository(db)
+      const insert = db.prepare(
+        'INSERT INTO library_rebuilds(run_id,project,status,stage,started_at,report_path) VALUES(?,?,?,?,?,?)',
+      )
+      writeFileSync(
+        join(dir, 'run.json'),
+        JSON.stringify({
+          project: 'p',
+          runId: 'old',
+          completedEvidence: ['EV-000000000001'],
+          remainingMaterials: 2,
+        }),
+      )
+      insert.run('old', 'p', 'done', 'done', '1', dir)
+      insert.run('new', 'p', 'failed', 'done', '2', '')
+      insert.run('foreign', 'other', 'done', 'done', '3', dir)
+      const { fetch } = setup({ repo }, { project: 'p', projectPath: dir })
+      const response = await post(fetch, { endpoint: 'library' })
+      expect(response.body.value.rebuildRuns).toMatchObject([
+        { runId: 'new', resumable: false },
+        {
+          runId: 'old',
+          resumable: true,
+          remainingMaterials: 2,
+          processedMaterials: 1,
+          totalMaterials: 3,
+        },
+      ])
+      expect(response.body.value.rebuild).toBeNull()
+      expect(response.body.value.rebuildRuns[1]).not.toHaveProperty('reportPath')
+      db.prepare("DELETE FROM library_rebuilds WHERE run_id='new'").run()
+      const prior = await post(fetch, { endpoint: 'library' })
+      expect(prior.body.value.rebuild).toMatchObject({ runId: 'old', remainingMaterials: 2 })
+      writeFileSync(
+        join(dir, 'run.json'),
+        JSON.stringify({
+          project: 'p',
+          runId: 'old',
+          completedEvidence: [false],
+          remainingMaterials: 2,
+        }),
+      )
+      const malformed = await post(fetch, { endpoint: 'library' })
+      expect(malformed.body.value.rebuildRuns).toMatchObject([{ resumable: false }])
+      writeFileSync(
+        join(dir, 'run.json'),
+        JSON.stringify({
+          project: 'other',
+          runId: 'old',
+          completedEvidence: [],
+          remainingMaterials: 2,
+        }),
+      )
+      expect((await post(fetch, { endpoint: 'library' })).body.value.rebuild).toBeNull()
+      writeFileSync(join(dir, 'run.json'), '{')
+      expect((await post(fetch, { endpoint: 'library' })).body.value.rebuild).toBeNull()
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('rejects the library view when the project path is missing', async () => {
     const { fetch } = setup({}, { projectPath: undefined })
     const response = await post(fetch, { endpoint: 'library' })
@@ -399,7 +467,7 @@ describe('board route', () => {
 
     const status = await post(fetch, { endpoint: 'library-rebuild-status', runId: 'run-1' })
     expect(status.status).toBe(200)
-    expect(status.body.value).toEqual({ runId: 'run-1' })
+    expect(status.body.value).toEqual({ runId: 'run-1', resumable: false })
     expect(calls.at(-1)).toEqual({ method: 'libraryRebuildStatus', input: 'run-1' })
 
     expect((await post(fetch, { endpoint: 'library-rebuild-cancel' })).status).toBe(400)
@@ -858,7 +926,9 @@ describe('board library reporting', () => {
         '\n-->\n\nBody\n'
       mkdirSync(join(dir, 'docs/product/library'), { recursive: true })
       writeFileSync(join(dir, 'docs/product/library/example.md'), entry)
-      const rebuildStore = { latestDone: () => ({ reportPath: dir }) }
+      db.prepare(
+        'INSERT INTO library_rebuilds(run_id,project,status,stage,started_at,report_path) VALUES(?,?,?,?,?,?)',
+      ).run('run', 'testproj', 'done', 'done', '2026-12-01T00:00:00.000Z', dir)
       const libraryRebuild = {
         pendingProposals: () => [
           {
@@ -873,16 +943,14 @@ describe('board library reporting', () => {
           },
         ],
       }
-      const { fetch } = setup(
-        { repo: Object.assign(repo, { libraryRebuildStore: rebuildStore }), libraryRebuild },
-        { projectPath: dir, project: 'testproj' },
-      )
+      const { fetch } = setup({ repo, libraryRebuild }, { projectPath: dir, project: 'testproj' })
       const query = (params: Record<string, unknown>) =>
         post(fetch, { endpoint: 'library', ...params })
       writeFileSync(
         join(dir, 'run.json'),
         JSON.stringify({
           runId: 'run',
+          project: 'testproj',
           errors: ['issue', false],
           invalidCandidates: [{ sensitive: true }],
           internal: 'not part of the view',
@@ -914,12 +982,19 @@ describe('board library reporting', () => {
       expect((await query({ status: 'all', type: 'unrelated' })).body.value.total).toBe(0)
       expect((await query({ topic: 'other' })).body.value.total).toBe(0)
       expect((await query({ topic: 'all', type: 'all' })).body.value.total).toBe(1)
-      writeFileSync(join(dir, 'run.json'), '{}')
+      writeFileSync(join(dir, 'run.json'), JSON.stringify({ runId: 'run', project: 'testproj' }))
       expect((await query({})).body.value).toHaveProperty('rebuild', {
+        runId: 'run',
         errors: [],
         invalidCandidates: 0,
       })
-      for (const data of ['null', '{unreadable']) {
+      for (const data of [
+        'null',
+        '{}',
+        '{unreadable',
+        JSON.stringify({ runId: 'foreign', project: 'testproj' }),
+        JSON.stringify({ runId: 'run', project: 'foreign' }),
+      ]) {
         writeFileSync(join(dir, 'run.json'), data)
         expect((await query({})).body.value).toHaveProperty('rebuild', null)
       }

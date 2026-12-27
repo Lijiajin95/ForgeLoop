@@ -827,6 +827,10 @@ interface TopicView {
 
 interface RebuildRunView {
   readonly runId: string
+  readonly processedMaterials?: number
+  readonly totalMaterials?: number
+  readonly remainingMaterials?: number
+  readonly resumable?: boolean
   readonly project?: string | undefined
   readonly status: string
   readonly stage?: string | undefined
@@ -1002,11 +1006,13 @@ interface LibraryProposalView {
 }
 
 interface ProductDataView {
+  readonly rebuildRuns?: readonly RebuildRunView[]
   readonly proposals?: readonly LibraryProposalView[]
   readonly entries?: readonly LibraryEntryView[]
   readonly taxonomy?: { readonly nodes?: readonly LibraryTopicView[] }
   readonly warnings?: readonly string[]
   readonly rebuild?: {
+    readonly runId?: string
     readonly mergeSuggestions?: readonly ItemView[]
     readonly baseline?: {
       readonly total: number

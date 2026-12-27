@@ -126,14 +126,14 @@ function service(overrides: Partial<LibraryRebuildDeps> = {}, days = 14) {
     ...overrides,
   })
 }
-async function run(service: LibraryRebuildService) {
+async function run(service: LibraryRebuildService, expectedStatus: 'done' | 'failed' = 'done') {
   const { runId } = await service.start({
     by: 'owner',
     source: 'web-decision:fixture:library-rebuild',
   })
   await service.whenIdle()
   const result = requireValue(service.status(runId))
-  expect(result.status, result.error).toBe('done')
+  expect(result.status, result.error).toBe(expectedStatus)
   return result
 }
 function original(status: 'confirmed' | 'draft', owner = 'user:initial') {
@@ -177,7 +177,9 @@ describe('rebuild version storage failures', () => {
           return { ok: false, reason: readonlyReason }
         },
       }),
+      'failed',
     )
+    expect(rejected.error).toContain(readonlyReason)
     expect(attempts).toMatchObject([{ id, expectedVersion: 1, expectedSha: old.sha256 }])
     expect(rejected.published).toBe(0)
     const report: unknown = JSON.parse(readFileSync(join(rejected.reportPath, 'run.json'), 'utf8'))
@@ -431,7 +433,8 @@ it('reports both typed and untyped persistence failures before starting a rebuil
 
 it('does not credit evidence to a version writer that returns no receipt', async () => {
   const writer = vi.fn<NonNullable<LibraryRebuildDeps['publishVersion']>>()
-  const result = await run(service({ publishVersion: writer }))
+  const result = await run(service({ publishVersion: writer }), 'failed')
+  expect(result.error).toContain('写入失败')
   expect(writer).toHaveBeenCalledOnce()
   expect(result.published).toBe(0)
   expect(repo.libraryStore.latestVersion(id)).toBe(0)

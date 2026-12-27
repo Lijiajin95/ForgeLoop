@@ -108,10 +108,12 @@ export interface RebuildBatchLogEntry {
   readonly candidates: number
   readonly status: 'ok' | 'failed'
   readonly durationMs: number
+  readonly reused?: boolean
   readonly error: string
 }
 
 interface BatchResult {
+  readonly reused?: boolean
   readonly candidates: readonly RebuildCandidate[]
   readonly nodes: readonly TaxonomyNode[]
   readonly error: string
@@ -197,6 +199,76 @@ function publicationRecord(
   }
 }
 
+interface Recovery {
+  completedEvidence: string[]
+  responses: Record<string, string>
+  pending: string
+}
+
+export function isEvidenceList(raw: unknown): raw is string[] {
+  return (
+    Array.isArray(raw) &&
+    raw.every((item) => typeof item === 'string' && /^EV-[a-f0-9]{12}$/.test(item))
+  )
+}
+
+function reportRecovery(run: LibraryRebuildRun): Recovery {
+  const saved = asRecord(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8')))
+  if (!Array.isArray(saved?.['completedEvidence'])) throw new RebuildError('重建报告没有续跑记录')
+  if (saved['runId'] !== run.runId || saved['project'] !== run.project)
+    throw new RebuildError('重建报告与本项目运行不匹配')
+  if (!isEvidenceList(saved['completedEvidence']))
+    throw new RebuildError('重建报告的证据编号无效，请先核对')
+  return {
+    completedEvidence: saved['completedEvidence'],
+    responses: {},
+    pending: '',
+  }
+}
+
+function savedRecovery(store: LibraryRebuildStore, run: LibraryRebuildRun): Recovery {
+  if (run.reportPath) return reportRecovery(run)
+  const raw = store.checkpoint(run.project, run.runId)
+  const state = raw ? asRecord(JSON.parse(raw)) : null
+  const responses = asRecord(state?.['responses'])
+  if (
+    !state ||
+    state['pending'] !== '' ||
+    !responses ||
+    !isEvidenceList(state['completedEvidence'])
+  )
+    throw new RebuildError('重建缺少完整的批次结果，请先核对原运行')
+  const verified: Record<string, string> = {}
+  for (const [key, value] of Object.entries(responses)) {
+    if (!/^[a-f0-9]{64}$/.test(key) || typeof value !== 'string')
+      throw new RebuildError('批次结果损坏，请先核对原运行')
+    verified[key] = value
+  }
+  return {
+    completedEvidence: state['completedEvidence'],
+    responses: verified,
+    pending: '',
+  }
+}
+
+export function hasRebuildCheckpoint(store: LibraryRebuildStore, run: LibraryRebuildRun): boolean {
+  try {
+    savedRecovery(store, run)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function batchProblems(log: readonly RebuildBatchLogEntry[], discarded: number) {
+  const first = log.find((entry) => entry.status === 'failed')?.error ?? ''
+  const failure =
+    first && log.every((batch) => batch.status === 'failed')
+      ? `全部 ${log.length} 个批次失败。首个错误：${first}`
+      : ''
+  return { failure, batchIssue: first || (discarded ? `已拒绝 ${discarded} 条格式错误的候选` : '') }
+}
+
 export class LibraryRebuildService {
   private active: { runId: string; controller: AbortController } | undefined
   private completion: Promise<void> | undefined
@@ -216,7 +288,7 @@ export class LibraryRebuildService {
   }): Promise<LibraryRebuildStartResult> {
     try {
       if (this.active) throw new RebuildError('已有重建在运行；请等待完成或先取消')
-      const completedEvidence = this.resumeEvidence(input.resumeFrom)
+      const recovery = this.resumeEvidence(input.resumeFrom)
       const runId = `lrb-${stamp(this.now())}-${randomUUID().slice(0, 8)}`
       const record = emptyRun({
         runId,
@@ -228,7 +300,7 @@ export class LibraryRebuildService {
       this.deps.store.save(record)
       const controller = new AbortController()
       this.active = { runId, controller }
-      this.completion = this.execute(record, controller, completedEvidence)
+      this.completion = this.execute(record, controller, recovery)
         .catch((error: unknown) => {
           this.fail(runId, error)
         })
@@ -242,21 +314,24 @@ export class LibraryRebuildService {
     }
   }
 
-  private resumeEvidence(runId: string | undefined): Set<string> {
-    if (runId === undefined || runId === '') return new Set()
+  private resumeEvidence(runId: string | undefined): Recovery {
+    if (runId === undefined || runId === '')
+      return { completedEvidence: [], responses: {}, pending: '' }
     const run = this.deps.store.get(runId)
-    if (run?.project !== this.deps.config.project || run.status !== 'done' || !run.reportPath) {
-      throw new RebuildError('续跑需要本项目已完成的重建报告')
+    if (
+      run?.project !== this.deps.config.project ||
+      (run.status !== 'done' && run.status !== 'failed')
+    ) {
+      throw new RebuildError('续跑需要本项目已结束的重建记录')
     }
-    const saved = asRecord(JSON.parse(readFileSync(join(run.reportPath, 'run.json'), 'utf8')))
-    if (!Array.isArray(saved?.['completedEvidence'])) throw new RebuildError('重建报告没有续跑记录')
-    return new Set(
-      saved['completedEvidence'].filter((value): value is string => typeof value === 'string'),
-    )
+    return savedRecovery(this.deps.store, run)
   }
 
   status(runId?: string): LibraryRebuildRun | null {
-    if (runId !== undefined && runId !== '') return this.deps.store.get(runId)
+    if (runId !== undefined && runId !== '') {
+      const run = this.deps.store.get(runId)
+      return run?.project === this.deps.config.project ? run : null
+    }
     if (this.active) return this.deps.store.get(this.active.runId)
     return this.deps.store.latest(this.deps.config.project)
   }
@@ -437,8 +512,9 @@ export class LibraryRebuildService {
   private async execute(
     initial: LibraryRebuildRun,
     controller: AbortController,
-    completedEvidence: Set<string>,
+    recovery: Recovery,
   ): Promise<void> {
+    const completedEvidence = new Set(recovery.completedEvidence)
     const projectPath = this.deps.config.projectPath
     const runId = initial.runId
     this.patch(runId, { status: 'running', stage: 'collect' })
@@ -472,8 +548,10 @@ export class LibraryRebuildService {
       nodes: proposedNodes,
       processedEvidence,
       failure,
+      batchIssue,
     } = await this.synthesize({
       runId,
+      recovery,
       parentSessionId: sourceSessionId === 'unknown-session' ? undefined : sourceSessionId,
       projectPath,
       batches: domainPlan.batches,
@@ -491,7 +569,12 @@ export class LibraryRebuildService {
     }
 
     const nodes = mergeRebuildNodes(taxonomy.nodes, proposedNodes, errors)
+    const rejectedBeforePlacement = invalidCandidates.length
     const candidates = this.placeCandidates(merged, nodes, invalidCandidates)
+    const misplaced = invalidCandidates.slice(rejectedBeforePlacement)
+    const retryEvidence = new Set(
+      misplaced.flatMap((item) => item.candidate.evidence.map((cite) => cite.evidenceId)),
+    )
     const comparison = this.compareBeforePublish({
       candidates,
       existing,
@@ -517,23 +600,24 @@ export class LibraryRebuildService {
       return
     }
 
-    this.patch(runId, { stage: 'publish' })
-    if (this.deps.publishVersion)
-      this.deps.store.saveProposals(
-        this.deps.config.project,
-        buildProposals(plan, baseline, runId, this.now().slice(0, 10)),
-      )
-    const published = this.publish(plan, errors, runId, baseline)
-    if (published.length === plan.publish.length) {
-      for (const id of processedEvidence) completedEvidence.add(id)
-    }
-    const publishedIds = new Set(published.map(({ id }) => id))
-    const assignments = mergeAssignments(
-      taxonomy.assignments,
-      candidates.filter(({ id }) => publishedIds.has(id)),
-    )
-    if (!failure && taxonomyErrors.length === 0)
-      this.saveTaxonomyIfNeeded(nodes, assignments, errors)
+    const { fatal, issues, remainingMaterials, published, assignments } = this.publishReviewed({
+      runId,
+      plan,
+      baseline,
+      processedEvidence,
+      retryEvidence,
+      completedEvidence,
+      taxonomy,
+      nodes,
+      candidates,
+      errors,
+      taxonomyErrors,
+      failure,
+      rejection: misplaced[0]?.reasons[0] ?? '',
+      invalidCount: invalidCandidates.length,
+      batchIssue,
+      materials,
+    })
     const reportPath = this.writeReport({
       runId,
       baseline: baselineSummary(baseline),
@@ -560,22 +644,101 @@ export class LibraryRebuildService {
       completedEvidence: materials.materials
         .filter(({ evidenceId }) => completedEvidence.has(evidenceId))
         .map(({ evidenceId }) => evidenceId),
-      remainingMaterials: materials.materials.filter(
-        ({ evidenceId }) => !completedEvidence.has(evidenceId),
-      ).length,
+      remainingMaterials,
     })
+    const problem = fatal || (!reportPath.complete ? '重建报告写入失败' : '')
     this.patch(runId, {
-      status: failure ? 'failed' : 'done',
-      error: failure,
+      status: problem ? 'failed' : 'done',
+      error: problem || (issues.length ? '部分完成：' + issues.join('、') : ''),
       stage: 'done',
-      published: published.length,
-      drafts: published.length,
       conflicts: summary.conflicts,
       unresolved: summary.unresolved,
       finishedAt: this.now(),
-      reportPath,
-      publishedJson: JSON.stringify(published),
+      reportPath: reportPath.dir,
     })
+  }
+
+  private publishReviewed(input: {
+    runId: string
+    plan: RebuildPlan
+    baseline: LibraryBaseline
+    processedEvidence: readonly string[]
+    retryEvidence: ReadonlySet<string>
+    completedEvidence: Set<string>
+    taxonomy: LibraryTaxonomy
+    nodes: readonly TaxonomyNode[]
+    candidates: readonly RebuildCandidate[]
+    errors: string[]
+    taxonomyErrors: string[]
+    failure: string
+    rejection: string
+    invalidCount: number
+    batchIssue: string
+    materials: RebuildMaterials
+  }) {
+    const {
+      runId,
+      plan,
+      baseline,
+      processedEvidence,
+      retryEvidence,
+      completedEvidence,
+      taxonomy,
+      nodes,
+      candidates,
+      errors,
+      taxonomyErrors,
+      failure,
+      rejection,
+      invalidCount,
+      batchIssue,
+      materials,
+    } = input
+    this.deps.store.saveCheckpoint(this.deps.config.project, runId, '')
+    this.patch(runId, { stage: 'publish' })
+    if (this.deps.publishVersion)
+      this.deps.store.saveProposals(
+        this.deps.config.project,
+        buildProposals(plan, baseline, runId, this.now().slice(0, 10)),
+      )
+    const publicationErrors: string[] = []
+    const skipped: string[] = []
+    const published = this.publish(plan, { errors: publicationErrors, skipped }, runId, baseline)
+    errors.push(...publicationErrors, ...skipped)
+    const receipts = {
+      published: published.length,
+      drafts: published.length,
+      publishedJson: JSON.stringify(published),
+    }
+    this.patch(runId, receipts)
+    if (published.length === plan.publish.length) {
+      for (const id of processedEvidence) if (!retryEvidence.has(id)) completedEvidence.add(id)
+    }
+    const publishedIds = new Set(published.map(({ id }) => id))
+    const assignments = mergeAssignments(
+      taxonomy.assignments,
+      candidates.filter(({ id }) => publishedIds.has(id)),
+    )
+    const fatal =
+      failure ||
+      (!published.length ? publicationErrors.join('、') : '') ||
+      (!candidates.length ? rejection : '')
+    const beforeIndex = errors.length
+    if (!fatal && taxonomyErrors.length === 0) this.saveTaxonomyIfNeeded(nodes, assignments, errors)
+    const issues = [
+      ...publicationErrors,
+      ...skipped,
+      ...errors.slice(beforeIndex),
+      ...taxonomyErrors,
+    ]
+    if (rejection) issues.push(rejection)
+    if (invalidCount) issues.push('未通过核对的候选 ' + invalidCount + ' 条')
+    if (batchIssue) issues.push(batchIssue)
+    const remainingMaterials = materials.materials.filter(
+      ({ evidenceId }) => !completedEvidence.has(evidenceId),
+    ).length
+    if (remainingMaterials > 0) issues.push('待处理材料 ' + remainingMaterials + ' 份')
+    return { fatal, issues, remainingMaterials, published, assignments }
   }
 
   private compareBeforePublish(input: {
@@ -654,6 +817,7 @@ export class LibraryRebuildService {
   }
 
   private async synthesize(input: {
+    recovery: Recovery
     runId: string
     parentSessionId: string | undefined
     projectPath: string
@@ -672,12 +836,14 @@ export class LibraryRebuildService {
     nodes: TaxonomyNode[]
     processedEvidence: string[]
     failure: string
+    batchIssue: string
   }> {
     const merged = new Map<string, RebuildCandidate>()
     const invalid: Array<{ candidate: RebuildCandidate; reasons: string[] }> = []
     const nodes: TaxonomyNode[] = []
     const log: RebuildBatchLogEntry[] = []
     const processedEvidence: string[] = []
+    let discarded = 0
     for (const [index, plan] of input.batches.entries()) {
       try {
         input.controller.signal.throwIfAborted()
@@ -687,6 +853,7 @@ export class LibraryRebuildService {
       const batch = plan.materials
       const startedAt = Date.now()
       const result = await this.runBatch({
+        recovery: input.recovery,
         runId: input.runId,
         parentSessionId: input.parentSessionId,
         projectPath: input.projectPath,
@@ -702,6 +869,7 @@ export class LibraryRebuildService {
       if (result.error) input.errors.push(result.error)
       const firstRejected = result.rejected[0]
       if (firstRejected) {
+        discarded += result.rejected.length
         input.errors.push(
           `批次 ${index + 1} 丢弃 ${result.rejected.length} 条候选：${firstRejected.reason}`,
         )
@@ -718,6 +886,7 @@ export class LibraryRebuildService {
         domain: plan.domainId,
         materials: batch.length,
         candidates: checked.valid.length,
+        ...(result.reused === true ? { reused: true } : {}),
         status: checked.error ? 'failed' : 'ok',
         durationMs,
         error: checked.error,
@@ -728,15 +897,11 @@ export class LibraryRebuildService {
         batchLogJson: JSON.stringify(log),
       })
     }
-    const firstError = log[0]?.error ?? ''
-    const failure =
-      firstError && log.every((batch) => batch.status === 'failed')
-        ? `全部 ${log.length} 个批次失败。首个错误：${firstError}`
-        : ''
-    return { merged, invalid, nodes, processedEvidence, failure }
+    return { merged, invalid, nodes, processedEvidence, ...batchProblems(log, discarded) }
   }
 
   private async runBatch(input: {
+    recovery: Recovery
     runId: string
     parentSessionId: string | undefined
     projectPath: string
@@ -763,6 +928,18 @@ export class LibraryRebuildService {
     )
     mkdirSync(dirname(transcriptPath), { recursive: true })
     const parentWorkKey = `library-rebuild:${input.runId}`
+    const key = sha256Of(JSON.stringify([input.projectPath, prompt, attempt]))
+    const state = input.recovery
+    const save = () =>
+      this.deps.store.saveCheckpoint(this.deps.config.project, input.runId, JSON.stringify(state))
+    const cached = state.responses[key]
+    if (cached !== undefined) {
+      save()
+      const parsed = parseRebuildOutput(cached, input.batch)
+      return { ...parsed, error: '', reused: true }
+    }
+    state.pending = key
+    save()
     let result: AgentRunResult
     try {
       result = await this.deps.runner.run({
@@ -790,6 +967,7 @@ export class LibraryRebuildService {
         rejected: [],
       }
     }
+    state.pending = ''
     if (result.status !== 'completed') {
       return {
         candidates: [],
@@ -798,6 +976,8 @@ export class LibraryRebuildService {
         rejected: [],
       }
     }
+    state.responses[key] = result.text
+    save()
     try {
       const parsed = parseRebuildOutput(result.text, input.batch)
       return {
@@ -807,6 +987,8 @@ export class LibraryRebuildService {
         rejected: parsed.rejected,
       }
     } catch (error) {
+      delete state.responses[key]
+      save()
       if (
         error instanceof RebuildToolCallError &&
         attempt === 1 &&
@@ -896,7 +1078,7 @@ export class LibraryRebuildService {
 
   private publish(
     plan: RebuildPlan,
-    errors: string[],
+    { errors, skipped }: { errors: string[]; skipped: string[] },
     runId: string,
     baseline: LibraryBaseline,
   ): PublishedEntry[] {
@@ -918,7 +1100,7 @@ export class LibraryRebuildService {
       const full = join(projectPath, item.path)
       if (item.action === 'update' && item.replacesSha) {
         if (sha256File(full) !== item.replacesSha) {
-          errors.push(`${item.id}：文件与上次发布摘要不一致，按人工改动保护，跳过更新`)
+          skipped.push(`${item.id}：文件与上次发布摘要不一致，按人工改动保护，跳过更新`)
           continue
         }
       }
@@ -951,7 +1133,14 @@ export class LibraryRebuildService {
     const { plan, candidates, errors, runId, baseline } = input
     const published: PublishedEntry[] = []
     for (const item of plan.publish) {
+      const receipt = publicationRecord(item, candidates)
       const result = this.deps.publishVersion?.({
+        afterWrite: () =>
+          this.patch(runId, {
+            published: published.length + 1,
+            drafts: published.length + 1,
+            publishedJson: JSON.stringify([...published, receipt]),
+          }),
         id: item.id,
         body: item.content,
         sourcePath: item.path,
@@ -969,7 +1158,7 @@ export class LibraryRebuildService {
         errors.push(`${item.id}：${result?.ok === false ? result.reason : '写入失败'}`)
         continue
       }
-      published.push(publicationRecord(item, candidates))
+      published.push(receipt)
     }
     return published
   }
@@ -996,7 +1185,7 @@ export class LibraryRebuildService {
     unclassifiedEntries: readonly string[]
     completedEvidence: readonly string[]
     remainingMaterials: number
-  }): string {
+  }): { dir: string; complete: boolean } {
     const dir = join(projectDir(this.deps.config), 'library-rebuild', input.runId)
     mkdirSync(dir, { recursive: true })
     const detail = {
@@ -1023,7 +1212,7 @@ export class LibraryRebuildService {
       overflow: input.plan.overflow,
       summary: input.summary,
     }
-    writeAtomic(join(dir, 'run.json'), `${JSON.stringify(detail, null, 2)}\n`)
+    const jsonSaved = writeAtomic(join(dir, 'run.json'), `${JSON.stringify(detail, null, 2)}\n`)
     const lines = [
       `# 需求库重建报告 ${input.runId}`,
       '',
@@ -1093,8 +1282,8 @@ export class LibraryRebuildService {
         : []),
       '',
     ]
-    writeAtomic(join(dir, 'report.md'), `${lines.join('\n')}\n`)
-    return dir
+    const markdownSaved = writeAtomic(join(dir, 'report.md'), `${lines.join('\n')}\n`)
+    return { dir, complete: jsonSaved && markdownSaved }
   }
 }
 

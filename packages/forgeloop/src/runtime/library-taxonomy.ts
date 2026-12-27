@@ -74,7 +74,12 @@ export function domainDescendants(taxonomy: LibraryTaxonomy, id: string): Set<st
 const ANALYSIS_LIBRARY_BATCH = 16
 
 function appearsIn(text: string, terms: readonly string[]): boolean {
-  return terms.some((term) => term.length >= 2 && text.includes(term.toLocaleLowerCase()))
+  return terms.some((term) => {
+    if (term.length < 2) return false
+    if (text.includes(term.toLocaleLowerCase())) return true
+    const pair = /^(\p{Script=Han}{2})(\p{Script=Han}{2})$/u.exec(term)
+    return pair !== null && new RegExp(`${pair[1]}\\p{Script=Han}{1,2}${pair[2]}`, 'u').test(text)
+  })
 }
 
 export function applicableLibraryEntries(
@@ -101,7 +106,8 @@ export function applicableLibraryEntries(
       entry.always ||
       (entry.status === 'confirmed' && !classified.has(entry.id)) ||
       relevant.has(entry.id) ||
-      appearsIn(text, [entry.id, entry.title, ...entry.topics]),
+      appearsIn(text, [entry.id, entry.title, ...entry.topics]) ||
+      (entry.title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase)),
   )
   return [
     ...matches.filter((entry) => entry.status === 'confirmed'),
