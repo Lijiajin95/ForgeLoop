@@ -173,7 +173,7 @@ export class DevSessionRegistry {
     return await this.createFresh({
       ...input,
       selectedBy: 'recovery',
-      reason: reason.length > 500 ? reason.slice(0, 500) : reason,
+      reason: reason.slice(0, 500),
     })
   }
 

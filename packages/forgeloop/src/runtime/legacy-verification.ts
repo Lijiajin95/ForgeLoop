@@ -619,6 +619,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     plan: TaskPlan
     candidate: CandidateFile
     verification: VerificationRecord
+    attemptId: string
     review: BusinessReview
     businessRun: Awaited<ReturnType<AgentSession['send']>>
     issues: readonly string[]
@@ -658,7 +659,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         logPath: run.logPath,
         logSha256: run.logSha256,
         candidateSha256: input.candidate.candidateSha256,
-        attemptId: verification.attemptId ?? '',
+        attemptId: input.attemptId,
       })),
       at: this.deps.now(),
     }
@@ -679,7 +680,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       reviewedAt: this.deps.now(),
     })
     if (businessVerdict === 'block') {
-      const reason = businessBlocking.join('；') || review.summary
+      const reason = businessBlocking.join('；')
       this.deps.repo.recordFailureRound(input.reqId, {
         roundId: `business-review-${input.plan.planVersion}-${input.candidate.candidateSha256.slice(0, 12)}`,
         stage: FAILURE_BUSINESS_REVIEW,
@@ -1043,7 +1044,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
     this.deps.repo.recordVerification(verification)
     if (verdict === 'block') {
-      const blockingText = blocking.join('；') || result.summary
+      const blockingText = blocking.join('；')
       if (repairRecommended) {
         this.deps.repo.recordFailureRound(input.reqId, {
           roundId: `verification-${input.plan.planVersion}-${input.candidate.candidateSha256.slice(0, 12)}-a${input.attempt.number}`,
@@ -1222,10 +1223,11 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
     await runCommand('git', ['add', '-A'], workspace)
     await runCommand('git', ['commit', '-qm', 'forgeloop: verification candidate'], workspace)
-    if (this.deps.config.worktreePrepareCommand.length > 0) {
+    const [prepareCommand, ...prepareArgs] = this.deps.config.worktreePrepareCommand
+    if (prepareCommand !== undefined) {
       const prepare = await runCommand(
-        this.deps.config.worktreePrepareCommand[0] ?? '',
-        this.deps.config.worktreePrepareCommand.slice(1),
+        prepareCommand,
+        prepareArgs,
         workspace,
         this.deps.config.formalTestTimeoutSeconds * 1000,
       )
@@ -1765,6 +1767,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     const { review, businessRun, issues } = business
     return this.recordLegacyBusinessReview({
       reqId: input.reqId,
+      attemptId: attempt.id,
       plan: input.plan,
       candidate: input.candidate,
       verification,

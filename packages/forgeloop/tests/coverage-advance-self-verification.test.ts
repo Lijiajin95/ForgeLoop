@@ -1852,3 +1852,31 @@ describe('controlled commit evidence and architecture interruptions', () => {
     },
   )
 })
+
+it('tries further sessions after unavailable alternatives before settling on a usable one', async () => {
+  orchestratorChoices = [
+    { sessionId: 'first', source: 'model', reason: '同模块', alternatives: ['deleted', 'live'] },
+  ]
+  acquireQueue = [
+    { ok: false, state: 'unavailable', sessionId: 'first', detail: '无法恢复' },
+    { ok: false, state: 'unavailable', sessionId: 'deleted', detail: '缺少工作区' },
+    {
+      ok: true,
+      session: agentSessionStub({ sessionId: 'live' }),
+      sessionId: 'live',
+      workspace: root,
+      baselineCommit: 'a'.repeat(40),
+      snapshotCommit: 'b'.repeat(40),
+      selectedBy: 'orchestrator',
+      reason: '可用',
+      fresh: false,
+    },
+  ]
+  const result = await makePipeline().executeContinuousAdvance(
+    'req-1',
+    new AbortController().signal,
+  )
+  expect(result.state).toBe('done')
+  expect(finished).toMatchObject([{ sessionId: 'live' }])
+  expect(commitCalls).toHaveLength(1)
+})

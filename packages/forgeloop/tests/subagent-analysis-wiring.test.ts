@@ -307,48 +307,57 @@ it('retries the review as a new attempt when the interrupted child cannot be rec
   ])
 })
 
-it('reuses a completed review from the persisted child log without a parent resume', async () => {
-  const { runtime, runner } = runtimeWith('', { failReviewAttempt: 2 })
-  const reqId = submit(runtime)
-  await drain(runtime, reqId)
-  runtime.repo.lineage.recordSessionLink({
-    childSessionId: 'session-fl-product-review-cold',
-    parentSessionId: 'session-business-1',
-    project: 'demo',
-    role: 'product',
-    reqId,
-    requirementVersion: 1,
-    attempt: 2,
-    phase: 'review',
-    state: 'dispatching',
-    now: new Date().toISOString(),
-  })
-  const home = mkdtempSync(join(tmpdir(), 'forgeloop-review-cold-'))
-  const dir = join(home, 'sessions', '--cold--', 'session-fl-product-review-cold')
-  mkdirSync(dir, { recursive: true })
-  const lines = [
-    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: REVIEW }] } } },
-    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-  ]
-  writeFileSync(
-    join(dir, 'session.v4.jsonl.zstd'),
-    zstdCompressSync(Buffer.from(lines.map((line) => JSON.stringify(line)).join('\n'))),
-  )
-  const previous = process.env['DSH_HOME']
-  process.env['DSH_HOME'] = home
-  try {
-    const recovered = await runtime.recoverInterruptedSubagentAnalyses()
-    expect(recovered).toEqual([`${reqId}:review:done`])
-    const reviews = runtime.repo.reviews(reqId)
-    expect(reviews.map((review) => review.reviewVersion).sort()).toEqual([1, 2])
-    expect(runner.runs.filter((run) => run.phase === 'review').map((run) => run.attempt)).toEqual([
-      1,
-    ])
-  } finally {
-    if (previous === undefined) delete process.env['DSH_HOME']
-    else process.env['DSH_HOME'] = previous
-  }
-})
+it.each([
+  { attempt: 1, expected: [1] },
+  { attempt: 2, expected: [1, 2] },
+])(
+  'reconciles attempt $attempt from a persisted child log without duplicating the review',
+  async ({ attempt, expected }) => {
+    const { runtime, runner } = runtimeWith('', { failReviewAttempt: 2 })
+    const reqId = submit(runtime)
+    await drain(runtime, reqId)
+    runtime.repo.lineage.recordSessionLink({
+      childSessionId: 'session-fl-product-review-cold',
+      parentSessionId: 'session-business-1',
+      project: 'demo',
+      role: 'product',
+      reqId,
+      requirementVersion: 1,
+      attempt,
+      phase: 'review',
+      state: 'dispatching',
+      now: new Date().toISOString(),
+    })
+    const home = mkdtempSync(join(tmpdir(), 'forgeloop-review-cold-'))
+    const dir = join(home, 'sessions', '--cold--', 'session-fl-product-review-cold')
+    mkdirSync(dir, { recursive: true })
+    const lines = [
+      {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: REVIEW }] } },
+      },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    writeFileSync(
+      join(dir, 'session.v4.jsonl.zstd'),
+      zstdCompressSync(Buffer.from(lines.map((line) => JSON.stringify(line)).join('\n'))),
+    )
+    const previous = process.env['DSH_HOME']
+    process.env['DSH_HOME'] = home
+    try {
+      const recovered = await runtime.recoverInterruptedSubagentAnalyses()
+      expect(recovered).toEqual([`${reqId}:review:done`])
+      const reviews = runtime.repo.reviews(reqId)
+      expect(reviews.map((review) => review.reviewVersion).sort()).toEqual(expected)
+      expect(runner.runs.filter((run) => run.phase === 'review').map((run) => run.attempt)).toEqual(
+        [1],
+      )
+    } finally {
+      if (previous === undefined) delete process.env['DSH_HOME']
+      else process.env['DSH_HOME'] = previous
+    }
+  },
+)
 
 it('processes each requirement once per process during startup recovery', async () => {
   const { runtime, runner } = runtimeWith()

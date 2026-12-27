@@ -11,8 +11,8 @@ function verificationFact(raw: unknown):
     }
   | { ok: false; detail: string }
   | null {
-  if (typeof raw !== 'object' || raw === null) return null
-  const command = asRecord(raw) ?? {}
+  const command = asRecord(raw)
+  if (!command) return null
   const label = typeof command['label'] === 'string' ? command['label'] : ''
   const logPath = typeof command['logPath'] === 'string' ? command['logPath'] : ''
   if (!label || !logPath) return null

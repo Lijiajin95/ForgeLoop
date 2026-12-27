@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, isAbsolute, join, relative as relativePath } from 'node:path'
+import { basename, isAbsolute, join, posix, relative as relativePath } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
 import type { ForgeLoopConfig } from '../config.js'
@@ -146,7 +146,7 @@ function safeMaterialTarget(workspace: string, relative: string): string {
     }
     mkdirSync(current)
   }
-  const target = join(current, parts[parts.length - 1] ?? '')
+  const target = join(current, posix.basename(relative))
   if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
     throw new RuleViolationError(`测试材料文件不能是符号链接：${relative}`)
   }
@@ -203,10 +203,8 @@ function missingMaterialPaths(workspace: string, argv: readonly string[]): strin
   const shell = SHELL_COMMANDS.has(basename(argv[0] ?? ''))
   for (const [index, arg] of argv.entries()) {
     if (shell && argv[index - 1] === '-c') continue
-    const match = /(?:^|[\s'"=])(verification\/[^\s'"]+)/.exec(arg)
-    if (!match) continue
-    const relative = match[1] ?? ''
-    if (relative === '' || relative.includes('..')) continue
+    const relative = /(?:^|[\s'"=])(verification\/[^\s'"]+)/.exec(arg)?.[1]
+    if (relative === undefined || relative.includes('..')) continue
     if (!existsSync(join(workspace, relative)) && !missing.includes(relative)) {
       missing.push(relative)
     }

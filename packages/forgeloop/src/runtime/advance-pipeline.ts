@@ -464,7 +464,9 @@ export class AdvancePipeline {
     if (outside.length > 0) {
       return { ok: false, detail: `候选越过活动工程范围：${outside.join('、')}` }
     }
-    const scope = requirementFileScope(this.requirementTextOf(input.reqId))
+    const scope = requirementFileScope(
+      this.requirementTextOf(this.deps.repo.getRequirement(input.reqId)),
+    )
     if (scope.kind === 'invalid') {
       return { ok: false, detail: `需求范围声明无效：${scope.reason}` }
     }
@@ -1170,11 +1172,9 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     requirement: Requirement
     clarification: { question: string; context: string }
   }): { state: 'failed'; detail: string } {
-    const versions = input.requirement.versions
-    const latest = versions[versions.length - 1]
     this.deps.repo.appendVersion({
       reqId: input.reqId,
-      text: `${latest?.text ?? ''}\n\n研发澄清请求：${input.clarification.question}\n已调查事实与无法确认之处：${input.clarification.context || '未提供'}`,
+      text: `${this.requirementTextOf(input.requirement)}\n\n研发澄清请求：${input.clarification.question}\n已调查事实与无法确认之处：${input.clarification.context || '未提供'}`,
       revisedBy: 'dev',
       source: `dev-clarification:${input.reqId}`,
       now: this.deps.now(),
@@ -1389,7 +1389,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     if (this.ownerRequestedRetry(input.reqId, last.verifiedAt)) return null
     const blocking = last.blocking.join('；') || last.reason || '无阻断项'
     const detail =
-      `同一候选的同一确定性失败已重复（${last.failureKind || '未分类'}：${blocking}）；` +
+      `同一候选的同一确定性失败已重复（${last.failureKind}：${blocking}）；` +
       `候选 ${input.candidate.candidateSha256.slice(0, 12)}… 的代码与失败指纹均未变化，不再自动重验。` +
       '请按该反馈修复并产生新候选，或确认环境已修复后由所有者重新推进。'
     this.deps.repo.recordFailureRound(input.reqId, {
@@ -1560,10 +1560,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     )
   }
 
-  private requirementTextOf(reqId: string): string {
-    const requirement = this.deps.repo.getRequirement(reqId)
-    if (requirement === null) return ''
-    return requirement.versions[requirement.versions.length - 1]?.text ?? ''
+  private requirementTextOf(requirement: Requirement | null): string {
+    return requirement?.versions.at(-1)?.text ?? ''
   }
 
   private requirementScopeRejection(
@@ -1571,9 +1569,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     changed: readonly string[],
     prefix: string,
   ): string | null {
-    const scope = requirementFileScope(
-      requirement.versions[requirement.versions.length - 1]?.text ?? '',
-    )
+    const scope = requirementFileScope(this.requirementTextOf(requirement))
     if (scope.kind === 'invalid') return `${prefix}需求范围声明无效：${scope.reason}`
     const outOfScope = outsideRequirementFiles(
       scope.kind === 'declared' ? scope.files : null,

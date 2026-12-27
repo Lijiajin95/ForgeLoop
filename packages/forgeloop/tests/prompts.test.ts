@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   analysisPrompt,
+  businessReviewPrompt,
   devPlanningPrompt,
   devPrompt,
   monitorPrompt,
@@ -10,6 +11,7 @@ import {
   requirementContext,
   reviewPrompt,
 } from '../src/runtime/prompts.js'
+import { verificationPreparationPrompt } from '../src/runtime/verification-preparation-prompt.js'
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import type { PlannedTask, TaskPlan } from '../src/domain/task-plan.js'
 import type { MonitorSnapshot } from '../src/runtime/monitor.js'
@@ -462,4 +464,45 @@ describe('ops and monitor prompts', () => {
     expect(sessions).toContain('最近需求 无')
     expect(sessions).toContain('还没有总结')
   })
+})
+
+it('preserves required and optional cases when preparing command evidence', () => {
+  const base = { acceptanceCriterion: '可检索', method: '离线查询' }
+  const prompt = verificationPreparationPrompt({
+    reqId: 'req-1',
+    candidateSha256: 'a'.repeat(64),
+    interfaceFacts: [],
+    plan: {
+      scenarios: [
+        { ...base, scenario: '基础查询', required: true },
+        { ...base, scenario: '高级排序', required: false },
+      ],
+    },
+  })
+  expect(prompt).toContain('1. 场景：基础查询\n验收标准：可检索\n方法/预期：离线查询\n必过：是')
+  expect(prompt).toContain('2. 场景：高级排序\n验收标准：可检索\n方法/预期：离线查询\n必过：否')
+})
+
+it('preserves review evidence for a legacy analysis without scenario or acceptance arrays', () => {
+  const analysis = analysisOf({ goal: '检查排序' })
+  Reflect.deleteProperty(analysis, 'scenarios')
+  Reflect.deleteProperty(analysis, 'acceptanceCriteria')
+  const prompt = businessReviewPrompt({
+    requirement,
+    analysis,
+    plan,
+    candidateSha256: 'd'.repeat(64),
+    commands: [
+      {
+        label: 'sort-check',
+        argv: ['node', 'check.js'],
+        logTail: 'descending result',
+        exitCode: 0,
+      },
+    ],
+  })
+  expect(prompt).toContain('业务场景：\n\n业务规则：')
+  expect(prompt).toContain('验收标准：\n\n\n已准入任务包')
+  expect(prompt).toContain('descending result')
+  expect(prompt).not.toContain('undefined')
 })

@@ -221,7 +221,7 @@ export class CandidatePipeline {
       packageVersion,
       candidateSha256: candidate.candidateSha256,
       verificationSha256: verification.reportSha256,
-      commitSha: commit?.commitSha ?? '',
+      commitSha: record.commitSha,
       recordPath,
     })
   }

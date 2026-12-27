@@ -339,44 +339,74 @@ describe('coordinator stall detection', () => {
   })
 })
 
-it('uses the default watchdog cutoff without a turn limit and closes the abandoned action once', async () => {
-  replaceTurnLimit(-1)
-  const reqId = submit('没有回合上限的任务')
-  const requestId = 'rq-default-watchdog'
+it.each(['unlimited', 'missing'])(
+  'uses the default watchdog cutoff with the turn limit %s and closes an abandoned action once',
+  async (mode) => {
+    replaceTurnLimit(-1)
+    if (mode === 'missing') Reflect.deleteProperty(runtime.config.agent, 'maxTurnSeconds')
+    const reqId = submit('没有回合上限的任务')
+    const requestId = 'rq-default-watchdog'
+    const coordinator = makeCoordinator()
+    coordinator.start()
+    await settle(220)
+    const start = new Date(clock).toISOString()
+    runtime.repo.recordRequest({
+      requestId,
+      reqId,
+      project: 'testproj',
+      planVersion: 1,
+      action: 'advance',
+      requestedBy: 'test',
+      source: 'test',
+      now: start,
+    })
+    expect(runtime.repo.claimNextRequest('test-owner', start)?.requestId).toBe(requestId)
+    const actionId = 'act-' + requestId
+    runtime.repo.startAction({
+      actionId,
+      taskId: reqId,
+      node: 'advance',
+      role: 'coordinator',
+      detail: 'advance 请求 ' + requestId,
+      now: start,
+      pid: 1,
+    })
+    clock += 3_599_000
+    expect(await coordinator.runWatchdog()).toBe(0)
+    expect(runtime.repo.action(actionId)?.state).toBe('started')
+    clock += 2000
+    expect(await coordinator.runWatchdog()).toBe(1)
+    expect(runtime.repo.action(actionId)?.detail).toContain(
+      '停滞阈值 60 分钟（来源：默认阈值，未配置每回合上限）',
+    )
+    expect(runtime.repo.request(requestId)?.state).toBe('failed')
+    expect(await coordinator.runWatchdog()).toBe(0)
+    expect(runtime.repo.pendingRequests('testproj')).toEqual([])
+  },
+)
+
+it('keeps a reentrant kick inside one scheduler tick before a request is claimed', async () => {
+  const reqId = submit('同轮去重')
+  const requestId = queue(reqId, 'rq-reentrant')
   const coordinator = makeCoordinator()
-  coordinator.start()
-  await settle(220)
-  const start = new Date(clock).toISOString()
-  runtime.repo.recordRequest({
-    requestId,
-    reqId,
-    project: 'testproj',
-    planVersion: 1,
-    action: 'advance',
-    requestedBy: 'test',
-    source: 'test',
-    now: start,
+  const original = runtime.autoQueueRequests.bind(runtime)
+  let nested: Promise<void> | undefined
+  const queueRequests = vi.spyOn(runtime, 'autoQueueRequests').mockImplementationOnce((now) => {
+    nested = coordinator.kick()
+    return original(now)
   })
-  expect(runtime.repo.claimNextRequest('test-owner', start)?.requestId).toBe(requestId)
-  const actionId = 'act-' + requestId
-  runtime.repo.startAction({
-    actionId,
-    taskId: reqId,
-    node: 'advance',
-    role: 'coordinator',
-    detail: 'advance 请求 ' + requestId,
-    now: start,
-    pid: 1,
-  })
-  clock += 3_599_000
-  expect(await coordinator.runWatchdog()).toBe(0)
-  expect(runtime.repo.action(actionId)?.state).toBe('started')
-  clock += 2000
-  expect(await coordinator.runWatchdog()).toBe(1)
-  expect(runtime.repo.action(actionId)?.detail).toContain(
-    '停滞阈值 60 分钟（来源：默认阈值，未配置每回合上限）',
-  )
-  expect(runtime.repo.request(requestId)?.state).toBe('failed')
-  expect(await coordinator.runWatchdog()).toBe(0)
-  expect(runtime.repo.pendingRequests('testproj')).toEqual([])
+  const dispatch = vi
+    .spyOn(runtime, 'executeRequest')
+    .mockResolvedValue({ state: 'done', detail: 'completed once' })
+  try {
+    coordinator.start()
+    await coordinator.kick()
+    expect(nested).toBeDefined()
+    await nested
+    expect(runtime.repo.request(requestId)?.state).toBe('done')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  } finally {
+    queueRequests.mockRestore()
+    dispatch.mockRestore()
+  }
 })

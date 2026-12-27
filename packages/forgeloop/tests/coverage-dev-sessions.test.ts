@@ -455,3 +455,51 @@ describe('session recovery identity', () => {
     expect(repo.requirementDevSession(reqId, 1)?.sessionId).toBe(sessionId)
   })
 })
+
+it('recovers a legacy session suggested without a binding and uses its current workspace baseline', async () => {
+  const reqId = 'legacy-unbound'
+  repo.submit({
+    reqId,
+    project: 'demo',
+    text: '迁移旧会话',
+    submittedBy: 'owner',
+    source: '',
+    now: NOW,
+  })
+  const workspace = join(root, 'old')
+  repo.upsertDevSession({
+    sessionId: 'old-session',
+    project: 'demo',
+    workspace,
+    now: NOW,
+    sessionKind: 'legacy',
+  })
+  const executionDev = new StubExecutionDev()
+  vi.spyOn(executionDev, 'workspaceStatus').mockResolvedValue({
+    exists: true,
+    clean: true,
+    head: 'old-checkpoint',
+  })
+  const opened: AgentOpenRequest[] = []
+  registry = new DevSessionRegistry({
+    config,
+    repo,
+    now: () => NOW,
+    executionDev,
+    openAgent: (request) => {
+      opened.push(request)
+      return Promise.resolve(session(requiredSessionId(request)))
+    },
+  })
+  const current = await acquire(reqId, { selectedSessionId: 'old-session' })
+  if (!current.ok) throw new Error(current.detail)
+  expect(current.sessionId).not.toBe('old-session')
+  expect(repo.requirementDevSession(reqId, 1)).toMatchObject({
+    sessionId: current.sessionId,
+    workspace,
+    baselineCommit: 'old-checkpoint',
+    snapshotCommit: 'old-checkpoint',
+  })
+  expect(repo.devSession(current.sessionId)?.handoffFrom).toBe('old-session')
+  expect(opened[0]).not.toHaveProperty('source')
+})

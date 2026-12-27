@@ -179,7 +179,7 @@ export class ExecutionDev {
     signal: AbortSignal
   }): Promise<{ ok: true; plan: TaskPlan } | { ok: false; code: string; reason: string }> {
     let feedback = ''
-    let lastError = ''
+    let lastError = '任务包生成失败'
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const result = await this.sendDevTurn(input, {
         prompt:
@@ -249,7 +249,7 @@ export class ExecutionDev {
       )
       return { ok: true, plan: authorized }
     }
-    return { ok: false, code: 'plan_failed', reason: lastError || '任务包生成失败' }
+    return { ok: false, code: 'plan_failed', reason: lastError }
   }
 
   private recordAttemptEvidence(input: {

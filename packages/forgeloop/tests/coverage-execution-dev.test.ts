@@ -225,6 +225,27 @@ describe('development evidence and process boundaries', () => {
     })
   }
 
+  it('preserves a useful failure after an unreadable Git status instead of recording a delivery', async () => {
+    const workspace = workspaceForTurn()
+    rmSync(join(workspace, '.git'), { recursive: true, force: true })
+    const outcome = await execute(workspace, () => {
+      throw new Error('a missing Git workspace cannot run checks')
+    })
+    expect(outcome.state).toBe('blocked')
+    expect(prompts[1]).toContain('上一次研发没有产生任何文件改动')
+    expect(repo.taskArtifact(REQ_ID, 1, 't1')).toBeNull()
+  })
+
+  it('retries on no exit code from development checks without treating it as a pass', async () => {
+    const workspace = workspaceForTurn()
+    const outcome = await execute(workspace, async (request) => {
+      const test = await runFormalTest(request)
+      return { ...test, exitCode: null }
+    })
+    expect(outcome.state).toBe('blocked')
+    expect(prompts[1]).toContain('自验未通过（退出码 null）')
+    expect(repo.taskArtifact(REQ_ID, 1, 't1')).toBeNull()
+  })
   it.each(['EACCES', 'EPERM', 'EAGAIN'])(
     'records a blocked task for a failed spawn with %s',
     async (code) => {

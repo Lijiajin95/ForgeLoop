@@ -316,6 +316,22 @@ describe('delivery handoff', () => {
     expect(deployments.list()).toHaveLength(1)
   })
 
+  it('does not authorize an owner deployment from an acceptance date without a fingerprint', async () => {
+    config = resolveConfig(raw({ approval: 'owner', autoDeliver: true }), dir)
+    const { handoff, deployments } = makeHandoff(buildStub())
+    const stored = vi
+      .spyOn(repo, 'acceptance')
+      .mockReturnValue({ accepted_at: '2026-11-05T10:00:00.000Z' })
+    try {
+      await handoff.tick()
+      await handoff.tick()
+      expect(deployments.list()).toEqual([])
+      expect(repo.deliveryStore.handoff(REQ, CANDIDATE, 'auto')?.state).toBe('awaiting_acceptance')
+    } finally {
+      stored.mockRestore()
+    }
+  })
+
   it('does not deliver a stopped requirement', async () => {
     repo.recordStop({
       requirementId: REQ,

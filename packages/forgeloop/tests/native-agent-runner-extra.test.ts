@@ -1589,6 +1589,7 @@ describe('AgentRunner persisted and concurrent session evidence', () => {
       expect(fake.starts[0]).not.toHaveProperty('agentOptions')
       expect(fake.starts[0]?.['agentPreset']).toBe('analysis-readonly')
       expect(lines.join('')).toContain('agent.turn')
+      expect(lines.join('')).toContain('"parentSessionId":"session-biz"')
       expect(lines.join('')).toContain('…[truncated]')
       expect(lines.join('')).not.toContain('suffix')
     } finally {

@@ -363,10 +363,11 @@ export class VerificationPipeline {
       input
     await runCommand('git', ['add', '-A'], workspace)
     await runCommand('git', ['commit', '-qm', 'forgeloop: verification candidate'], workspace)
-    if (this.deps.config.worktreePrepareCommand.length > 0) {
+    const [prepareCommand, ...prepareArgs] = this.deps.config.worktreePrepareCommand
+    if (prepareCommand !== undefined) {
       const prepare = await runCommand(
-        this.deps.config.worktreePrepareCommand[0] ?? '',
-        this.deps.config.worktreePrepareCommand.slice(1),
+        prepareCommand,
+        prepareArgs,
         workspace,
         this.deps.config.formalTestTimeoutSeconds * 1000,
       )
@@ -670,14 +671,13 @@ export class VerificationPipeline {
     planReview: PlanReview
     candidateSha256: string
     commandRuns: VerificationCommandRun[]
-    report: VerificationReport
     attempt: { number: number; previousAttemptId: string }
     blocking: readonly string[]
     classification: ReturnType<typeof classifyVerificationFailure>
     reportPath: string
   }): { state: 'failed' | 'repair'; detail: string } {
     const { reqId, plan, candidateSha256, attempt, classification } = input
-    const blockingText = input.blocking.join('；') || input.report.summary
+    const blockingText = input.blocking.join('；')
     const kind = classification.kind
     this.deps.repo.recordFailureRound(reqId, {
       roundId: `verification-${plan.planVersion}-${candidateSha256.slice(0, 12)}-a${attempt.number}`,
@@ -689,7 +689,7 @@ export class VerificationPipeline {
     const rounds = this.deps.repo.failureRounds(reqId).length
     if (classification.requiresCodeChange === true && budgetLeft > 0) {
       const logs = input.commandRuns
-        .filter((command) => command.exitCode !== 0 || command.timedOut)
+        .filter((command) => command.exitCode !== 0)
         .map((command) => `${command.label}:${command.logPath}`)
         .join('、')
       const repairReason = [
@@ -700,7 +700,7 @@ export class VerificationPipeline {
           .map((scenario) => `${scenario.scenario}（${scenario.method}）`)
           .join('；')}`,
         `实际与证据：${blockingText}`,
-        logs ? `日志：${logs}` : '',
+        `日志：${logs}`,
       ]
         .filter(Boolean)
         .join('；')
@@ -1246,7 +1246,7 @@ export class VerificationPipeline {
       reviewedAt: this.deps.now(),
     })
     if (verdict === 'block') {
-      const blockingText = blocking.join('；') || review.summary
+      const blockingText = blocking.join('；')
       this.deps.repo.recordFailureRound(reqId, {
         roundId: `business-review-${plan.planVersion}-${candidateSha256.slice(0, 12)}`,
         stage: FAILURE_BUSINESS_REVIEW,

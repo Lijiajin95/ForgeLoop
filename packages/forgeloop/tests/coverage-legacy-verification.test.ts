@@ -66,6 +66,7 @@ let root = ''
 let config: ForgeLoopConfig
 let verification: LegacyVerification
 let registry: VerificationCheckRegistry
+let verificationRepo: Repository
 let recorded: VerificationRecord[]
 let failureRounds: unknown[]
 let snapshot: {
@@ -193,6 +194,7 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     },
   )
   registry = checks
+  verificationRepo = repo
   return new LegacyVerification({
     config,
     repo,
@@ -632,6 +634,20 @@ describe('legacy verification failure paths', () => {
   })
 })
 
+function omitArchivedDetails() {
+  const lookup = verificationRepo.verificationAttemptsForCandidate.bind(verificationRepo)
+  return vi
+    .spyOn(verificationRepo, 'verificationAttemptsForCandidate')
+    .mockImplementation((...args) =>
+      lookup(...args).map((item) => {
+        const old = { ...item }
+        Reflect.deleteProperty(old, 'blocking')
+        Reflect.deleteProperty(old, 'reportJson')
+        return old
+      }),
+    )
+}
+
 describe('legacy verification script repair', () => {
   const repairDesign: VerificationPlan = {
     scenarios: [
@@ -769,6 +785,28 @@ describe('legacy verification script repair', () => {
     await verify(repairDesign, send)
     expect(observed).toContain('hidden-fact')
     expect(read().ok).toBe(false)
+  })
+
+  it('handles missing archived report fields without losing the prior failed attempt', async () => {
+    snapshot = scripts
+    const prompts: string[] = []
+    const send: AgentSession['send'] = (turn) => {
+      prompts.push(turn.prompt)
+      return Promise.resolve(
+        completed(turn.prompt.includes('只做执行准备') ? preparation('broken') : executionSummary),
+      )
+    }
+    expect((await verify(repairDesign, send)).state).toBe('block')
+    const history = omitArchivedDetails()
+    prompts.length = 0
+    try {
+      expect((await verify(repairDesign, send)).state).toBe('block')
+      expect(prompts[0]).toContain('只做执行准备')
+      expect(prompts[0]).not.toContain('上一次命令输出')
+      expect(recorded.map((item) => item.attemptNumber)).toEqual([1, 2])
+    } finally {
+      history.mockRestore()
+    }
   })
 
   it('feeds the failed command output back so the test agent repairs its scripts', async () => {
@@ -988,4 +1026,32 @@ describe('legacy verification attempt boundaries', () => {
     expect(retried.detail).toContain('验收项：AC1')
     expect(recorded).toHaveLength(1)
   })
+})
+
+it('requires a change reason when the same label now runs a different assertion', async () => {
+  sendStatus = 'aborted'
+  expect((await verify()).state).toBe('block')
+  const scenario = requireValue(plan.scenarios[0])
+  const check = requireValue(scenario.checks?.[0])
+  const changed = { ...scenario, checks: [{ ...check, argv: ['node', '-e', 'process.exit(1)'] }] }
+  const outcome = await verify({ scenarios: [changed] })
+  expect(outcome.state).toBe('block')
+  expect(outcome.detail).toContain('移除检查：无')
+  expect(outcome.detail).toContain('变更检查：check-1')
+  expect(outcome.detail).toContain('change_reason')
+  expect(recorded).toHaveLength(1)
+})
+
+it('deduplicates an integrity issue already recorded in the verification snapshot', async () => {
+  const issue = '测试命令修改了固定候选：extra.ts'
+  state.statusOutput = ' M extra.ts\0'
+  snapshot = {
+    runs: [runRecord()],
+    integrityIssues: [issue],
+    startedAt: '2026-11-03T10:00:00.000Z',
+  }
+  const outcome = await verify()
+  expect(outcome.state).toBe('block')
+  expect(outcome.blocking.filter((text) => text.includes(issue))).toEqual([issue])
+  expect(recorded).toHaveLength(1)
 })

@@ -546,16 +546,15 @@ export class AgentRunner {
       })
     }
     const session = this.runSession(request, childId)
-    const started = Date.now()
     const result = await session.send(this.turnOptions(request))
-    this.logTurn({ request, result, started })
+    this.logTurn({ request, result, parentSessionId: session.parentSessionId })
     return result
   }
 
   private logTurn(input: {
     request: AgentRunRequest
     result: AgentRunResult
-    started: number
+    parentSessionId: string
   }): void {
     const selection = this.resolveSelection()
     this.debugLog('agent.turn', {
@@ -564,7 +563,7 @@ export class AgentRunner {
       provider: selection.provider,
       model: selection.model,
       sessionId: input.result.sessionId,
-      parentSessionId: input.result.parentSessionId ?? '',
+      parentSessionId: input.parentSessionId,
       status: input.result.status,
       reason: input.result.reason,
       durationMs: input.result.durationMs,

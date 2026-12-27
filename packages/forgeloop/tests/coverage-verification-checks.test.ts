@@ -1287,3 +1287,22 @@ describe('formal material boundaries', () => {
     ])
   })
 })
+
+it.each([
+  { label: 'failed-regression', argv: ['node', 'check.js'], category: 'regression' as const },
+  { label: 'empty-command', argv: [], category: 'acceptance' as const },
+])(
+  'records the category on failed command launch for $label',
+  async ({ label, argv, category }) => {
+    const { registry, reqId, handle } = await harness({
+      plan: planWith(label, { argv, category }),
+      formalTest: () => {
+        throw new Error('host cannot start command')
+      },
+    })
+    const outcome = await registry.run(reqId, label)
+    expect(outcome.text).toContain('host cannot start command')
+    const snapshot = registry.snapshot(reqId, handle.token)
+    expect(snapshot?.runs).toMatchObject([{ label, category, exitCode: null, logPath: '' }])
+  },
+)

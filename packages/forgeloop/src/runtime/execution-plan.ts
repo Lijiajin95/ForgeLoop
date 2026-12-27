@@ -69,6 +69,10 @@ import {
   renderAnalysisLibraryBatches,
 } from './library-taxonomy.js'
 
+type PreparedAnalysis = RequirementAnalysis & {
+  reqId: string
+  conflicts: AnalysisDraft['conflicts']
+}
 type RecordedAnalysis = Omit<AnalysisAttempt, 'outcome' | 'detail'>
 
 type AnalysisCorrection = { code: string; path: string; message: string }
@@ -509,7 +513,7 @@ export class ExecutionPlan {
     draft: AnalysisDraft
     openAfter: readonly string[]
     recorded: RecordedAnalysis
-  }): RequirementAnalysis & { reqId: string } {
+  }): PreparedAnalysis {
     const { draft, recorded } = input
     return {
       reqId: input.reqId,
@@ -829,7 +833,7 @@ export class ExecutionPlan {
 
   private settleAnalysis(input: {
     requirement: Requirement
-    analysis: RequirementAnalysis & { reqId: string }
+    analysis: PreparedAnalysis
     attempt: RecordedAnalysis
     newQuestions: readonly string[]
     updates: readonly ClarificationUpdate[]
@@ -915,8 +919,8 @@ export class ExecutionPlan {
     }
   }
 
-  private conflictPause(analysis: RequirementAnalysis & { reqId: string }): string {
-    const count = analysis.conflicts?.length ?? 0
+  private conflictPause(analysis: PreparedAnalysis): string {
+    const count = analysis.conflicts.length
     if (count === 0) return ''
     const admission = this.deps.admitRequirement(analysis.reqId)
     if (admission.ok && !admission.admitted) return admission.decision.reason

@@ -594,3 +594,16 @@ describe('delivery metrics records boundary', () => {
     runtime.close()
   })
 })
+
+it('uses the measurement clock for an all-whitespace cutoff', () => {
+  const root = mkdtempSync(join(tmpdir(), 'forgeloop-metrics-'))
+  roots.push(root)
+  const runtime = runtimeWith(root)
+  try {
+    submit(runtime, '有效条目')
+    const result = deliveryMetricsSnapshot(runtime, { now: () => NOON, cutoff: '  \n ' })
+    expect(result).toMatchObject({ ok: true, data: { cutoff: NOON } })
+  } finally {
+    runtime.close()
+  }
+})

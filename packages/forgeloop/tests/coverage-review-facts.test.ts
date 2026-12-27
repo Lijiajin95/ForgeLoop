@@ -136,3 +136,17 @@ describe('review labels', () => {
     expect(blockingOf('block', [], ['blocking'])).toEqual(['blocking'])
   })
 })
+
+it('skips nested array fragments and retains the following command evidence', () => {
+  const logPath = write('valid.log', 'original evidence')
+  const report = write(
+    'nested.json',
+    JSON.stringify({
+      commands: [[{ label: 'spoofed', logPath }], { label: 'valid', logPath, exitCode: 0 }],
+    }),
+  )
+  expect(reviewFacts(report)).toEqual({
+    ok: true,
+    facts: [{ label: 'valid', argv: [], logTail: 'original evidence', exitCode: 0 }],
+  })
+})

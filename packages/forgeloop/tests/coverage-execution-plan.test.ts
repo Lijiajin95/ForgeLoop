@@ -124,7 +124,9 @@ function result(text: string, status: AgentRunResult['status'] = 'completed'): A
   }
 }
 
-function executionPlan(onRun?: (prompt: string) => AgentRunResult): ExecutionPlan {
+function executionPlan(
+  onRun?: (prompt: string) => AgentRunResult | Promise<AgentRunResult>,
+): ExecutionPlan {
   return new ExecutionPlan({
     config,
     repo,
@@ -359,4 +361,32 @@ describe('analysis lifecycle and bounded corrections', () => {
       expect(execution.isAnalyzing('req-1', 1)).toBe(false)
     },
   )
+})
+
+it('keeps the outer turn in flight after an earlier reentrant analysis settles', async () => {
+  analysis = null
+  const deferred = Promise.withResolvers<AgentRunResult>()
+  const controller = new AbortController()
+  let nested: ReturnType<ExecutionPlan['executeAnalysis']> | undefined
+  const execution = executionPlan(() => {
+    if (runnerCalls.length === 1) {
+      nested = execution.executeAnalysis('req-1', controller.signal)
+      return deferred.promise
+    }
+    return result('', 'error')
+  })
+  const outer = execution.executeAnalysis('req-1', controller.signal)
+  try {
+    expect(nested).toBeDefined()
+    expect((await nested)?.state).toBe('failed')
+    expect(execution.isAnalyzing('req-1', 1)).toBe(true)
+    const joined = execution.executeAnalysis('req-1', controller.signal)
+    deferred.resolve(result('', 'error'))
+    expect(await joined).toEqual(await outer)
+    expect(runnerCalls).toHaveLength(2)
+    expect(execution.isAnalyzing('req-1', 1)).toBe(false)
+  } finally {
+    deferred.resolve(result('', 'error'))
+    await outer
+  }
 })

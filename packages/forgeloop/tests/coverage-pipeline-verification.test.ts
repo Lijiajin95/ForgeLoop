@@ -1564,3 +1564,19 @@ describe('verification evidence and host failures', () => {
     expect(repo.businessReview(REQ_ID, 1)).toBeNull()
   })
 })
+
+it('stops a timed-out command with a zero exit code without reopening development', async () => {
+  const built = setup({
+    formalTest: (request) =>
+      testResult(request, {
+        exitCode: 0,
+        timedOut: true,
+        output: 'AssertionError: expired verification',
+      }),
+  })
+  const result = await built.pipeline.executeVerification(REQ_ID, signal)
+  expect(result.state).toBe('failed')
+  expect(result.detail).toContain('超时')
+  expect(built.reopened).toEqual([])
+  expect(repo.verification(REQ_ID, 1)?.verdict).toBe('block')
+})
