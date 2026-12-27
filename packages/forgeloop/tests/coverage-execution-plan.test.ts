@@ -9,7 +9,13 @@ import { resolveConfig, type ForgeLoopConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
-import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
+import {
+  latestVersion,
+  requirementTextOf,
+  validateRequirement,
+  type Requirement,
+  type RequirementAnalysis,
+} from '../src/domain/requirement.js'
 import type { TaskPlan, TaskPlanApproval } from '../src/domain/task-plan.js'
 import { requireValue } from './support/runtime.js'
 
@@ -200,6 +206,20 @@ afterEach(() => {
 })
 
 describe('execution plan failure paths', () => {
+  it('allows an absent text context without accepting an empty or malformed requirement', () => {
+    const empty = { ...requireValue(requirement), versions: [] }
+    expect(requirementTextOf(null)).toBe('')
+    expect(requirementTextOf(empty)).toBe('')
+    expect(() => validateRequirement(empty)).toThrow('需求至少要有原始输入这一版本')
+    expect(() => latestVersion(empty)).toThrow('需求至少要有原始输入这一版本')
+    const blank = {
+      ...empty,
+      versions: [{ version: 1, text: '  ', createdAt: NOW, revisedBy: 'owner', source: 'test' }],
+    }
+    expect(requirementTextOf(blank)).toBe('  ')
+    expect(() => validateRequirement(blank)).toThrow('需求版本原文不能为空')
+  })
+
   it('fails planning when the requirement does not exist', async () => {
     requirement = null
     const outcome = await executionPlan().executeDevPlanning('req-1', new AbortController().signal)
@@ -291,6 +311,47 @@ describe('analysis lifecycle and bounded corrections', () => {
     scenarios: ['离线检索'],
     acceptance_criteria: ['显示已保存的订单'],
     clarifications: [],
+  })
+
+  it('selects library drafts using only the latest revision while retaining the full prompt history', async () => {
+    const folder = join(root, 'docs', 'product', 'library')
+    mkdirSync(folder, { recursive: true })
+    for (let i = 0; i < 17; i++) {
+      const id = 'rules.topic-' + i
+      const header = {
+        id,
+        title: id,
+        status: 'draft',
+        topics: [id],
+        summary: 'Candidate rule ' + i,
+        source: 'user:test',
+        updatedAt: '2026-11-01',
+      }
+      writeFileSync(
+        join(folder, id + '.md'),
+        '<!-- library\n' + JSON.stringify(header) + '\n-->\nPolicy',
+      )
+    }
+    const version = { revisedBy: 'owner', source: 'test', createdAt: NOW }
+    requirement = {
+      ...requireValue(requirement),
+      versions: [
+        { ...version, version: 1, text: '参考 rules.topic-3' },
+        { ...version, version: 2, text: '改为参考 rules.topic-8' },
+      ],
+    }
+    analysis = null
+    const execution = executionPlan(() => {
+      requirement = null
+      return result(reply)
+    })
+    const outcome = await execution.executeAnalysis('req-1', new AbortController().signal)
+    expect(outcome).toMatchObject({ state: 'failed', stale: true })
+    const prompt = requireValue(runnerCalls[0]).prompt
+    expect(prompt).toContain('参考 rules.topic-3')
+    expect(prompt).toContain('改为参考 rules.topic-8')
+    expect(prompt).toContain('Candidate rule 8')
+    expect(prompt).not.toContain('Candidate rule 3')
   })
 
   it('records a late response as stale if the requirement disappears before the turn returns', async () => {

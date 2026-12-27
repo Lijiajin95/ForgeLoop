@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import type { ForgeLoopConfig } from '../config.js'
 import { candidatesDir, evidenceDir, integrationDir, verificationDir } from '../config.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
-import { inputKindOf } from '../domain/requirement.js'
+import { inputKindOf, requirementTextOf } from '../domain/requirement.js'
 import {
   candidateSelfVerification,
   changedPathsFromDiff,
@@ -465,7 +465,7 @@ export class AdvancePipeline {
       return { ok: false, detail: `候选越过活动工程范围：${outside.join('、')}` }
     }
     const scope = requirementFileScope(
-      this.requirementTextOf(this.deps.repo.getRequirement(input.reqId)),
+      requirementTextOf(this.deps.repo.getRequirement(input.reqId)),
     )
     if (scope.kind === 'invalid') {
       return { ok: false, detail: `需求范围声明无效：${scope.reason}` }
@@ -1174,7 +1174,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
   }): { state: 'failed'; detail: string } {
     this.deps.repo.appendVersion({
       reqId: input.reqId,
-      text: `${this.requirementTextOf(input.requirement)}\n\n研发澄清请求：${input.clarification.question}\n已调查事实与无法确认之处：${input.clarification.context || '未提供'}`,
+      text: `${requirementTextOf(input.requirement)}\n\n研发澄清请求：${input.clarification.question}\n已调查事实与无法确认之处：${input.clarification.context || '未提供'}`,
       revisedBy: 'dev',
       source: `dev-clarification:${input.reqId}`,
       now: this.deps.now(),
@@ -1560,16 +1560,12 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     )
   }
 
-  private requirementTextOf(requirement: Requirement | null): string {
-    return requirement?.versions.at(-1)?.text ?? ''
-  }
-
   private requirementScopeRejection(
     requirement: Requirement,
     changed: readonly string[],
     prefix: string,
   ): string | null {
-    const scope = requirementFileScope(this.requirementTextOf(requirement))
+    const scope = requirementFileScope(requirementTextOf(requirement))
     if (scope.kind === 'invalid') return `${prefix}需求范围声明无效：${scope.reason}`
     const outOfScope = outsideRequirementFiles(
       scope.kind === 'declared' ? scope.files : null,

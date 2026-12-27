@@ -3,7 +3,7 @@ import type { ForgeLoopConfig } from '../config.js'
 import { sessionsDir } from '../config.js'
 import type { AnalysisDraft, Requirement, RequirementAnalysis } from '../domain/requirement.js'
 import { nextAttemptNumber } from '../domain/analysis-attempt.js'
-import { parseAnalysisDraft, statusForAnalysis } from '../domain/requirement.js'
+import { parseAnalysisDraft, requirementTextOf, statusForAnalysis } from '../domain/requirement.js'
 import type { TaskPlan } from '../domain/task-plan.js'
 import { parseTaskPlanDraft } from '../domain/task-plan.js'
 import { AGENT_DEV, AGENT_PRODUCT } from '../domain/agents.js'
@@ -645,7 +645,7 @@ export class ExecutionPlan {
     const entries = applicableLibraryEntries(
       loaded.entries.map((item) => item.entry),
       taxonomy,
-      requirement.versions.at(-1)?.text ?? '',
+      requirementTextOf(requirement),
     )
     const applicable = new Set(entries.map((entry) => entry.id))
     return {

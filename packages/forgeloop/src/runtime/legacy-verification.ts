@@ -1126,14 +1126,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     return block(detail)
   }
 
-  private async prepareLegacyVerificationWorkspace(input: {
-    reqId: string
-    plan: TaskPlan
-    candidate: CandidateFile
-    devWorkspace: string
-    requestId?: string
-    sessionId?: string
-  }): Promise<
+  private async prepareLegacyVerificationWorkspace(input: LegacyVerifyInput): Promise<
     | {
         ok: true
         dir: string
@@ -1169,7 +1162,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       attemptNumber: attempt.attemptNumber,
       requirementVersion: input.plan.requirementVersion,
       requestId: input.requestId ?? '',
-      sessionId: input.sessionId ?? '',
+      sessionId: input.verification.sessionId,
       evidenceDir: dir,
       startedAt: this.deps.now(),
     })
@@ -1588,10 +1581,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     failureKind?: string
     repairRecommended?: boolean
   }> {
-    const prepared = await this.prepareLegacyVerificationWorkspace({
-      ...input,
-      sessionId: input.verification.sessionId,
-    })
+    const prepared = await this.prepareLegacyVerificationWorkspace(input)
     if (!prepared.ok) return prepared.result
     const { dir, workspace, workspaceSha256, workspaceHead, attempt } = prepared
     const verificationSession = input.verification

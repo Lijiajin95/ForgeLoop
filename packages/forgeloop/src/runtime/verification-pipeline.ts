@@ -408,11 +408,7 @@ export class VerificationPipeline {
           workspaceSha256,
           baselineCommit: baseline,
           snapshot,
-          tasks: plan.tasks.map((task) => ({
-            taskId: task.taskId,
-            candidateSha256:
-              artifacts.find((artifact) => artifact.taskId === task.taskId)?.candidateSha256 ?? '',
-          })),
+          tasks: artifacts.map(({ taskId, candidateSha256 }) => ({ taskId, candidateSha256 })),
           at: this.deps.now(),
         },
         null,
@@ -465,15 +461,19 @@ export class VerificationPipeline {
       }
     }
     const artifacts = this.deps.repo.taskArtifacts(reqId, plan.planVersion)
-    const missing = plan.tasks.filter(
-      (task) => !artifacts.some((artifact) => artifact.taskId === task.taskId),
-    )
+    const orderedArtifacts: ReturnType<Repository['taskArtifacts']> = []
+    const missing: string[] = []
+    for (const { taskId } of plan.tasks) {
+      const artifact = artifacts.find((item) => item.taskId === taskId)
+      if (artifact) orderedArtifacts.push(artifact)
+      else missing.push(taskId)
+    }
     if (missing.length > 0) {
       return {
         ok: false,
         outcome: {
           state: 'failed',
-          detail: `仍有任务未交付，不能开始独立测试：${missing.map((task) => task.taskId).join('、')}`,
+          detail: `仍有任务未交付，不能开始独立测试：${missing.join('、')}`,
         },
       }
     }
@@ -482,7 +482,7 @@ export class VerificationPipeline {
       requirement,
       analysis,
       plan,
-      artifacts,
+      artifacts: orderedArtifacts,
       candidateSha256: this.deps.candidateIdentity(plan, artifacts),
     }
   }

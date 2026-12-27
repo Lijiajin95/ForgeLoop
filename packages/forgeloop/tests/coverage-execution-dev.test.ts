@@ -281,6 +281,25 @@ describe('development evidence and process boundaries', () => {
     },
   )
 
+  it('blocks a path allowed by an earlier revision but excluded from the current scope', async () => {
+    const workspace = workspaceForTurn()
+    const version = { revisedBy: 'owner', source: 'test', createdAt: NOW }
+    requirement = {
+      ...requirement,
+      versions: [
+        { ...version, version: 1, text: '允许修改的文件（仅限）：\n- docs/a.md' },
+        { ...version, version: 2, text: '允许修改的文件（仅限）：\n- docs/b.md' },
+      ],
+    }
+    plan = { ...plan, requirementVersion: 2 }
+    const outcome = await execute(workspace, runFormalTest)
+    expect(outcome).toMatchObject({
+      state: 'blocked',
+      reason: '实际改动超出需求允许修改的文件：docs/a.md',
+    })
+    expect(repo.taskArtifact(REQ_ID, 1, 't1')).toBeNull()
+  })
+
   it('blocks a malformed requirement file scope after a passing developer check', async () => {
     const workspace = workspaceForTurn()
     requirement = {

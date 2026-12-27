@@ -65,6 +65,10 @@ export function latestVersion(requirement: Requirement): RequirementVersion {
   return version
 }
 
+export function requirementTextOf(requirement: Requirement | null): string {
+  return requirement?.versions.at(-1)?.text ?? ''
+}
+
 export type InputKind = 'requirement' | 'problem'
 
 export const INPUT_KINDS: readonly InputKind[] = ['requirement', 'problem']

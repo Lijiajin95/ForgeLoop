@@ -829,6 +829,24 @@ describe('executeVerification candidate assembly', () => {
     expect(blockedReasonOf()).toContain('这是环境问题，候选未被判定失败')
   })
 
+  it('binds each task to its own artifact in plan order in the verification manifest', async () => {
+    const built = setup({ plan: planOf([taskOf('b'), taskOf('a')]) })
+    expect(repo.taskArtifacts(REQ_ID, 1).map((artifact) => artifact.taskId)).toEqual(['a', 'b'])
+    const result = await built.pipeline.executeVerification(REQ_ID, signal)
+    expect(result.state).toBe('done')
+    const dir = verificationAttemptDir(built.config, {
+      reqId: REQ_ID,
+      planVersion: 1,
+      candidateSha256: built.identity(),
+      attemptNumber: 1,
+    })
+    const manifest = parseJsonObject(readFileSync(join(dir, 'candidate.json'), 'utf8'))
+    expect(manifest['tasks']).toEqual([
+      { taskId: 'b', candidateSha256: 'candidate-b' },
+      { taskId: 'a', candidateSha256: 'candidate-a' },
+    ])
+  })
+
   it('runs the prepare command without turning its changes into candidate content', async () => {
     const built = setup({
       worktreePrepareCommand: [

@@ -68,6 +68,7 @@ let verification: LegacyVerification
 let registry: VerificationCheckRegistry
 let verificationRepo: Repository
 let recorded: VerificationRecord[]
+let preparationSessions: string[]
 let failureRounds: unknown[]
 let snapshot: {
   rejections?: string[]
@@ -148,7 +149,9 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
       })),
     recordFailureRound: (value: unknown) => failureRounds.push(value),
     verifications: {
-      beginPreparation: () => undefined,
+      beginPreparation: (entry: { sessionId: string }) => {
+        preparationSessions.push(entry.sessionId)
+      },
       updatePreparation: () => undefined,
     },
     nextVerificationAttempt: () => {
@@ -321,6 +324,7 @@ beforeEach(() => {
   state.headCalls = 0
   state.statusOutput = ''
   recorded = []
+  preparationSessions = []
   failureRounds = []
   attemptNumber = 1
   responses = []
@@ -1040,6 +1044,21 @@ it('requires a change reason when the same label now runs a different assertion'
   expect(outcome.detail).toContain('变更检查：check-1')
   expect(outcome.detail).toContain('change_reason')
   expect(recorded).toHaveLength(1)
+})
+
+it('binds preparation to the verification session and reports a repeated HEAD change once', async () => {
+  const issue = '验证期间候选提交发生变化'
+  state.heads = ['head-1', 'head-2']
+  snapshot = {
+    runs: [runRecord()],
+    integrityIssues: [issue],
+    startedAt: '2026-11-03T10:00:00.000Z',
+  }
+  const outcome = await verify()
+  expect(preparationSessions).toEqual(['session-verify'])
+  expect(outcome.state).toBe('block')
+  expect(outcome.blocking.filter((text) => text.includes(issue))).toEqual([issue])
+  expect(failureRounds).toEqual([])
 })
 
 it('deduplicates an integrity issue already recorded in the verification snapshot', async () => {

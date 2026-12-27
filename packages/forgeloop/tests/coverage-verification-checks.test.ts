@@ -1288,6 +1288,23 @@ describe('formal material boundaries', () => {
   })
 })
 
+it('keeps an unclassified check without a category when command launch fails', async () => {
+  const { registry, reqId, handle } = await harness({
+    plan: planWith('legacy-launch'),
+    formalTest: () => {
+      throw new Error('launcher unavailable')
+    },
+  })
+  const outcome = await registry.run(reqId, 'legacy-launch')
+  expect(outcome.text).toContain('legacy-launch：没有退出码')
+  expect(outcome.text).toContain('launcher unavailable')
+  const runs = registry.snapshot(reqId, handle.token)?.runs
+  expect(runs).toMatchObject([
+    { label: 'legacy-launch', exitCode: null, logPath: '', logSha256: '' },
+  ])
+  expect(runs?.[0]).not.toHaveProperty('category')
+})
+
 it.each([
   { label: 'failed-regression', argv: ['node', 'check.js'], category: 'regression' as const },
   { label: 'empty-command', argv: [], category: 'acceptance' as const },

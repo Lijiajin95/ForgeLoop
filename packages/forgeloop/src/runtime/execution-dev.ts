@@ -3,7 +3,11 @@ import { bestEffortValueAsync } from './best-effort.js'
 import { join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
 import { evidenceDir, sessionsDir } from '../config.js'
-import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
+import {
+  requirementTextOf,
+  type Requirement,
+  type RequirementAnalysis,
+} from '../domain/requirement.js'
 import type { PlannedTask, TaskPlan } from '../domain/task-plan.js'
 import { executionOrder, parseTaskPlanDraft } from '../domain/task-plan.js'
 import { planCoverageIssues } from '../domain/spec.js'
@@ -720,9 +724,7 @@ export class ExecutionDev {
   ): string | null {
     const outside = outsideActiveFiles(changedFiles, this.deps.config.activeRoots)
     if (outside.length > 0) return `实际改动越过活动工程范围：${outside.join('、')}`
-    const scope = requirementFileScope(
-      requirement.versions[requirement.versions.length - 1]?.text ?? '',
-    )
+    const scope = requirementFileScope(requirementTextOf(requirement))
     if (scope.kind === 'invalid') return `实际改动无法核对需求范围声明：${scope.reason}`
     const outOfScope = outsideRequirementFiles(
       scope.kind === 'declared' ? scope.files : null,
