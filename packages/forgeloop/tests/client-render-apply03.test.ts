@@ -684,6 +684,12 @@ function chipTexts(node: unknown): string[] {
   return matchingClass(node, 'flb-chip').map((element) => textOf(element))
 }
 
+function rowTexts(view: unknown) {
+  return elementsOf(view)
+    .filter((item) => item.type === 'tr')
+    .map(textOf)
+}
+
 describe('reliability pane', () => {
   it('waits for a snapshot and offers a retry after a load error', () => {
     const loading = renderPane({ data: null })
@@ -1195,7 +1201,7 @@ describe('reliability pane', () => {
         tasks: { total: 0, delivered: 0, failed: 0, blocked: 0, awaitingUser: 0, running: 0 },
         ops: { opened: 0, closed: 0, recovered: 0, unresolved: 0, mttrSeconds: -1 },
         candidateBuilds: 0,
-        deploymentFailures: undefined,
+        deploymentFailures: [],
         deploymentIntents: {
           verified: 0,
           failed: 0,
@@ -1335,9 +1341,11 @@ describe('reliability pane', () => {
     expect(textOf(node)).toContain(
       'reliability.runtime.opsSummary(recovered=0,closed=3,unresolved=3)',
     )
-    expect(textOf(node)).toContain('reliability.runtime.noDeploymentFailures')
+    expect(textOf(node)).not.toContain('reliability.runtime.noDeploymentFailures')
     expect(textOf(node)).toContain('reliability.delivery.noSample')
-    expect(textOf(node)).toContain('not-a-date')
+    const rows = rowTexts(node)
+    expect(rows).toContain('reliability.delivery.pending —')
+    expect(rows.find((row) => row.includes('not-a-date'))).toMatch(/not-a-date.*— —$/u)
     expect(textOf(checks)).toContain('— *')
     expect(textOf(node)).toContain('0%')
     expect(matchingClass(node, 'flb-rel-table-wrap')).toHaveLength(1)
@@ -1437,9 +1445,7 @@ describe('reliability pane', () => {
 
     const improved = renderPane({ data, tab: 'tests' }, [4, 0])
     expect(textOf(improved)).toContain('+2.8 pp')
-    const rows = elementsOf(improved)
-      .filter((element) => element.type === 'tr')
-      .map(textOf)
+    const rows = rowTexts(improved)
     expect(rows).toContain('reliability.compare.gates 100% 90% +10 pp')
     expect(rows).toContain('reliability.compare.crossLayerRatio 6.1% 5% +1.1 pp')
 
@@ -1821,9 +1827,7 @@ describe('per-file coverage', () => {
         { path: 'src/legacy.ts', gaps: [] },
       ],
     })
-    const rows = elementsOf(incomplete)
-      .filter((node) => node.type === 'tr')
-      .map(textOf)
+    const rows = rowTexts(incomplete)
     expect(rows).toContain('src/no-data.ts reliability.coverage.functions — 95% —')
     expect(rows).toContain('src/legacy.ts reliability.coverage.perFileLegacyGap')
     expect(textOf(incomplete)).toContain('reliability.coverage.perFileOmitted(count=1)')

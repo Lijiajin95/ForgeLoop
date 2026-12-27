@@ -467,20 +467,26 @@ function faultInjectionSection(t: Translator, fault: ReliabilityContract.FaultIn
       h(ReliabilityKpi, {
         label: t('reliability.fault.detection'),
         value: percent(fault.detectionRate),
-        note: t('reliability.sample', { count: fault.records }),
+        note:
+          fault.detectionSamples === undefined
+            ? '—'
+            : t('reliability.sample', { count: fault.detectionSamples }),
         tone: fault.detectionRate === null ? 'idle' : 'brand',
       }),
       h(ReliabilityKpi, {
         label: t('reliability.fault.recoveryCorrect'),
         value: percent(fault.recoveryCorrectRate),
-        note: t('reliability.sample', { count: fault.records }),
+        note:
+          fault.recoveryCorrectSamples === undefined
+            ? '—'
+            : t('reliability.sample', { count: fault.recoveryCorrectSamples }),
         tone: fault.recoveryCorrectRate === null ? 'idle' : 'brand',
       }),
       h(ReliabilityKpi, {
         label: t('reliability.fault.duplicateSideEffects'),
         value: collected ? String(fault.duplicateSideEffects) : '—',
         note: t('reliability.sample', { count: fault.records }),
-        tone: collected && fault.duplicateSideEffects === 0 ? 'success' : 'idle',
+        tone: !collected ? 'idle' : fault.duplicateSideEffects === 0 ? 'success' : 'error',
       }),
     ),
     h(

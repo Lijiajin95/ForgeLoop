@@ -229,6 +229,28 @@ describe('Quality snapshot and test scope', () => {
     expect(view.tone('未运行')).toBe('idle')
   })
 
+  it('shows legacy failures, unavailable measurements and omitted files in the test view', () => {
+    const view = panel({
+      coverage: {
+        ...coverage,
+        perFile: {
+          total: 5,
+          passed: 2,
+          omittedFailures: 1,
+          failures: [
+            { path: 'src/no-data.ts', gaps: [{ metric: 'functions', actual: null, target: 95 }] },
+            { path: 'src/legacy.ts', gaps: [] },
+          ],
+        },
+      },
+    })
+    const section = view.section('代码覆盖率')
+    expect(section).toContain('src/no-data.ts · 函数 —')
+    expect(section).not.toContain('—%')
+    expect(section).toContain('src/legacy.ts · 未记录指标缺口')
+    expect(section).toContain('另有 1 个未达标文件未展开')
+  })
+
   it('accepts scores at the threshold and limits a different project to its reported gate types', () => {
     const view = panel(
       {
@@ -650,7 +672,7 @@ describe('Verification evidence and delivery', () => {
     expect(view.tone('1 身份不一致')).toBe('error')
     expect(view.section('验收场景与验证证据')).toContain('身份不符字段: candidate×1')
     expect(view.tone('1 复用疑点数')).toBe('error')
-    expect(view.tone('1 重复副作用次数')).toBe('idle')
+    expect(view.tone('1 重复副作用次数')).toBe('error')
     expect(view.section('测试项、测试范围及度量方法')).toContain('故障注入真实记录导入')
     expect(view.section('测试项、测试范围及度量方法')).not.toContain('交付审计台账')
   })
@@ -745,4 +767,22 @@ describe('Verification evidence and delivery', () => {
     expect(text).toContain('invalid · wrong SHA · invalid.json')
     expect(text).not.toMatch(/NaN|Infinity/)
   })
+})
+
+it('shows only observed counts next to each fault rate and leaves old sample counts unknown', () => {
+  const fault = {
+    ...makeTestMetrics().faultInjection,
+    records: 5,
+    detectionRate: 50,
+    recoveryCorrectRate: 100,
+  }
+  const view = panel(
+    {},
+    { faultInjection: { ...fault, detectionSamples: 2, recoveryCorrectSamples: 3 } },
+  )
+  expect(view.text).toContain('50% 故障检出率 n=2')
+  expect(view.text).toContain('100% 恢复正确率 n=3')
+  const old = panel({}, { faultInjection: fault })
+  expect(old.text).not.toContain('故障检出率 n=5')
+  expect(old.text).not.toContain('恢复正确率 n=5')
 })

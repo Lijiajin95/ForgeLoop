@@ -645,7 +645,7 @@ function reliabilityDeliverySection({ t, report }: ReliabilitySectionProps) {
     samples === 0
       ? t('reliability.delivery.noSample')
       : `P50 ${String(p50)} / P90 ${String(p90)} min（n=${String(samples)}）`
-  const pending = Array.isArray(durations.pending) ? durations.pending.length : 0
+  const pending = Array.isArray(durations.pending) ? durations.pending.length : '—'
   return reliabilitySection({
     title: t('reliability.delivery.title'),
     meta: `asOf ${value.cutoff || '—'}`,
@@ -1400,22 +1400,24 @@ function reliabilityDeploymentFailureChip(failure: unknown) {
 
 function reliabilityRuntimeDeploymentFailuresBlock({ t, report }: ReliabilitySectionProps) {
   const rawFailures: unknown = report.runtime.deploymentFailures
-  const deploymentFailures = reliabilityDeploymentFailureList(rawFailures) ? rawFailures : []
+  const deploymentFailures = reliabilityDeploymentFailureList(rawFailures) ? rawFailures : null
   return reliabilityRuntimeBlock({
     title: t('reliability.runtime.deploymentFailures'),
     top: true,
     children: [
-      deploymentFailures.length === 0
-        ? h(
-            'div',
-            { className: 'flb-rel-rate-note' },
-            t('reliability.runtime.noDeploymentFailures'),
-          )
-        : h(
-            'div',
-            { className: 'flb-rel-budgets' },
-            deploymentFailures.map((failure) => reliabilityDeploymentFailureChip(failure)),
-          ),
+      deploymentFailures === null
+        ? reliabilityNote(t('reliability.value.notCollected'))
+        : deploymentFailures.length === 0
+          ? h(
+              'div',
+              { className: 'flb-rel-rate-note' },
+              t('reliability.runtime.noDeploymentFailures'),
+            )
+          : h(
+              'div',
+              { className: 'flb-rel-budgets' },
+              deploymentFailures.map((failure) => reliabilityDeploymentFailureChip(failure)),
+            ),
     ],
   })
 }
@@ -1489,8 +1491,8 @@ function reliabilitySampleRows(samples: readonly SampleRateView[]) {
     reliabilityRateCell(sample.firstPassVerification),
     reliabilityRateCell(sample.businessReview),
     reliabilityRateCell(sample.deployment),
-    String(sample.failureRounds?.total ?? 0),
-    String(sample.ops?.unresolved ?? 0),
+    String(sample.failureRounds?.total ?? '—'),
+    String(sample.ops?.unresolved ?? '—'),
   ])
 }
 

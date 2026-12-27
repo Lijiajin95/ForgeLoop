@@ -1011,6 +1011,8 @@ declare namespace ReliabilityContract {
     readonly scenarioCoverageRate: number | null
     readonly records: number
     readonly byLevel: Readonly<Record<string, number>>
+    readonly detectionSamples?: number
+    readonly recoveryCorrectSamples?: number
     readonly detectionRate: number | null
     readonly classificationAccuracy: number | null
     readonly recoveryCorrectRate: number | null
