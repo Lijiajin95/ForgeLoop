@@ -72,7 +72,7 @@ const HOOK: Record<string, number> = {
   retry: 41,
 }
 
-const SLOT_COUNT = 42
+const SLOT_COUNT = 43
 
 type SlotSeed = Record<string, unknown>
 
@@ -777,6 +777,46 @@ describe('requirement detail feed', () => {
     })
     expect(calls.some((call) => call.endpoint === 'detail')).toBe(true)
   })
+
+  it.each([
+    { candidateSha256: 'next', verifiedAt: 'earlier', verdict: 'pass', fresh: true },
+    { candidateSha256: 'first', verifiedAt: 'later', verdict: 'block', fresh: true },
+    { candidateSha256: 'first', verifiedAt: 'earlier', verdict: 'pass', fresh: false },
+  ])(
+    'retires a cached verification if the current evidence changes within a plan: %o',
+    async (verification) => {
+      const requirement = makeRequirement({ verification })
+      const board = makeBoard({ requirements: [requirement] })
+      const calls = stubFetch({ board: () => board, detail: () => ({ data: { verification } }) })
+      const initial = render(
+        baseSeed({
+          auto: false,
+          feed: readyFeed(board),
+          selection: { kind: 'requirement', reqId: 'req-1', issueId: '', taskId: '' },
+          overlay: 'detail',
+          requirementDetail: {
+            phase: 'ready',
+            reqId: 'req-1',
+            error: '',
+            data: {
+              verification: {
+                candidateSha256: 'first',
+                verifiedAt: 'earlier',
+                verdict: 'pass',
+                fresh: true,
+              },
+            },
+          },
+        }),
+      )
+      expect(oneType(initial, DetailPane).props['reqDetail']).toMatchObject({ data: null })
+      runEffects()
+      await flushMicrotasks()
+      expect(calls.filter((x) => x.endpoint === 'detail')).toHaveLength(1)
+      const result = oneType(rerender(), DetailPane)
+      expect(result.props['reqDetail']).toMatchObject({ phase: 'ready', data: { verification } })
+    },
+  )
 
   it('does not show the previous requirement revision while its replacement loads', () => {
     const board = makeBoard({ requirements: [makeRequirement({ version: 2 })] })
@@ -1529,6 +1569,27 @@ describe('board actions', () => {
       }),
     )
   }
+
+  it.each(['error', 'success'])(
+    'does not attach an old action %s to a new revision or reload its old search',
+    async (result) => {
+      const prior = pendingPromise<Record<string, unknown>>()
+      const latest = makeBoard({ requirements: [makeRequirement({ version: 2 })] })
+      const calls = stubFetch({ cancel: () => prior.promise, board: () => latest })
+      const initial = actionNode({ appliedQuery: 'old' })
+      invoke(oneType(initial, ActionButtons), 'onAction', 'cancel')
+      setStateOf('appliedQuery', 'new')
+      setStateOf('feed', readyFeed(latest))
+      rerender()
+      if (result === 'error') prior.reject(new Error('previous revision'))
+      else prior.resolve({})
+      await flushMicrotasks()
+      expect(byClass(rerender(), 'flb-card-action-message')).toHaveLength(0)
+      const reloads = calls.filter((x) => x.endpoint === 'board')
+      if (result === 'success') expect(reloads.map((x) => x.body['query'])).toEqual(['new'])
+      else expect(reloads).toHaveLength(0)
+    },
+  )
 
   it('ignores another action while one is busy', () => {
     const calls = stubFetch({})

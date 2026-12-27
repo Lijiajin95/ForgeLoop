@@ -63,6 +63,11 @@ export function filterRequirements(
         issues.some((issue: IssueView) => issue.reqId === requirement.reqId),
     )
   }
+  if (filter === 'clarify')
+    return requirements.filter(
+      (requirement) =>
+        requirement.status === 'awaiting_clarification' && requirement.stopRequested !== true,
+    )
   if (filter === 'draft') {
     return requirements.filter((requirement: RequirementView) => requirement.status === 'draft')
   }

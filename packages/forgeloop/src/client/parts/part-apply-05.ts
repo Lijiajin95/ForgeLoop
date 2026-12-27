@@ -13,7 +13,7 @@ import {
   searchScopeText,
   showsLegacyGateWarnings,
 } from './part-01'
-import { Chip, formatMoment } from './shared'
+import { Chip, formatMoment, hasText } from './shared'
 import {
   BuildStamp,
   REQUIREMENT_TONES,
@@ -49,8 +49,17 @@ function SessionBoard(props: { sessionId: string }) {
     h('style', null, PAGE_CSS),
     renderBoardHeader(controller),
     renderPageNav(controller),
-    renderPageBar(controller),
-    renderPageBody(controller),
+    h(
+      'div',
+      {
+        className:
+          controller.filters.view === 'hierarchy' && controller.filters.mode === 'requirement'
+            ? 'flb-case-shell'
+            : 'flb-view-shell',
+      },
+      renderPageBar(controller),
+      renderPageBody(controller),
+    ),
     renderOverlay(controller),
   )
 }
@@ -203,6 +212,7 @@ function useBoardController(sessionId: string) {
   )
   const product = useProductFeed(read, filters.view, nonces.product)
   const actions = useBoardActions({
+    selected: derived.currentRequirement,
     read,
     sessionId,
     load: feed.load,
@@ -370,7 +380,8 @@ function useBoardNavigation(filters: ReturnType<typeof useBoardFilters>, board: 
     setOverlay(detail ? 'detail' : '')
   }
   const openRequirement = (reqId: string) => select(requirementSelection(reqId), false)
-  const openRequirementDetail = (reqId: string) => select(requirementSelection(reqId), true)
+  const openRequirementDetail = (reqId: string, tab = 'overview') =>
+    select(requirementSelection(reqId), true, tab)
   const openTask = (reqId: string, taskId: string, nextTab: string, row?: AttentionRowView) => {
     const issueId = row?.key ?? ''
     select({ kind: 'task', reqId, taskId, issueId }, true, nextTab)
@@ -422,13 +433,34 @@ function matchesRequirement(
   current: RequirementView | null,
   reqId: string | undefined,
   version?: number,
-  planVersion?: number,
+  planVersion?: number | null,
 ) {
   return (
     current !== null &&
     current.reqId === reqId &&
     (version === undefined || current.version === version) &&
     (planVersion === undefined || current.planVersion === planVersion)
+  )
+}
+
+function verificationKey(verification?: VerificationView) {
+  if (!verification) return ''
+  const { candidateSha256, verifiedAt, verdict, fresh } = verification
+  return JSON.stringify([candidateSha256, verifiedAt, verdict, fresh])
+}
+
+function matchesDetail(
+  detail: DetailStateView,
+  activeRequirement: RequirementView | null,
+  evidence: string,
+) {
+  const detailPlan = detail.data?.latestPlan?.planVersion
+  const revision = detail.data?.requirement
+  const detailVersion = revision?.version ?? detail.data?.versions?.at(-1)?.version
+  return (
+    (detail.phase !== 'ready' || verificationKey(detail.data?.verification) === evidence) &&
+    (!revision || revision.reqId === detail.reqId) &&
+    matchesRequirement(activeRequirement, detail.reqId, detailVersion, detailPlan)
   )
 }
 
@@ -440,24 +472,21 @@ function useRequirementDetail(
   const [detail, setDetail] = ReactRuntime.useState<DetailStateView>(idleRequirementDetail())
   const request = useLatestRead()
   const { reqId, planVersion, version } = activeRequirement ?? {}
-  const detailPlan = detail.data?.latestPlan?.planVersion
-  const revision = detail.data?.requirement
-  const detailVersion = revision?.version ?? detail.data?.versions?.at(-1)?.version
-  const isCurrent =
-    (!revision || revision.reqId === detail.reqId) &&
-    matchesRequirement(activeRequirement, detail.reqId, detailVersion, detailPlan)
+  const evidence = verificationKey(activeRequirement?.verification)
+  const isCurrent = matchesDetail(detail, activeRequirement, evidence)
   ReactRuntime.useEffect(() => {
     if (reqId === undefined || (isCurrent && detail.phase === 'ready')) return
     setDetail({ phase: 'loading', reqId, data: null, error: '' })
     return request(
       (signal) => read.detail({ reqId }, signal),
       ({ data }) => {
-        if (!data) throw new Error(t('detail.error'))
+        if (!data || verificationKey(data.verification) !== evidence)
+          throw new Error(t('detail.error'))
         setDetail({ ...readyPanel(data), reqId })
       },
       (error) => setDetail({ ...errorPanel(null, error), reqId }),
     )
-  }, [reqId, version, planVersion, detailNonce])
+  }, [reqId, version, planVersion, evidence, detailNonce])
   return detail.reqId === '' || isCurrent ? detail : idleRequirementDetail()
 }
 
@@ -716,6 +745,7 @@ function useProductFeed(read: Reader, view: string, productNonce: number) {
 }
 
 type BoardActionsInput = {
+  selected: RequirementView | null
   read: Reader
   sessionId: string
   load: () => void
@@ -727,17 +757,23 @@ function useBoardActions(input: BoardActionsInput) {
   const { read, sessionId, load, bumpDetail, bumpTask } = input
   const [action, setAction] = ReactRuntime.useState({ busy: '', message: '' })
   const [retry, setRetry] = ReactRuntime.useState({ key: '', busy: false, message: '' })
+  const active = ReactRuntime.useRef<{ source: RequirementView | null; load: () => void }>({
+    source: null,
+    load,
+  })
+  active.current.load = load
   const runAction = (requirement: RequirementView, endpoint: string) => {
     if (action.busy) return
     if (endpoint === 'stop' && !confirmDialog(t('action.stopConfirm'), true)) return
     const body = actionRequest(t, requirement, endpoint, sessionId)
+    active.current.source = requirement
     setAction({ busy: endpoint, message: '' })
     read
       .read(endpoint, body)
       .then(() => {
         const key = actionSuccessKey(endpoint)
         setAction({ busy: '', message: t(`action.${key}`) })
-        load()
+        active.current.load()
         bumpDetail()
       })
       .catch((error: unknown) => {
@@ -757,7 +793,7 @@ function useBoardActions(input: BoardActionsInput) {
       })
       .then(() => {
         setRetry({ key, busy: false, message: t('task.retryQueued') })
-        load()
+        active.current.load()
         bumpDetail()
         bumpTask()
       })
@@ -765,7 +801,10 @@ function useBoardActions(input: BoardActionsInput) {
         setRetry({ key, busy: false, message: messageOf(error) })
       })
   }
-  return { action, retry, runAction, retryTask }
+  const source = active.current.source
+  const visible =
+    !source || matchesRequirement(input.selected, source.reqId, source.version, source.planVersion)
+  return { action: visible ? action : { ...action, message: '' }, retry, runAction, retryTask }
 }
 
 function selectedWork(
@@ -901,12 +940,13 @@ function renderPageNav(c: BoardController) {
     c.filters.setView(next)
     c.navigation.setOverlay('')
   }
+  const dismissMenu = (menu: HTMLDetailsElement) => {
+    menu.open = false
+    menu.querySelector('summary')?.focus()
+  }
   const openProjectPage = (page: string) => (event: React.MouseEvent<HTMLButtonElement>) => {
     const menu = event.currentTarget.closest('details')
-    if (menu) {
-      menu.open = false
-      menu.querySelector('summary')?.focus()
-    }
+    if (menu) dismissMenu(menu)
     openPage(page)
   }
   return h(
@@ -927,7 +967,12 @@ function renderPageNav(c: BoardController) {
     ),
     h(
       'details',
-      { className: 'flb-project-menu' },
+      {
+        className: 'flb-project-menu',
+        onKeyDown: (event: React.KeyboardEvent<HTMLDetailsElement>) => {
+          if (event.key === 'Escape') dismissMenu(event.currentTarget)
+        },
+      },
       h('summary', null, t('nav.projectMaterials')),
       h(
         'nav',
@@ -973,15 +1018,98 @@ function renderPageBar(c: BoardController) {
     'div',
     { className: 'flb-pagebar' },
     view === 'hierarchy' ? renderRequirementScope(c) : null,
-    requirementMode ? renderRequirementPicker(c) : null,
     requirementMode ? renderSearchBox(c) : null,
     requirementMode ? renderFilterToolbar(c.filters.filter, c.filters.setFilter) : null,
     c.query.query && requirementMode
       ? renderSearchMeta(c.board, c.query.query, c.derived.requirements.length)
       : null,
+    requirementMode
+      ? renderRequirementSelect(
+          c.derived.currentRequirement,
+          c.derived.visible,
+          c.navigation.openRequirement,
+        )
+      : null,
+    requirementMode ? renderRequirementList(c) : null,
     isReliabilityPage(view)
       ? renderReliabilityWindowBar(c.reliability.windowKey, c.reliability.setWindowKey)
       : null,
+  )
+}
+
+function caseSummary(current: RequirementView, issues: readonly IssueView[]) {
+  if (current.stopRequested === true) return { tone: 'warn', text: t('wb.stopRequested') }
+  switch (current.status) {
+    case 'analysis_failed':
+      return { tone: 'error', text: t('stage.product.failed'), note: t('brief.ownerUnknown') }
+    case 'awaiting_clarification':
+      return { tone: 'warn', text: t('stage.product.clarify'), note: t('detail.clarificationHint') }
+    case 'blocked': {
+      const verified =
+        current.verification?.fresh === true && current.verification.verdict === 'pass'
+      const blocker = issues.find((issue) => issue.kind === 'blocked')
+      return {
+        tone: 'error',
+        text: t(verified ? 'brief.verifiedBlocked' : 'focus.blocked'),
+        note: [blocker?.title ?? current.blockedReason, t('brief.ownerUnknown')]
+          .filter(Boolean)
+          .join(' · '),
+      }
+    }
+    case 'committed':
+      return { tone: 'idle', text: t('brief.commitOnly') }
+    default:
+      return null
+  }
+}
+
+function renderBrief(c: BoardController, current: RequirementView) {
+  const summary = caseSummary(current, c.derived.stage.issues)
+  return h(
+    'section',
+    { className: 'flb-brief', 'data-tone': summary?.tone },
+    h(
+      'div',
+      { className: 'flb-case-title' },
+      h('span', { className: 'flb-muted' }, current.reqId, ' · V', String(current.version)),
+      h('h2', null, hasText(current.title) ? current.title : current.reqId),
+      showsLegacyGateWarnings(current.status)
+        ? renderRequirementGateStatus(current)
+        : h('span', { className: 'flb-muted' }, statusLabel(t, current.status)),
+    ),
+    summary
+      ? h(
+          'div',
+          { className: 'flb-reason' },
+          h('strong', null, summary.text),
+          hasText(summary.note) ? h('span', null, summary.note) : null,
+        )
+      : renderRequirementFocus(current),
+    simpleButton('flb-checks-link', t('brief.evidence'), () =>
+      c.navigation.openRequirementDetail(current.reqId, 'tests'),
+    ),
+  )
+}
+
+function renderRequirementList(c: BoardController) {
+  const { currentRequirement, visible } = c.derived
+  return h(
+    'nav',
+    { className: 'flb-req-list', 'aria-label': t('selector.label') },
+    visible.map((req) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          key: req.reqId,
+          className: 'flb-req-item',
+          'aria-current': req.reqId === currentRequirement?.reqId ? 'true' : undefined,
+          onClick: () => c.navigation.openRequirement(req.reqId),
+        },
+        h('span', null, hasText(req.title) ? req.title : req.reqId),
+        h('small', null, req.reqId, ' · ', statusLabel(t, req.status)),
+      ),
+    ),
   )
 }
 
@@ -991,9 +1119,7 @@ function renderRequirementPicker(c: BoardController) {
   return h(
     'div',
     { className: 'flb-reqpick' },
-    renderRequirementSelect(current, c.derived.visible, c.navigation.openRequirement),
-    renderRequirementGateStatus(current),
-    renderRequirementFocus(current),
+
     renderRequirementDetailButton(current, c.navigation.openRequirementDetail),
     current && actions.some((action) => STAGE_ACTIONS.has(action))
       ? h(
@@ -1123,7 +1249,7 @@ function renderFilterToolbar(filter: string, setFilter: (value: string) => void)
   return h(
     'div',
     { className: 'flb-toolbar' },
-    ['all', 'active', 'attention', 'draft'].map((key) =>
+    ['all', 'active', 'attention', 'clarify', 'draft'].map((key) =>
       pressedButton({
         key,
         label: t(`filter.requirement.${key}`),
@@ -1181,6 +1307,16 @@ function renderPageBody(c: BoardController) {
           { className: 'flb-error', role: 'alert' },
           c.error,
           simpleButton('flb-card-action', t('page.retry'), c.load),
+        )
+      : null,
+    c.filters.view === 'hierarchy' &&
+      c.filters.mode === 'requirement' &&
+      c.derived.currentRequirement
+      ? h(
+          'div',
+          { className: 'flb-current' },
+          renderBrief(c, c.derived.currentRequirement),
+          renderRequirementPicker(c),
         )
       : null,
     renderBodyContent(c),

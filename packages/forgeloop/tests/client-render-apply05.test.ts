@@ -75,7 +75,7 @@ const HOOK: Record<string, number> = {
   retry: 41,
 }
 
-const SLOT_COUNT = 42
+const SLOT_COUNT = 43
 
 type SlotSeed = Record<string, unknown>
 
@@ -589,7 +589,7 @@ function assertLoadedBoardSearch(node: unknown): void {
   const meta = oneClass(node, 'flb-search-meta')
   expect(textOf(meta)).toContain('search.results(query=运维,count=1')
   expect(textOf(meta)).toContain('search.truncated(limit=50)')
-  expect(matchingToolbarPressed(node)).toEqual([true, false, false, false])
+  expect(matchingToolbarPressed(node)).toEqual([true, false, false, false, false])
   invoke(buttonByText(oneClass(node, 'flb-toolbar'), 'filter.requirement.draft'), 'onClick')
   expect(stateOf('filter')).toBe('draft')
 }
@@ -656,6 +656,7 @@ describe('board shell', () => {
       'filter.requirement.all',
       'filter.requirement.active',
       'filter.requirement.attention',
+      'filter.requirement.clarify',
       'filter.requirement.draft',
     ])
     expect(textOf(oneClass(node, 'flb-search'))).toContain('⌕')
@@ -768,6 +769,105 @@ describe('board shell', () => {
 function matchingToolbarPressed(node: unknown): boolean[] {
   return byClass(node, 'flb-filter').map((item) => item.props['aria-pressed'] === true)
 }
+
+describe('requirement workbench handoff', () => {
+  it('separates clarification from technical blockers and pending stops', () => {
+    const req = makeRequirement({
+      reqId: 'waiting',
+      title: '需要确认口径',
+      status: 'awaiting_clarification',
+    })
+    const board = makeBoard({
+      requirements: [
+        makeRequirement({ status: 'blocked' }),
+        makeRequirement({
+          reqId: 'stopped',
+          status: 'awaiting_clarification',
+          stopRequested: true,
+        }),
+        makeRequirement({ reqId: 'failed', status: 'analysis_failed' }),
+        req,
+      ],
+    })
+    const node = render(baseSeed({ feed: readyFeed(board) }))
+    invoke(buttonByText(node, 'filter.requirement.clarify'), 'onClick')
+    const filtered = rerender()
+    const choice = oneClass(filtered, 'flb-req-item')
+    expect(textOf(choice)).toContain('需要确认口径')
+    invoke(choice, 'onClick')
+    expect(stateOf('selection')).toMatchObject({ kind: 'requirement', reqId: 'waiting' })
+    const selected = rerender()
+    expect(textOf(oneClass(selected, 'flb-brief'))).toContain('detail.clarificationHint')
+    expect(textOf(oneClass(selected, 'flb-brief'))).not.toContain('focus.blocked')
+    expect(oneType(selected, StageBoard).props['requirement']).toEqual(req)
+  })
+
+  it.each([true, false, undefined])(
+    'keeps the current blocker distinct from a verification verdict with freshness %s',
+    (fresh) => {
+      const current = makeRequirement({
+        status: 'blocked',
+        version: 2,
+        verification: { verdict: 'pass', fresh },
+      })
+      const feed = readyFeed(
+        makeBoard({
+          requirements: [current],
+          issues: [
+            makeIssue({ kind: 'blocked', reqId: 'another', title: 'wrong requirement' }),
+            makeIssue({ kind: 'blocked', title: '提交发现循环依赖' }),
+          ],
+        }),
+      )
+      const node = render(baseSeed({ feed }))
+      const brief = textOf(oneClass(node, 'flb-brief'))
+      expect(brief).toContain('提交发现循环依赖')
+      expect(brief).not.toContain('wrong requirement')
+      expect(brief).toContain('brief.ownerUnknown')
+      expect(brief.includes('brief.verifiedBlocked')).toBe(fresh === true)
+      invoke(buttonByText(node, 'brief.evidence'), 'onClick')
+      const detail = oneType(rerender(), DetailPane)
+      expect(detail.props['requirement']).toEqual(current)
+      expect(detail.props['tab']).toBe('tests')
+    },
+  )
+
+  it.each([
+    ['analysis_failed', 'stage.product.failed'],
+    ['committed', 'brief.commitOnly'],
+    ['blocked', 'brief.ownerUnknown'],
+  ])('shows conservative guidance for %s', (status, expected) => {
+    const feed = readyFeed(makeBoard({ requirements: [makeRequirement({ status })] }))
+    const content = textOf(oneClass(render(baseSeed({ feed })), 'flb-brief'))
+    expect(content).toContain(expected)
+    expect(content).not.toContain('detail.clarificationHint')
+  })
+
+  it('shows a stop as pending even with a previous blocker and never requests input there', () => {
+    const feed = readyFeed(
+      makeBoard({
+        requirements: [makeRequirement({ status: 'blocked', stopRequested: true })],
+        issues: [makeIssue({ kind: 'blocked', title: 'previous event' })],
+      }),
+    )
+    const content = textOf(oneClass(render(baseSeed({ feed })), 'flb-brief'))
+    expect(content).toContain('wb.stopRequested')
+    expect(content).not.toContain('previous event')
+    expect(content).not.toContain('detail.clarificationHint')
+  })
+
+  it('returns Escape focus to the project menu without consuming navigation keys', () => {
+    const node = render(baseSeed({}))
+    const menu = oneClass(node, 'flb-project-menu')
+    const focus = vi.fn()
+    const currentTarget = { open: true, querySelector: () => ({ focus }) }
+    invoke(menu, 'onKeyDown', { key: 'Tab', currentTarget })
+    expect(currentTarget.open).toBe(true)
+    invoke(menu, 'onKeyDown', { key: 'Escape', currentTarget })
+    expect(currentTarget.open).toBe(false)
+    expect(focus).toHaveBeenCalledOnce()
+  })
+})
 
 describe('primary navigation and project materials', () => {
   it('opens architecture and project materials without losing the selected requirement', () => {

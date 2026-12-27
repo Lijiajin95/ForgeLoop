@@ -68,7 +68,7 @@ const HOOK: Record<string, number> = {
   retry: 41,
 }
 
-const SLOT_COUNT = 42
+const SLOT_COUNT = 43
 
 type SlotSeed = Record<string, unknown>
 
