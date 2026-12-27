@@ -198,6 +198,23 @@ async function gitPathTimes(projectPath: string, limit: number): Promise<Map<str
   return times
 }
 
+function boundedExcerpt(text: string, limit: number, ref: string, skipped: string[]) {
+  const safe = redactSecrets(text)
+  if (Buffer.byteLength(safe) <= limit) return { text: safe, truncated: false }
+  const bytes = Buffer.alloc(Math.max(0, limit))
+  const length = bytes.write(safe)
+  if (!length) {
+    skipped.push(`字节预算不足，跳过：${ref}`)
+    return undefined
+  }
+  return { text: bytes.toString('utf8', 0, length), truncated: true }
+}
+
+function lineRange(excerpt: { text: string; truncated: boolean }): string {
+  const lines = excerpt.text.split('\n').length - Number(excerpt.text.endsWith('\n'))
+  return `L1-L${lines}${excerpt.truncated ? '（截断）' : ''}`
+}
+
 function collectDocuments(input: {
   projectPath: string
   recordsRoot?: string | undefined
@@ -224,21 +241,26 @@ function collectDocuments(input: {
       input.skipped.push(`跳过无法读取或过大的文档：${relativePath}`)
       continue
     }
-    const heading = text.split(/\r?\n/).find((line) => line.startsWith('#'))
+    const excerpt = boundedExcerpt(text, input.bytes, relativePath, input.skipped)
+    if (!excerpt) continue
+    const heading =
+      excerpt.text
+        .split(/\r?\n/)
+        .find((line) => line.startsWith('#'))
+        ?.replace(/^#+\s*/, '')
+        .trim()
+        .slice(0, 120) ?? ''
+    const locator = excerpt.truncated
+      ? [heading, lineRange(excerpt)].filter(Boolean).join(' · ')
+      : heading || '全文'
     materials.push(
       withEvidenceId({
         kind: 'doc',
         ref: relativePath,
-        locator:
-          heading !== undefined
-            ? heading
-                .replace(/^#+\s*/, '')
-                .trim()
-                .slice(0, 120)
-            : '全文',
+        locator,
         time: input.times.get(relativePath) ?? '',
         digest: digestOf(text),
-        text: redactSecrets(text.slice(0, input.bytes)),
+        text: excerpt.text,
       }),
     )
   }
@@ -395,13 +417,6 @@ function rankedSources(files: string[], times: Map<string, string>, hints: Sourc
   return selected.concat(fallback)
 }
 
-function sourceExcerpt(text: string, limit: number): string {
-  return Buffer.from(redactSecrets(text))
-    .subarray(0, limit)
-    .toString('utf8')
-    .replace(/\uFFFD$/u, '')
-}
-
 function collectSource(input: {
   hints?: SourceHints | undefined
   recordsRoot?: string | undefined
@@ -431,15 +446,16 @@ function collectSource(input: {
       input.skipped.push(`跳过无法读取或过大的源码：${relativePath}`)
       continue
     }
-    const lines = text.split(/\r?\n/).length
+    const excerpt = boundedExcerpt(text, input.bytes, relativePath, input.skipped)
+    if (!excerpt) continue
     materials.push(
       withEvidenceId({
         kind: 'source',
         ref: relativePath,
-        locator: `L1-L${lines}`,
+        locator: lineRange(excerpt),
         time: input.times.get(relativePath) ?? '',
         digest: digestOf(text),
-        text: sourceExcerpt(text, input.bytes),
+        text: excerpt.text,
       }),
     )
   }

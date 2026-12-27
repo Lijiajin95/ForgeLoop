@@ -1067,6 +1067,7 @@ CREATE TABLE IF NOT EXISTS library_rebuilds (
   started_at TEXT NOT NULL,
   finished_at TEXT NOT NULL DEFAULT '',
   report_path TEXT NOT NULL DEFAULT '',
+  checkpoint_json TEXT NOT NULL DEFAULT '',
   published_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS library_rebuilds_by_project ON library_rebuilds (project, started_at);
@@ -1161,6 +1162,7 @@ export class Database {
         'diff_files_json',
         "TEXT NOT NULL DEFAULT '[]'",
       )
+      ensureColumn(handle, 'library_rebuilds', 'checkpoint_json', "TEXT NOT NULL DEFAULT ''")
       ensureColumn(handle, 'library_rebuilds', 'pid', 'INTEGER NOT NULL DEFAULT 0')
       ensureColumn(handle, 'library_rebuilds', 'batch_log_json', "TEXT NOT NULL DEFAULT '[]'")
       ensureColumn(handle, 'dev_sessions', 'session_kind', "TEXT NOT NULL DEFAULT 'legacy'")

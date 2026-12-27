@@ -1,5 +1,10 @@
 import { architectureZh } from './architecture-history'
 export const proposalEn = {
+  'product.rebuild.history': 'Rebuild history',
+  'product.rebuild.resume': 'Resume rebuild',
+  'product.rebuild.partial': 'Partially complete. Published {published} drafts. {error}',
+  'product.rebuild.batchErrors': '{failed} of {total} batches failed',
+  'product.rebuild.coverage': 'Processed {done} of {total} materials, {remaining} left',
   'product.export': 'Download Markdown',
   'product.proposal.title': 'Proposed changes',
   'product.proposal.stale': 'Potentially obsolete',
@@ -744,6 +749,11 @@ export const workbenchZh = {
   'product.proposal.done': '已确认',
   'product.proposal.baseline': '基线 {total} 条，缺失 {missing} 条。已处理材料 {done}/{count}',
   'product.rebuild.start': '重建需求库',
+  'product.rebuild.history': '重建记录',
+  'product.rebuild.resume': '继续处理',
+  'product.rebuild.partial': '部分完成，发布 {published} 条草稿。{error}',
+  'product.rebuild.batchErrors': '{failed}/{total} 个批次失败',
+  'product.rebuild.coverage': '已处理 {done}/{total} 份材料，剩余 {remaining} 份',
   'product.rebuild.starting': '正在启动重建…',
   'product.rebuild.progress': '重建中：{stage} · 批次 {done}/{total} · 材料 {materials}',
   'product.rebuild.done': '已重建 {published} 条草案；冲突 {conflicts}，未决 {unresolved}',

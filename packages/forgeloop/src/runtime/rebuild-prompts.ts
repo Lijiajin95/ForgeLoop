@@ -1,4 +1,4 @@
-export const LIBRARY_REBUILD_PROMPT_VERSION = 'library-rebuild-v3'
+export const LIBRARY_REBUILD_PROMPT_VERSION = 'library-rebuild-v4'
 
 export interface LibraryRebuildPromptInput {
   readonly materials: ReadonlyArray<{
@@ -81,6 +81,7 @@ ${input.taxonomyText === undefined || input.taxonomyText === '' ? '（尚无分�
 }
 
 规则：
+- 业务规则与验收条件只写证据直接支持的结论。不能从一个条件下的限制推断其他条件下一定允许，也不能反推逆命题。未确定的边界写入 gaps，不得同时写成已知验收结果。候选 id 最多 64 个字符。
 - 每条候选只描述一条可独立复核的业务规则或目标；证据不足时输出 {"candidates": []}，不要编造。
 - 每条候选至少引用一条上面列出的证据：每条证据仅含两个字段，evidence_id 必须对应本批材料，excerpt 必须逐字摘自该材料正文。没有可核对证据时输出空候选，不要用推测补位。验收至少一条且是用户可观察的结果。
 - 用产品需求说明的表达：业务目标、角色、触发、预期行为、规则、例外与边界、可观察验收；不要写要改哪个文件、用什么库、怎么实现。

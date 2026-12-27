@@ -33,6 +33,9 @@ describe('library rebuild prompt', () => {
     expect(text).toContain('代码是当前事实')
     expect(text).toContain('文档是意图')
     expect(text).toContain('沿用原条目 id')
+    expect(text).toContain('不能反推逆命题')
+    expect(text).toContain('未确定的边界写入 gaps')
+    expect(text).toContain('id 最多 64 个字符')
     expect(text).not.toContain('同主题规则发生变化时用新的 id')
 
     expect(text).toContain('ref: docs/order.md')
@@ -43,7 +46,7 @@ describe('library rebuild prompt', () => {
     expect(text).not.toContain('"locator":')
     expect(text).not.toContain('"ref":')
     expect(text).not.toContain('"digest":')
-    expect(LIBRARY_REBUILD_PROMPT_VERSION).toBe('library-rebuild-v3')
+    expect(LIBRARY_REBUILD_PROMPT_VERSION).toBe('library-rebuild-v4')
   })
 
   it('renders placeholders when there are no materials or library entries', () => {

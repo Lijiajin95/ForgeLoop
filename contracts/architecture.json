@@ -93,7 +93,8 @@
       "versions": "<recordsRoot>/library/entries/<id>/",
       "snapshots": "<recordsRoot>/state/",
       "backup_cli": "packages/forgeloop/lib/cli/document-backup.js"
-    }
+    },
+    "library_rebuild_checkpoint": "library_rebuilds.checkpoint_json"
   },
   "model_surface": {
     "prefix": "forgeloop_"

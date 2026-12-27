@@ -323,6 +323,11 @@ const labels: Record<string, string> = {
   'product.loading': '加载中',
   'overlay.close': '关闭',
   'product.rebuild.start': '开始重建',
+  'product.rebuild.history': '重建记录',
+  'product.rebuild.resume': '继续处理',
+  'product.rebuild.partial': '部分完成，发布 {published} 条。{error}',
+  'product.rebuild.coverage': '已处理 {done}/{total} 份材料，剩余 {remaining} 份',
+  'product.rebuild.batchErrors': '{failed}/{total} 个批次失败',
   'product.rebuild.starting': '重建启动中',
   'product.rebuild.cancel': '取消重建',
   'product.rebuild.confirm': '确认草稿',
@@ -715,7 +720,8 @@ interface DataSpec {
   taxonomy?: { nodes?: TopicSpec[] }
   warnings?: string[]
   proposals?: Array<Record<string, unknown>>
-  rebuild?: { mergeSuggestions?: Array<Record<string, unknown>> }
+  rebuild?: { runId?: string; mergeSuggestions?: Array<Record<string, unknown>> }
+  rebuildRuns?: Array<Record<string, unknown>>
 }
 
 interface ReaderCall {
@@ -1211,6 +1217,116 @@ describe('client product pane', () => {
     expect(done).toHaveBeenCalledTimes(1)
   })
 
+  it('reviews a previous partial rebuild without writes and resumes its remaining materials', async () => {
+    const latest = doneStatus({ runId: 'current', published: 7, remainingMaterials: 15 })
+    const previous = doneStatus({
+      runId: 'prior',
+      startedAt: '2026-12-11T02:45:29.496Z',
+      published: 2,
+      error: '索引写入失败',
+      processedMaterials: 3,
+      totalMaterials: 20,
+      remainingMaterials: 17,
+      resumable: true,
+      batchLogJson: JSON.stringify([{ index: 1, status: 'failed', error: '缺少原文' }]),
+    })
+    const reader = createReader({
+      libraryRebuildStatus: (call) =>
+        call.index === 0 ? latest : doneStatus({ runId: 'continued', published: 1 }),
+      libraryRebuildRun: () => ({ runId: 'continued', status: 'queued' }),
+    })
+    const pane = mountPane({
+      reader,
+      data: {
+        ...productData(),
+        rebuildRuns: [latest, previous],
+        rebuild: { ...productData().rebuild, runId: 'current' },
+      },
+    })
+    await settle()
+    const selector = must(selectsIn(headerOf(pane))[0], '缺少重建记录')
+    expect(selector.props['aria-label']).toBe('重建记录')
+    expect(selector.props['value']).toBe('current')
+    expect(textOf(pane.tree)).toContain('标题相近')
+    expect(textOf(headerOf(pane))).not.toContain('继续处理')
+    change(selector, 'prior')
+    await settle()
+    expect(textOf(headerOf(pane))).toContain('部分完成，发布 2 条。索引写入失败')
+    expect(textOf(headerOf(pane))).toContain('已处理 3/20 份材料，剩余 17 份')
+    expect(textOf(headerOf(pane))).toContain('批次 1 失败：缺少原文')
+    expect(textOf(pane.tree)).not.toContain('标题相近')
+    expect(reader.calls.every((call) => call.method === 'libraryRebuildStatus')).toBe(true)
+    click(buttonWithText(headerOf(pane), '继续处理'))
+    await settle()
+    expect(
+      reader.calls.filter((call) => call.method === 'libraryRebuildRun').map((call) => call.body),
+    ).toEqual([{ resumeFrom: 'prior' }])
+    expect(textOf(headerOf(pane))).toContain('重建完成：发布 1')
+    expect(textOf(headerOf(pane))).not.toContain('缺少原文')
+  })
+
+  it('keeps cancellation bound to the active rebuild even when reviewing older batches', async () => {
+    const live = {
+      runId: 'active',
+      status: 'running',
+      stage: 'collect',
+      batches: 4,
+      batchesDone: 1,
+    }
+    const before = doneStatus({ runId: 'before', published: 1, resumable: true, error: '历史错误' })
+    const next = deferred()
+    const reader = createReader({
+      libraryRebuildStatus: (call) => (call.index === 0 ? live : next.promise),
+    })
+    const pane = mountPane({ reader, data: { rebuildRuns: [live, before] } })
+    await settle()
+    change(must(selectsIn(headerOf(pane))[0], '缺少重建记录'), 'before')
+    next.resolve({ ...live, batchesDone: 2 })
+    await settle()
+    expect(textOf(headerOf(pane))).toContain('历史错误')
+    expect(textOf(headerOf(pane))).toContain('采集：完成 2/4')
+    expect(textOf(headerOf(pane))).not.toContain('继续处理')
+    expect(textOf(headerOf(pane))).not.toContain('确认草稿')
+    click(buttonWithText(headerOf(pane), '取消重建'))
+    expect(reader.calls.at(-1)?.body).toEqual({ runId: 'active' })
+    change(must(selectsIn(headerOf(pane))[0], '缺少重建记录'), 'active')
+    expect(textOf(headerOf(pane))).not.toContain('历史错误')
+  })
+
+  it('shows recorded batch failures on old completed runs and never infers permission to resume', async () => {
+    const old = doneStatus({
+      batchLogJson: JSON.stringify([{ index: 1, status: 'failed', error: '无法启动' }]),
+    })
+    const reader = createReader({ libraryRebuildStatus: () => old })
+    const pane = mountPane({ reader, data: { rebuildRuns: [old] } })
+    await settle()
+    expect(textOf(headerOf(pane))).toContain('1/1 个批次失败')
+    expect(textOf(headerOf(pane))).not.toContain('重建完成')
+    expect(textOf(headerOf(pane))).not.toContain('继续处理')
+  })
+
+  it('ignores a late initial status after resuming an interrupted run', async () => {
+    const late = deferred()
+    const old = { runId: 'stopped', status: 'failed', error: '中断', resumable: true }
+    const reader = createReader({
+      libraryRebuildStatus: (call) =>
+        call.index === 0 ? late.promise : doneStatus({ runId: 'new', published: 4 }),
+      libraryRebuildRun: () => ({ runId: 'new', status: 'queued' }),
+    })
+    const pane = mountPane({ reader, data: { rebuildRuns: [old] } })
+    click(buttonWithText(headerOf(pane), '继续处理'))
+    await settle()
+    late.resolve(old)
+    await settle()
+    expect(textOf(headerOf(pane))).toContain('重建完成：发布 4')
+    expect(textOf(headerOf(pane))).not.toContain('中断')
+    expect(reader.calls.find((call) => call.method === 'libraryRebuildRun')?.body).toEqual({
+      resumeFrom: 'stopped',
+    })
+  })
+})
+
+describe('client product rebuild actions', () => {
   it('confirms drafts and reports confirmed and skipped counts', async () => {
     const rebuilds: string[] = []
     const reader = createReader({

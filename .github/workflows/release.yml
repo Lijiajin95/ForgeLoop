@@ -44,6 +44,7 @@ jobs:
       - run: just format
       - run: just sbom
       - run: just package
+      - run: just verify-image-build
       - name: Install and verify the candidate without a model
         shell: bash
         run: |
