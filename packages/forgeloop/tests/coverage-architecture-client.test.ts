@@ -190,6 +190,78 @@ const delivery = {
 }
 
 describe('Delivery costs by intake window', () => {
+  it.each([en, zh])(
+    'shows the precise execution tree and never fills a missing baseline with zero (%#)',
+    async (t) => {
+      const baselines = [
+        {
+          planVersion: 2,
+          requirementVersion: 1,
+          status: 'measured',
+          measuredAt: at,
+          baselineCommit: first,
+          snapshotCommit: head,
+          baselineTree: first,
+          snapshotTree: last,
+          modules: 2,
+          edges: 1,
+          reachablePairs: 3,
+          propagationCost: 0.75,
+          taskIds: ['check1'],
+          candidateIds: [last],
+          commitShas: [head],
+          policySha256: head,
+          checkerSha256: head,
+          measurementSha256: first,
+        },
+        {
+          planVersion: 3,
+          requirementVersion: 1,
+          status: 'unavailable',
+          reason: 'missing-git-tree',
+          baselineCommit: last,
+          snapshotCommit: head,
+          propagationCost: null,
+        },
+        {
+          planVersion: 4,
+          requirementVersion: 1,
+          status: 'unavailable',
+          reason: 'baseline-not-captured',
+        },
+      ]
+      const read = vi.fn<Reader['read']>().mockResolvedValue({
+        items: [{ id: 'REQ-5', status: 'delivered', createdAt: at, baselines }],
+      })
+      const withReaderForTest = withReader(read)
+      const view = mount(() =>
+        ArchitectureDelivery({
+          reader: withReaderForTest,
+          t,
+          window: 'all',
+          revision: 'test',
+          onOpen: vi.fn(),
+        }),
+      )
+      view.toggle(true)
+      const text = await view.advance()
+      expect(text).toContain('PC 75.00%')
+      expect(text).toContain('check1')
+      expect(text).toContain(
+        t === zh ? '执行快照与基线源码不同' : 'Execution tree differs from baseline',
+      )
+      expect(text).toContain(t === zh ? '缺少 Git 源码树' : 'Git tree missing')
+      expect(text).toContain(t === zh ? '历史记录未采集基线' : 'No baseline in archive')
+      expect(text).not.toContain('PC 0.00%')
+      expect(text).not.toContain(first)
+      expect(
+        view.elements.some(
+          (e) => e.tag === 'code' && e.props['title'] === first && e.text === 'aaaaaaaa',
+        ),
+      ).toBe(true)
+    },
+  )
+
   it.each([en, zh])('loads on expansion and links reviews to their own attempt (%#)', async (t) => {
     const read = vi.fn<Reader['read']>().mockResolvedValue(delivery)
     const reader = withReader(read)
@@ -801,4 +873,366 @@ describe('Selected architecture snapshot', () => {
     const snapshot = detail()
     expect(ArchitectureP1Section({ t: en, view: snapshot, selected: first })).toBeNull()
   })
+})
+
+describe('Mainline measurement progress', () => {
+  const snapshot = { head, total: 90, complete: 73, updatedAt: at }
+  it.each([zh, en])('keeps mainline progress independent of the selected commit (%#)', (t) => {
+    const isZh = t === zh
+    let architectureSync: ReliabilityContract.ArchitectureSyncView | undefined
+    const points = [point(first), point(last)]
+    const view = mount(() => ArchitectureHistory({ t, points, architectureSync }))
+    expect(view.elements.some((row) => row.props['data-architecture-sync'] !== undefined)).toBe(
+      false,
+    )
+    view.change(view.find('select'), first)
+    architectureSync = {
+      ...snapshot,
+      state: 'history',
+      elapsedMs: 12500,
+      cacheHits: 3,
+      cacheTotal: 4,
+      lastSuccessAt: at,
+    }
+    view.refresh()
+    const row = view.attr('data-architecture-sync', 'history')
+    expect(row.props['role']).toBe('status')
+    expect(row.text).toContain(isZh ? '主线 cccccccc' : 'Mainline cccccccc')
+    expect(row.text).not.toContain(head)
+    expect(view.find('code', 'cccccccc').props['title']).toBe(head)
+    expect(row.text).toContain(isZh ? '计算历史窗口' : 'Computing history')
+    expect(row.text).toContain(isZh ? '最近 90 次提交' : 'Last 90 commits')
+    expect(row.text).toContain(isZh ? '完整 73/90' : 'Complete 73/90')
+    expect(row.text).toContain(isZh ? '待补 17' : 'Pending 17')
+    expect(row.text).toContain(isZh ? '耗时 12.5 秒' : 'Elapsed 12.5 s')
+    expect(row.text).toContain(isZh ? '快照缓存命中 3/4' : 'Snapshot cache hits 3/4')
+    expect(row.text).toContain('75%')
+    expect(row.text).toContain(isZh ? '上次成功' : 'Last success')
+    expect(view.find('select').props['value']).toBe(first)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it.each([zh, en])(
+    'shows retries before any commit is measured and clears errors on recovery (%#)',
+    (t) => {
+      const isZh = t === zh
+      const nextAt = '2026-12-01T12:02:00Z'
+      let architectureSync: ReliabilityContract.ArchitectureSyncView = {
+        ...snapshot,
+        state: 'failed',
+        complete: 0,
+        cacheHits: 0,
+        cacheTotal: 0,
+        error: 'storage busy ' + head,
+        nextAt,
+        startedAt: '2026-12-01T11:58:57Z',
+      }
+      const view = mount(() => ArchitectureHistory({ t, points: [], architectureSync }))
+      const failure = view.attr('data-architecture-sync', 'failed').text
+      expect(failure).toContain(isZh ? '采集失败' : 'Collection failed')
+      expect(failure).toContain(isZh ? '下次重试' : 'Next retry')
+      expect(failure).toContain(new Date(nextAt).toLocaleString())
+      expect(failure).toContain('storage busy cccccccc')
+      expect(failure).not.toContain(head)
+      expect(failure).toContain(isZh ? '1 分 3 秒' : '1 min 3 s')
+      expect(failure).not.toContain('%')
+      for (const state of ['queued', 'scan', 'publish', 'ready'] as const) {
+        architectureSync = { ...snapshot, state, complete: state === 'ready' ? 90 : 73 }
+        view.refresh()
+        const row = view.attr('data-architecture-sync', state)
+        expect(row.text).not.toContain('storage busy')
+        expect(row.text).not.toMatch(/undefined|NaN/)
+      }
+      expect(view.attr('data-architecture-sync', 'ready').text).toContain(
+        isZh ? '待补 0' : 'Pending 0',
+      )
+    },
+  )
+
+  it('does not present missing cache counters or invalid elapsed times as measured values', () => {
+    let architectureSync: ReliabilityContract.ArchitectureSyncView = {
+      ...snapshot,
+      total: 1,
+      complete: 0,
+      state: 'scan',
+      cacheHits: 0,
+      elapsedMs: -1,
+    }
+    const view = mount(() => ArchitectureHistory({ t: en, points: [], architectureSync }))
+    const text = view.attr('data-architecture-sync', 'scan').text
+    expect(text).toContain('Last commit')
+    expect(text).not.toMatch(/Elapsed|Snapshot cache/)
+    for (const cacheHits of [-1, 2, 0]) {
+      architectureSync = { ...architectureSync, cacheHits, cacheTotal: 1 }
+      view.refresh()
+      expect(
+        view.attr('data-architecture-sync', 'scan').text.includes('Snapshot cache hits 0/1 (0%)'),
+      ).toBe(cacheHits === 0)
+    }
+  })
+})
+
+describe('Risk deltas for the selected commit', () => {
+  const alerts: ReliabilityContract.ArchitectureAlerts = {
+    comparable: true,
+    added: 1,
+    worsened: 1,
+    reappeared: 1,
+    resolved: 2,
+    incomparable: 4,
+    items: [
+      {
+        id: 'a',
+        kind: 'god-module',
+        object: 'src/service.ts',
+        state: 'worsening',
+        changes: [
+          { key: 'sloc', before: 800, after: 900 },
+          { key: 'calls', before: 0, after: 2 },
+          { key: 'depth', before: 4, after: 3 },
+        ],
+      },
+      { id: 'b', kind: 'dependency', object: 'src/cache.ts', state: 'new', changes: [] },
+      { id: 'c', kind: 'god-function', object: 'src/c.ts#run', state: 'reappeared', changes: [] },
+    ],
+  }
+  it.each([zh, en])(
+    'compares only with the first parent and shows signed relative changes (%#)',
+    (t) => {
+      const cn = t === zh
+      const view = mount(() =>
+        ArchitectureP1Section({ t, view: { ...detail(), riskAlerts: alerts } }),
+      )
+      const panel = view.attr('data-architecture-alerts', 'delta').text
+      expect(panel).toContain(cn ? '本次提交风险变化' : 'Risk changes in this commit')
+      expect(panel).toContain(cn ? '第一父提交' : 'first parent')
+      expect(panel).toContain(
+        cn
+          ? '新增 1 · 加剧 1 · 复发 1 · 消除 2 · 不可比 4'
+          : 'New 1 · Worsened 1 · Reappeared 1 · Resolved 2 · Incomparable 4',
+      )
+      expect(panel).toContain('bbbbbbbb')
+      expect(panel).not.toContain(last)
+      const item = view.attr('data-architecture-alert', 'a').text
+      expect(item).toContain('src/service.ts')
+      expect(item).toContain('800 → 900')
+      expect(item).toContain('+12.5%')
+      expect(item).toContain('−25%')
+      expect(item).toContain(cn ? '基数为 0' : 'zero baseline')
+      expect(item).not.toMatch(/NaN|Infinity/)
+      expect(view.attr('data-architecture-alert', 'b').text).toContain('src/cache.ts')
+      expect(view.attr('data-architecture-alert', 'c').text).toContain('src/c.ts#run')
+    },
+  )
+  it.each([en, zh])(
+    'separates a missing first parent from a measured zero and a legacy response (%#)',
+    (t) => {
+      const cn = t === zh
+      let view = detail()
+      const ui = mount(() => ArchitectureP1Section({ t, view }))
+      expect(ui.elements.some(({ props }) => props['data-architecture-alerts'] !== undefined)).toBe(
+        false,
+      )
+      view = {
+        ...view,
+        riskAlerts: { ...alerts, comparable: false },
+        riskSummary: { summary: { new: 9, reappeared: 5, newlyResolved: 1 } },
+      }
+      ui.refresh()
+      const gap = ui.attr('data-architecture-alerts', 'unavailable').text
+      expect(gap).toContain(cn ? '缺少可比的第一父提交' : 'No comparable first parent')
+      expect(gap).not.toMatch(/src\/service|New 1|新增 1/)
+      expect(ui.attr('data-p1-lifecycle-count', 'new').text).toContain('—')
+      view = {
+        ...view,
+        riskAlerts: {
+          comparable: true,
+          added: 0,
+          worsened: 0,
+          reappeared: 0,
+          resolved: 0,
+          incomparable: 0,
+          items: [],
+        },
+      }
+      ui.refresh()
+      expect(ui.attr('data-architecture-alerts', 'delta').text).toContain(cn ? '新增 0' : 'New 0')
+      expect(ui.attr('data-p1-lifecycle-count', 'new').text).toContain('0')
+    },
+  )
+})
+
+describe('Verification costs and event counts', () => {
+  const governance = {
+    requirements: 4,
+    delivered: 3,
+    measured: 4,
+    attempts: 7,
+    blocked: 2,
+    reviewBlocks: 1,
+    executed: 12,
+    reused: 5,
+    commandMs: 10300,
+    repeatMs: 2300,
+    medianLeadMs: 80000,
+    p90LeadMs: 155000,
+    leadSamples: 2,
+  }
+  const events = {
+    tasks: 7,
+    candidates: 8,
+    verifications: 9,
+    reviews: 4,
+    builds: 2,
+    deployments: 1,
+    commits: 3,
+  }
+  async function display(t: Translator, data: unknown) {
+    const reader = withReader(vi.fn<Reader['read']>().mockResolvedValue(data))
+    const view = mount(() =>
+      ArchitectureDelivery({ reader, t, window: '30d', revision: 'rev', onOpen: vi.fn() }),
+    )
+    view.toggle(true)
+    await view.advance()
+    return view
+  }
+  it.each([zh, en])(
+    'reports costs by intake and counts by event time separately (%#)',
+    async (t) => {
+      const cn = t === zh
+      const view = await display(t, { ...delivery, governance, events })
+      const costs = view.attr('data-architecture-governance', true).text
+      expect(costs).toContain(cn ? '有候选的需求 4' : 'Requirements with candidates 4')
+      expect(costs).toContain(cn ? '已提交 3' : 'Committed 3')
+      expect(costs).toContain(cn ? '复验命令耗时 2.3 s' : 'Repeat command time 2.3 s')
+      expect(costs).toContain(
+        cn ? '不能据此归因于架构问题' : 'does not establish an architectural cause',
+      )
+      expect(costs).toContain('80.0 s')
+      expect(costs).toContain('155.0 s')
+      expect(costs).toContain(cn ? '耗时样本 2' : 'Lead time samples 2')
+      const activity = view.attr('data-architecture-events', true).text
+      expect(activity).toContain(cn ? '按事件发生时间' : 'by event time')
+      expect(activity).toContain(cn ? '验证 9' : 'Verifications 9')
+      expect(activity).toContain(cn ? '部署 1' : 'Deployments 1')
+    },
+  )
+  it('keeps unknown costs and empty cohorts separate from measured zero', async () => {
+    const view = await display(en, {
+      governance: {
+        ...governance,
+        measured: 3,
+        repeatMs: null,
+        commandMs: null,
+        executed: null,
+        reused: null,
+        medianLeadMs: 0,
+      },
+    })
+    const costs = view.attr('data-architecture-governance', true).text
+    expect(costs).toContain('Repeat command time —')
+    expect(costs).toContain('Median lead time 0.0 s')
+    expect(costs).toContain('Measured 3/4')
+    expect(view.elements.some((e) => e.props['data-architecture-events'] !== undefined)).toBe(false)
+    const empty = await display(zh, { governance: { ...governance, requirements: 0 }, events })
+    expect(empty.attr('data-architecture-governance', true).text).toContain('没有产生候选的需求')
+    expect(empty.attr('data-architecture-governance', true).text).not.toContain('2.3 s')
+    expect(empty.attr('data-architecture-events', true).text).toContain('验证 9')
+  })
+})
+
+describe('Risk history drill-down', () => {
+  it.each([zh, en])(
+    'searches actual objects and intersects event filters without changing the commit delta (%#)',
+    (t) => {
+      const cn = t === zh
+      const active = {
+        id: 'tag-01',
+        kind: 'god-module',
+        object: 'src/Model.ts#parse',
+        state: 'worsening',
+        first,
+        last,
+        leftTruncated: true,
+        rightTruncated: true,
+        activeCommits: 2,
+        recurrences: 1,
+      }
+      const missing = {
+        id: 'tag-02',
+        kind: 'fan-out',
+        object: 'src/network.ts',
+        state: 'future-state',
+        first: null,
+        last: null,
+        leftTruncated: false,
+        rightTruncated: false,
+        activeCommits: 0,
+        recurrences: 0,
+      }
+      const changed = {
+        id: active.id,
+        kind: active.kind,
+        object: active.object,
+        state: 'worsening',
+        changes: [{ key: 'sloc', before: 100, after: 250 }],
+      }
+      const riskHistory: ReliabilityContract.ArchitectureRiskHistory = {
+        counts: { worsening: 1, observed: 1, 'future-state': 1 },
+        latest: { new: 0, resolved: 0, reappeared: 0 },
+        instances: [active, missing],
+        events: [
+          { ...changed, commit: first, state: 'observed', changes: [] },
+          { ...changed, commit: last },
+          { ...changed, commit: head, state: 'future-state', changes: [] },
+        ],
+      }
+      const riskAlerts = {
+        comparable: true,
+        added: 0,
+        worsened: 1,
+        reappeared: 0,
+        resolved: 0,
+        incomparable: 0,
+        items: [{ ...changed, state: 'worsening' as const }],
+      }
+      const view = mount(() =>
+        ArchitectureP1Section({ t, view: { ...detail(), riskHistory, riskAlerts } }),
+      )
+      const panel = () => view.attr('data-p1-risk-history', 'true').text
+      expect(panel()).toContain(cn ? '风险历程 2 / 2' : 'Risk timelines 2 / 2')
+      expect(panel()).toContain('future-state 1')
+      expect(view.attr('data-risk-history-id', missing.id).text).toContain(
+        cn ? '窗口内首次观测 —' : 'First observed —',
+      )
+      const firstRow = view.attr('data-risk-history-id', active.id).text
+      expect(firstRow).toContain(cn ? '起点或中断前历史未知' : 'earlier history unknown')
+      expect(firstRow).toContain(cn ? '截至所选版本仍活跃' : 'still active at cutoff')
+      expect(firstRow).toContain(cn ? '复发 1' : 'Recurrences 1')
+      expect(firstRow).toContain('sloc 100 → 250')
+      expect(firstRow).toContain('cccccccc · future-state')
+      expect(firstRow).not.toContain(first)
+      const search = () =>
+        view.attr('aria-label', cn ? '按风险、文件或函数搜索' : 'Search risks, files or functions')
+      const filter = () => view.attr('aria-label', cn ? '所有事件' : 'All events')
+      view.change(search(), '  model.TS#PARSE ')
+      expect(panel()).toContain('1 / 2')
+      expect(panel()).not.toContain('network.ts')
+      view.change(search(), 'fan-OUT')
+      expect(panel()).toContain('network.ts')
+      view.change(filter(), 'worsening')
+      expect(panel()).toContain('0 / 2')
+      view.change(search(), '')
+      expect(panel()).toContain('1 / 2')
+      view.change(filter(), 'observed')
+      expect(panel()).toContain('1 / 2')
+      view.change(search(), 'tag-01')
+      expect(panel()).toContain('src/Model.ts#parse')
+      view.change(filter(), '')
+      view.change(search(), '')
+      expect(panel()).toContain('2 / 2')
+      expect(view.attr('data-architecture-alerts', 'delta').text).toContain(
+        cn ? '加剧 1' : 'Worsened 1',
+      )
+    },
+  )
 })

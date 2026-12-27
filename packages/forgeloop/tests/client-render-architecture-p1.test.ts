@@ -1455,6 +1455,24 @@ describe('architecture P1 evolution cost and governance', () => {
     expect(byAttr(node, 'data-p1-propagation-window-note')).toHaveLength(0)
   })
 
+  it('explains source scope and hides the missing-evidence list when all checks ran', () => {
+    const node = renderSection(
+      makeView({
+        riskSummary: {
+          ...makeRiskSummary(),
+          evidenceVersion: 'typescript-guards-and-declared-relationships-v1',
+          assessments: [
+            { kind: 'growing-state-machine', evaluated: true, active: 0, reason: null },
+          ],
+        },
+      }),
+    )
+    const section = oneByAttr(node, 'data-p1-risk-lifecycle')
+    expect(byAttr(section, 'data-p1-risk-assessments')).toHaveLength(0)
+    expect(textOf(section)).toContain('静态分支')
+    expect(textOf(section)).toContain('已确认')
+  })
+
   it('renders risk lifecycle counts and not-evaluated reasons', () => {
     const node = renderSection(makeView())
     const section = oneByAttr(node, 'data-p1-risk-lifecycle')
@@ -2022,4 +2040,36 @@ describe('architecture evidence with partial or newer report data', () => {
     expect(intersections).toContain('高频 × 高复杂')
     expect(intersections).not.toContain('高频 × 高传播')
   })
+})
+
+it('displays resolution events separately from inactive observations and anchors the evidence on the selected history', () => {
+  const risk = { id: 'risk-a', kind: 'god-module', object: TOP_FILE }
+  const node = renderSection(
+    makeView({
+      riskHistory: {
+        counts: { observed: 1, resolved: 1, reappeared: 1 },
+        latest: { new: 0, resolved: 0, reappeared: 1 },
+        events: [{ ...risk, state: 'resolved', commit: P1_PREV, changes: [] }],
+        instances: [
+          {
+            ...risk,
+            first: P1_OLD,
+            last: P1_HEAD,
+            leftTruncated: true,
+            rightTruncated: true,
+            state: 'reappeared',
+            activeCommits: 1,
+            recurrences: 1,
+          },
+        ],
+      },
+    }),
+  )
+  const panel = oneByAttr(node, 'data-p1-risk-history')
+  expect(textOf(panel)).toContain('消除事件 1')
+  expect(textOf(panel)).toContain('窗口起点')
+  expect(textOf(panel)).toContain('复发 1')
+  expect(textOf(panel)).toContain('615d8013')
+  expect(elementsOf(panel).some((element) => element.props['title'] === P1_PREV)).toBe(true)
+  expect(textOf(oneByAttr(node, 'data-p1-lifecycle-count', 'newlyResolved'))).toContain('0')
 })

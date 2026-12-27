@@ -1,3 +1,8 @@
+import { activityRevision } from '../records/architecture-activity.js'
+import {
+  architectureSyncStatus,
+  type ArchitectureSyncStatus,
+} from '../records/architecture-mainline.js'
 import { architectureP1View, type ArchitectureP1View } from './architecture-p1-view.js'
 import type { ArchitectureObservationView } from '../domain/architecture-observations.js'
 import { architectureCommitSha } from '../records/architecture-metrics.js'
@@ -180,7 +185,12 @@ export interface FailureStageCount {
   readonly previous: number
 }
 
+function syncField(architectureSync: ArchitectureSyncStatus | undefined) {
+  return architectureSync === undefined ? {} : { architectureSync }
+}
+
 export interface ReliabilityHistoryView {
+  readonly architectureSync?: ArchitectureSyncStatus | undefined
   readonly architectureHead?: string
   readonly architectureObservations?: readonly ArchitectureObservationView[]
   readonly architectureP1?: ArchitectureP1View
@@ -387,13 +397,16 @@ export class ReliabilityDashboard {
       architectureHead !== undefined ||
       architectureObservations.some(({ state }) => state !== 'missing')
     const architectureP1 = architectureP1View(this.repository, this.project)
+    const architectureSync = architectureSyncStatus(this.repository.architectureP1.db, this.project)
     const previousRevision = this.revisionOf(facts, measurement)
+    const activity = activityRevision(this.repository.architectureP1.db, this.project)
     const revision = this.architectureRevision({
       previousRevision,
       architectureHead,
       architecture,
       architectureObservations,
       architectureP1,
+      architectureSync,
       window,
     })
     const dev = this.devMetricsOf(window, range)
@@ -469,6 +482,7 @@ export class ReliabilityDashboard {
       generatedAt: now.toISOString(),
       revision: createHash('sha256')
         .update(revision)
+        .update(activity)
         .update(JSON.stringify({ ...testMetrics, window: window }))
         .digest('hex')
         .slice(0, 16),
@@ -481,6 +495,7 @@ export class ReliabilityDashboard {
       snapshot,
       runtime,
       history: {
+        ...syncField(architectureSync),
         ...(hasObservations ? { architectureObservations } : {}),
         ...(architectureP1 === null ? {} : { architectureP1 }),
         ...(architectureHead === undefined ? {} : { architectureHead }),
@@ -506,9 +521,11 @@ export class ReliabilityDashboard {
     readonly architecture: readonly ArchitectureCommitPoint[]
     readonly architectureObservations: readonly ArchitectureObservationView[]
     readonly architectureP1: ArchitectureP1View | null
+    readonly architectureSync: ArchitectureSyncStatus | undefined
     readonly window: ReliabilityWindow
   }): string {
     const observed =
+      input.architectureSync !== undefined ||
       input.architectureHead !== undefined ||
       input.architectureObservations.some(({ state }) => state !== 'missing')
     if (input.architecture.length === 0 && !observed && input.architectureP1 === null)
@@ -516,6 +533,7 @@ export class ReliabilityDashboard {
     return createHash('sha256')
       .update(input.previousRevision)
       .update(input.architectureHead ?? '')
+      .update(input.architectureSync ? JSON.stringify(input.architectureSync) : '')
       .update(JSON.stringify(input.architecture))
       .update(observationRevision(input.architectureObservations, input.window))
       .update(JSON.stringify(input.architectureP1))

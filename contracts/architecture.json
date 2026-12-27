@@ -75,6 +75,12 @@
       "requirement_candidate_lineage",
       "requirement_task_change_evidence",
       "architecture_commit_comparisons",
+      "architecture_activity_revision",
+      "architecture_confirmation_history",
+      "architecture_mainline_sync",
+      "architecture_execution_baselines",
+      "architecture_semantic_reviews",
+      "architecture_p1_cache",
       "architecture_p1_snapshots",
       "architecture_file_complexity",
       "architecture_function_complexity",
@@ -105,6 +111,7 @@
     "order": 20,
     "data_path": "/api/forgeloop/board",
     "clarification_answer_endpoint": "answer-clarification",
+    "architecture_semantic_review_endpoint": "architecture-semantic-review",
     "architecture_delivery_endpoint": "architecture-delivery",
     "architecture_detail_endpoint": "architecture-detail",
     "architecture_evaluation_endpoint": "architecture-evaluate",
@@ -126,6 +133,13 @@
   "wait_primitives": {
     "scan_root": "packages/forgeloop/src/runtime",
     "sites": [
+      {
+        "file": "architecture-mainline.ts",
+        "kind": "setInterval",
+        "count": 2,
+        "purpose": "\u68c0\u67e5\u4e3b\u7ebf\u6307\u9488\u548c\u9700\u6c42\u5e93\u53d8\u66f4\uff0c\u91c7\u96c6\u671f\u95f4\u7eed\u671f\u9879\u76ee\u5199\u5165\u6743",
+        "bound": "\u6bcf30\u79d2\u68c0\u67e5\u4e00\u6b21\uff0c\u6bcf\u4e2a\u9879\u76ee\u6700\u591a\u4e00\u4e2a\u91c7\u96c6\u4efb\u52a1\u3002\u5199\u5165\u6743\u6bcf30\u79d2\u7eed\u671f\uff0c120\u79d2\u8fc7\u671f\u3002\u5b9a\u65f6\u5668\u5747 unref\uff0c\u4efb\u52a1\u7ed3\u675f\u6216\u5bbf\u4e3b\u505c\u6b62\u65f6\u91ca\u653e\uff0c\u5b50\u8fdb\u7a0b\u6700\u591a\u8fd0\u884c30\u5206\u949f\u3002"
+      },
       {
         "file": "coordinator.ts",
         "kind": "setInterval",

@@ -1,6 +1,6 @@
 /** Deterministic, side-effect-free evolution hotspot and frequency-weighted propagation cost metrics. */
 
-import { reachablePaths } from './architecture-reachability.js'
+import { reachablePaths } from './architecture-reachability.ts'
 
 export type EvolutionFileClass = 'production' | 'test' | 'build' | 'generated' | 'docs' | 'other'
 export type EvolutionExcludedClass = Exclude<EvolutionFileClass, 'production'>
