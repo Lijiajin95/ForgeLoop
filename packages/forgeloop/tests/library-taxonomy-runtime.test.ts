@@ -1,4 +1,11 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -91,7 +98,12 @@ function setup(runner: () => AgentRunResult) {
     sync: () => undefined,
     now: () => NOW,
   })
-  return { dir, service }
+  return {
+    dir,
+    service,
+    config,
+    index: join(projectDir(config), 'documents/docs/product/library-index.md'),
+  }
 }
 
 const TAXONOMY_NODES = [
@@ -134,15 +146,54 @@ describe('rebuild taxonomy integration', () => {
     expect(loadTaxonomy(dir)).toEqual(override)
   })
 
-  it('writes the project taxonomy and assignment on the first run', async () => {
-    const { dir, service } = setup(() =>
+  it('reads legacy indexes without modifying them and prefers each project’s stored taxonomy', () => {
+    const { dir, config, index } = setup(() => completed({ candidates: [] }))
+    const original = { nodes: TAXONOMY_NODES, assignments: [] }
+    const revised = { nodes: TAXONOMY_NODES.slice(0, 1), assignments: [] }
+    saveTaxonomy(dir, original)
+    expect(loadTaxonomy(config)).toEqual(original)
+    saveTaxonomy(config, revised)
+    expect(existsSync(index)).toBe(true)
+    expect(loadTaxonomy(config)).toEqual(revised)
+    expect(loadTaxonomy({ ...config, project: 'other' })).toEqual(original)
+    expect(loadTaxonomy(dir)).toEqual(original)
+    writeFileSync(index, 'broken taxonomy')
+    expect(() => loadTaxonomy(config)).toThrow()
+  })
+
+  it('keeps corrupt stored classifications available for recovery when rebuilding', async () => {
+    const { config, service, index } = setup(() =>
+      completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }),
+    )
+    saveTaxonomy(config, { nodes: TAXONOMY_NODES, assignments: [] })
+    writeFileSync(index, 'corrupt taxonomy')
+    const { runId } = await service.start({ by: 'owner', source: 'test' })
+    await service.whenIdle()
+    expect(readFileSync(index, 'utf8')).toBe('corrupt taxonomy')
+    expect(
+      readFileSync(join(requireValue(service.status(runId)).reportPath, 'report.md'), 'utf8'),
+    ).toContain('分类索引读取失败')
+  })
+
+  it('blocks a redirected records subtree without writing into the project', () => {
+    const { dir, config } = setup(() => completed({ candidates: [] }))
+    symlinkSync(dir, join(projectDir(config), 'documents'), 'junction')
+    expect(() => saveTaxonomy(config, { nodes: TAXONOMY_NODES, assignments: [] })).toThrow()
+    expect(existsSync(join(dir, 'docs/product/library-index.md'))).toBe(false)
+    saveTaxonomy(dir, { nodes: TAXONOMY_NODES, assignments: [] })
+    expect(() => loadTaxonomy(config)).toThrow()
+  })
+
+  it('writes the taxonomy and assignment to project records on the first run', async () => {
+    const { dir, service, config, index } = setup(() =>
       completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }),
     )
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
-    expect(existsSync(join(dir, 'docs/product/library-index.md'))).toBe(true)
-    const taxonomy = loadTaxonomy(dir)
+    expect(existsSync(join(dir, 'docs/product/library-index.md'))).toBe(false)
+    expect(existsSync(index)).toBe(true)
+    const taxonomy = loadTaxonomy(config)
     expect(taxonomy.nodes.map((node) => node.id)).toEqual(['orders', 'orders.cancel'])
     expect(taxonomy.assignments).toEqual([
       {
@@ -155,34 +206,35 @@ describe('rebuild taxonomy integration', () => {
   })
 
   it('keeps the assignment when a domain display name is renamed', async () => {
-    const { dir, service } = setup(() =>
-      completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }),
-    )
+    const {
+      config,
+      service,
+      index: path,
+    } = setup(() => completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }))
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
-    const path = join(dir, 'docs/product/library-index.md')
     writeFileSync(
       path,
       readFileSync(path, 'utf8').replace('"name": "取消"', '"name": "订单取消"'),
       'utf8',
     )
-    const taxonomy = loadTaxonomy(dir)
+    const taxonomy = loadTaxonomy(config)
     expect(taxonomy.nodes.find((node) => node.id === 'orders.cancel')?.name).toBe('订单取消')
     expect(taxonomy.assignments[0]?.domain).toBe('orders.cancel')
   })
 
   it('reuses existing nodes and stays idempotent on rerun', async () => {
-    const { dir, service } = setup(() =>
+    const { service, index } = setup(() =>
       completed({ taxonomy_nodes: TAXONOMY_NODES, candidates: [candidate()] }),
     )
     const first = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     expect(service.status(first.runId)).toMatchObject({ published: 1 })
-    const before = readFileSync(join(dir, 'docs/product/library-index.md'), 'utf8')
+    const before = readFileSync(index, 'utf8')
     const second = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
     expect(service.status(second.runId)).toMatchObject({ published: 0 })
-    expect(readFileSync(join(dir, 'docs/product/library-index.md'), 'utf8')).toBe(before)
+    expect(readFileSync(index, 'utf8')).toBe(before)
   })
 
   it('rejects an unknown domain and reports the candidate', async () => {

@@ -9,6 +9,9 @@ import {
   type LibraryGap,
 } from '../src/domain/library.js'
 import { loadLibrary } from '../src/runtime/library-docs.js'
+import { Database } from '../src/records/db.js'
+import { Repository } from '../src/records/repository.js'
+import { loadLibraryFromStore } from '../src/runtime/library-storage.js'
 import {
   gapsFromReviewText,
   writeAnswerDecisions,
@@ -103,6 +106,16 @@ describe('requirement library loading edge branches', () => {
 })
 
 describe('library writeback edge branches', () => {
+  let db: Database | undefined
+
+  function decisionTarget(root: string) {
+    const recordsRoot = join(root, 'records')
+    db = Database.open(join(recordsRoot, 'records.sqlite'))
+    return { recordsRoot, repo: new Repository(db) }
+  }
+
+  afterEach(() => db?.close())
+
   const gap: LibraryGap = {
     question: 'Q?',
     topic: 'topic',
@@ -130,8 +143,9 @@ describe('library writeback edge branches', () => {
 
   it('writes a long answer as a truncated one-line summary', () => {
     const root = projectDir()
+    const target = decisionTarget(root)
     const result = writeAnswerDecisions({
-      projectPath: root,
+      ...target,
       reqId: 'req-1',
       now: '2026-11-14T00:00:00.000Z',
       answers,
@@ -139,14 +153,14 @@ describe('library writeback edge branches', () => {
       existing: [],
     })
     expect(result.written).toHaveLength(1)
-    const loaded = loadLibrary(root)
+    const loaded = loadLibraryFromStore(target.recordsRoot, target.repo)
     expect(loaded.entries).toHaveLength(1)
   })
 
   it('skips an answer whose topic already has a confirmed conclusion', () => {
     const root = projectDir()
     const result = writeAnswerDecisions({
-      projectPath: root,
+      ...decisionTarget(root),
       reqId: 'req-1',
       now: '2026-11-14T00:00:00.000Z',
       answers,
@@ -160,7 +174,7 @@ describe('library writeback edge branches', () => {
   it('skips an answer that has no matching library gap', () => {
     const root = projectDir()
     const result = writeAnswerDecisions({
-      projectPath: root,
+      ...decisionTarget(root),
       reqId: 'req-1',
       now: '2026-11-14T00:00:00.000Z',
       answers: [{ question: '其他问题', questionId: 'q2', answer: 'A' }],
@@ -173,12 +187,11 @@ describe('library writeback edge branches', () => {
 
   it('throws when the decision entry cannot be written', () => {
     const root = projectDir()
-    // 把库目录位置占成普通文件，写入决策条目必然失败。
-    mkdirSync(join(root, 'docs/product'), { recursive: true })
-    writeFileSync(join(root, 'docs/product/library'), 'not a directory', 'utf8')
+    const target = decisionTarget(root)
+    writeFileSync(join(target.recordsRoot, 'library'), 'not a directory', 'utf8')
     expect(() =>
       writeAnswerDecisions({
-        projectPath: root,
+        ...target,
         reqId: 'req-1',
         now: '2026-11-14T00:00:00.000Z',
         answers,
@@ -188,46 +201,52 @@ describe('library writeback edge branches', () => {
     ).toThrow(/写入失败|不可写|ENOTDIR|EEXIST/)
   })
 
-  it('writes decision entries and refreshes the library index once', () => {
-    const root = projectDir()
-    const synced: number[] = []
+  it('publishes decisions alongside existing entries without marking earlier ones missing', () => {
+    const target = decisionTarget(projectDir())
     const repo = {
+      libraryStore: target.repo.libraryStore,
       latestLibraryReview: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
-      libraryEntries: () => [],
-      syncLibrary: (entries: readonly unknown[]) => {
-        synced.push(entries.length)
-      },
     }
-    writeBackClarificationAnswers({
-      projectPath: root,
+    const input = {
+      recordsRoot: target.recordsRoot,
       repo,
       now: '2026-11-14T00:00:00.000Z',
       reqId: 'req-1',
       questions: [{ questionId: 'q1', text: 'Q?' }],
       answer: 'A',
+    }
+    writeBackClarificationAnswers(input)
+    writeBackClarificationAnswers({
+      ...input,
+      reqId: 'req-2',
+      repo: {
+        ...repo,
+        latestLibraryReview: () =>
+          JSON.stringify({ reviewed: [], used: [], gaps: [{ ...gap, topic: 'another' }] }),
+      },
     })
-    expect(synced).toEqual([1])
-    expect(loadLibrary(root).entries).toHaveLength(1)
+    expect(
+      loadLibraryFromStore(target.recordsRoot, target.repo).entries.map((item) => item.entry.id),
+    ).toEqual(['decision.req-1.q1', 'decision.req-2.q1'])
   })
 
-  it('keeps the answer when write-back fails as a whole', () => {
-    const root = projectDir()
+  it('reports an unavailable library without dropping the recorded answer', () => {
+    const target = decisionTarget(projectDir())
     const repo = {
+      libraryStore: target.repo.libraryStore,
       latestLibraryReview: () => {
         throw new Error('records unavailable')
       },
-      libraryEntries: () => [],
-      syncLibrary: () => {},
     }
-    expect(() => {
+    expect(
       writeBackClarificationAnswers({
-        projectPath: root,
+        recordsRoot: target.recordsRoot,
         repo,
         now: '2026-11-14T00:00:00.000Z',
         reqId: 'req-1',
         questions: [{ questionId: 'q1', text: 'Q?' }],
         answer: 'A',
-      })
-    }).not.toThrow()
+      }),
+    ).toContain('records unavailable')
   })
 })

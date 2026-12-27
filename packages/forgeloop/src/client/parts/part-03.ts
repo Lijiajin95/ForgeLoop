@@ -723,7 +723,8 @@ export const workbenchEn = {
   'product.loading': 'Loading requirement library…',
   'product.error': 'Failed to read requirement library',
   'product.retry': 'Retry',
-  'product.empty': 'The library is empty; add entries under docs/product/library/ and refresh',
+  'product.empty':
+    'The library is empty. Migrate project documents or rebuild the library from the workbench.',
   'product.warnings': 'Scan warnings',
   'product.status.confirmed': 'Confirmed',
   'product.status.draft': 'Draft',

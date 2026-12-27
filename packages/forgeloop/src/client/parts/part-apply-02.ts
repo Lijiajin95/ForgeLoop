@@ -612,10 +612,11 @@ function RebuildBatchList(props: { t: Translator; batches: readonly RebuildBatch
 type MigrationPlanState =
   | { phase: 'idle' | 'loading' | 'running' }
   | { phase: 'error'; error: string }
-  | { phase: 'done'; toLibrary: number; toState: number; skipped: number }
+  | { phase: 'done'; toLibrary: number; toArchive: number; toState: number; skipped: number }
   | {
       phase: 'done'
       written: number
+      toArchive: number
       toState: number
       failed: number
       failures: readonly { readonly path: string; readonly reason: string }[]
@@ -652,6 +653,7 @@ function MigrationControls(props: { read: Reader }) {
         setState({
           phase: 'done',
           toLibrary: numberFieldOf(counts, 'toLibrary'),
+          toArchive: numberFieldOf(counts, 'toArchive'),
           toState: numberFieldOf(counts, 'toState'),
           skipped: numberFieldOf(counts, 'skipped'),
         })
@@ -675,6 +677,7 @@ function MigrationControls(props: { read: Reader }) {
           .filter((item) => item.path !== '' || item.reason !== '')
         setState({
           phase: 'done',
+          toArchive: numberFieldOf(result, 'archiveWritten'),
           written: typeof result['libraryWritten'] === 'number' ? result['libraryWritten'] : 0,
           toState: typeof result['stateWritten'] === 'number' ? result['stateWritten'] : 0,
           failed: typeof result['failed'] === 'number' ? result['failed'] : 0,
@@ -690,9 +693,9 @@ function MigrationControls(props: { read: Reader }) {
     if (state.phase === 'error') return `迁移失败：${state.error}`
     if (state.phase === 'done') {
       if ('written' in state) {
-        return `迁移完成：需求库 ${String(state.written)} 条，状态域 ${String(state.toState)} 份，失败 ${String(state.failed)} 条`
+        return `迁移完成：需求库 ${String(state.written)} 条，状态域 ${String(state.toState)} 份，归档 ${String(state.toArchive)} 份，失败 ${String(state.failed)} 条`
       }
-      return `待迁移：需求库 ${String(state.toLibrary)} 个，状态域 ${String(state.toState)} 个，不迁移 ${String(state.skipped)} 个`
+      return `待迁移：需求库 ${String(state.toLibrary)} 个，状态域 ${String(state.toState)} 个，归档 ${String(state.toArchive)} 个，不迁移 ${String(state.skipped)} 个`
     }
     return '项目迁移：把项目文档搬进系统，源码不迁移'
   }

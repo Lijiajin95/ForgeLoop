@@ -12,6 +12,7 @@ import { createLibraryRebuild, LibraryRebuildService } from '../src/runtime/libr
 import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { readLibraryDocument } from '../src/runtime/library-docs.js'
+import { loadTaxonomy } from '../src/runtime/library-taxonomy.js'
 import { asyncResult } from './support/runtime.js'
 
 let dir = ''
@@ -219,6 +220,8 @@ describe('versioned library rebuild', () => {
     if (!material) throw new Error('没有采集到材料')
     const candidate = {
       id: 'rules.cancel-shipped-order',
+      domain: 'orders',
+      type: 'rule',
       title: '已发货订单的取消',
       topics: ['order.cancel'],
       summary: '已发货订单在签收前可以取消。',
@@ -245,7 +248,17 @@ describe('versioned library rebuild', () => {
       gaps: [],
     }
     const service = createLibraryRebuild(config, repo, {
-      run: () => asyncResult(() => completed(JSON.stringify({ candidates: [candidate] }))),
+      run: () =>
+        asyncResult(() =>
+          completed(
+            JSON.stringify({
+              candidates: [candidate],
+              taxonomy_nodes: [
+                { id: 'orders', name: '订单', scope: '订单', parent: '', aliases: [] },
+              ],
+            }),
+          ),
+        ),
     })
     return { service, candidate, config }
   }
@@ -256,7 +269,19 @@ describe('versioned library rebuild', () => {
     const previous = new LibraryRebuildService({
       config,
       store: repo.libraryRebuildStore,
-      runner: { run: () => Promise.resolve(completed(JSON.stringify({ candidates: [old] }))) },
+      runner: {
+        run: () =>
+          Promise.resolve(
+            completed(
+              JSON.stringify({
+                candidates: [old],
+                taxonomy_nodes: [
+                  { id: 'orders', name: '订单', scope: '订单', parent: '', aliases: [] },
+                ],
+              }),
+            ),
+          ),
+      },
     })
     const before = await previous.start({ by: 'fixture', source: 'old-rebuild' })
     await previous.whenIdle()
@@ -341,7 +366,10 @@ describe('versioned library rebuild', () => {
     expect(service.confirm(runId, 'owner-confirm:web-decision:sample').confirmed).toEqual([])
     expect(repo.libraryStore.latestVersion(candidate.id)).toBe(2)
 
-    expect(existsSync(join(dir, 'docs/product/library/rules.cancel-shipped-order.md'))).toBe(false)
+    expect(existsSync(join(dir, 'docs/product'))).toBe(false)
+    expect(loadTaxonomy(config).assignments).toEqual([
+      { entryId: candidate.id, domain: 'orders', type: 'rule', crossRefs: [] },
+    ])
   })
 })
 

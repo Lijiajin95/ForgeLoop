@@ -71,7 +71,7 @@ just hooks      # 等价于 git config core.hooksPath .githooks
 Mac 上使用仓库声明的 Node 26 与 pnpm 版本，并安装 `just`（`brew install just`；CI 固定 1.59.0；
 Windows 见下文）。在独立 worktree 中执行 `pnpm install --frozen-lockfile`。
 日常运行 `just check-light`、`just format`，或在构建客户端后执行指定测试文件。
-全量行为测试、覆盖率、稳定性与变异都在云端执行；本地可用 `just check` 主动复现全量行为测试，但不必作为提交条件。
+全量行为测试、覆盖率、稳定性与变异交由 GitHub Actions 执行。
 
 ```sh
 just build-client
@@ -79,6 +79,21 @@ pnpm --filter forgeloop-dsh exec vitest run tests/command-launch.test.ts
 ```
 
 日常检查和提交门禁都可以离线于 DSH、Docker 和模型服务运行；重型门禁需要 push 到远端才能执行。
+
+## 文档备份与恢复
+
+项目资料由 ForgeLoop 保存。使用 `just document-policy` 核对 Git 索引中的六个保留文件。历史版本、运行状态和附件随文档包迁移，代码仓库本身无法还原这些记录。
+
+先确认实际项目 ID 和记录根，暂停对应项目的文档写入。将 `ARCHIVE` 设为记录根外的新文件，`NEW_ROOT` 设为尚不存在的目录，父目录须已存在。备份包含项目原文与证据，请保存在受控位置。
+
+```sh
+just build-server
+node packages/forgeloop/lib/cli/document-backup.js backup --project "$PROJECT" --records-root "$RECORDS_ROOT" --archive "$ARCHIVE"
+node packages/forgeloop/lib/cli/document-backup.js verify --project "$PROJECT" --archive "$ARCHIVE"
+node packages/forgeloop/lib/cli/document-backup.js restore --project "$PROJECT" --records-root "$NEW_ROOT" --archive "$ARCHIVE"
+```
+
+核对三次返回的摘要和数量，并从新记录根读回关键正文。恢复不会切换运行中的宿主，也不包含需求执行会话、模型配置或凭据。完整工作现场需另行备份。
 
 ## 云端验证
 

@@ -1,10 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+  readFileSync,
+  symlinkSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { runProjectMigration, scanMigrationFiles } from '../src/runtime/project-migration.js'
+import { planFor } from '../src/domain/migration-plan.js'
+import {
+  migrationIsCurrent,
+  runProjectMigration,
+  scanMigrationFiles,
+} from '../src/runtime/project-migration.js'
 import { loadLibraryFromStore } from '../src/runtime/library-storage.js'
 
 let dir = ''
@@ -32,18 +45,18 @@ function write(relative: string, text: string): void {
 }
 
 function migrate(now = '2026-12-06T00:00:00.000Z') {
-  return runProjectMigration({ projectPath: dir, recordsRoot: records, repo, now })
+  return runProjectMigration({ projectPath: dir, recordsRoot: records, project: 'demo', repo, now })
 }
 
 describe('扫描迁移文件', () => {
-  it('只收 .md，跳过依赖与构建目录', () => {
+  it('接收设计附件并跳过依赖与构建目录', () => {
     write('docs/a.md', '# A\n')
     write('node_modules/x/README.md', '# X\n')
     write('docs/product/assets/pic.png', 'binary')
     const files = scanMigrationFiles(dir).map((file) => file.path)
     expect(files).toContain('docs/a.md')
     expect(files.some((path) => path.startsWith('node_modules'))).toBe(false)
-    expect(files.some((path) => path.endsWith('.png'))).toBe(false)
+    expect(files.some((path) => path.endsWith('.png'))).toBe(true)
   })
 
   it('根目录文档也被收进来', () => {
@@ -116,7 +129,8 @@ describe('项目迁移执行', () => {
     expect(outcome.failed).toBe(0)
     expect(outcome.libraryWritten).toBe(1)
     const row = repo.libraryStore.list()[0]
-    expect(row?.id).toBe('doc.context')
+    expect(row?.id).toBe('context.glossary')
+    expect(row?.domain).toBe('glossary')
     expect(row?.path).toBe('CONTEXT.md')
   })
 
@@ -200,8 +214,13 @@ describe('项目迁移执行', () => {
     write('docs/verification/b.md', '# B\n\n内容。\n')
     // 预先占用快照正文路径，令 publishStateSnapshot 因拒绝覆盖而抛错
     mkdirSync(join(records, 'state'), { recursive: true })
-    writeFileSync(join(records, 'state', `${snapshotIdFor('docs/verification/a.md')}.md`), 'x')
-    const outcome = migrate()
+    writeFileSync(join(records, 'state', 'doc-docs-verification-a.md.md'), 'x')
+    const outcome = runProjectMigration({
+      projectPath: dir,
+      recordsRoot: records,
+      repo,
+      now: '2026-12-06T00:00:00.000Z',
+    })
     expect(outcome.stateWritten).toBe(1)
     expect(outcome.failed).toBe(1)
     const failedEntry = outcome.results.find((row) => !row.ok)
@@ -295,6 +314,200 @@ describe('项目迁移执行', () => {
   })
 })
 
-function snapshotIdFor(path: string): string {
-  return 'doc-' + path.replaceAll(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80)
-}
+it('preserves evidence separately from the library and appends changed facts', () => {
+  write('HANDOFF.md', 'original')
+  write('docs/acceptance/observations.md', 'observations')
+  write('docs/root-cause-1.md', 'cause')
+  expect(migrate()).toMatchObject({ stateWritten: 3, libraryWritten: 0 })
+  write('HANDOFF.md', 'changed')
+  expect(migrate()).toMatchObject({ stateWritten: 1, skippedUnchanged: 2 })
+  expect(migrate().skippedUnchanged).toBe(3)
+  const bodies = repo.stateStore
+    .list(20)
+    .map((r) => readFileSync(join(records, r.bodyPath), 'utf8'))
+  expect(bodies.sort()).toEqual(['cause', 'changed', 'observations', 'original'])
+})
+
+it('archives binary data and relative links and keeps taxonomy out of normal entries', () => {
+  const store = join(records, 'projects/demo/documents')
+  write(
+    'docs/product/library-index.md',
+    '<!-- library-taxonomy\n{"version":1,"nodes":[],"assignments":[]}\n-->\n',
+  )
+  write('docs/product/mock.html', '<img src="assets/a.png">')
+  write('docs/product/assets/a.png', '')
+  writeFileSync(join(dir, 'docs/product/assets/a.png'), Buffer.from([0, 254, 13, 10]))
+  write('docs/verification/evidence/check.json', '{}')
+  write('docs/verification/evidence/check.yml', 'abc')
+  expect(migrate()).toMatchObject({
+    archiveWritten: 5,
+    failed: 0,
+    libraryWritten: 0,
+    stateWritten: 0,
+  })
+  expect(readFileSync(join(store, 'docs/product/library-index.md'), 'utf8')).toContain(
+    'library-taxonomy',
+  )
+  expect(readFileSync(join(store, 'archive/docs/product/assets/a.png'))).toEqual(
+    Buffer.from([0, 254, 13, 10]),
+  )
+  expect(migrate().skippedUnchanged).toBe(5)
+  write('docs/product/mock.html', 'other')
+  expect(migrate().failed).toBe(1)
+  expect(readFileSync(join(store, 'archive/docs/product/mock.html'), 'utf8')).toContain('img src')
+})
+
+it('rejects a malformed index and ignores hidden, symlinked and unrelated data', () => {
+  write('docs/product/library-index.md', 'bad')
+  write('.archify/internal.md', 'ignored')
+  write('config/settings.json', '{}')
+  write('docs/note.md', 'actual')
+  symlinkSync(join(dir, 'docs/note.md'), join(dir, 'docs/shortcut.md'))
+  expect(
+    scanMigrationFiles(dir)
+      .map((f) => f.path)
+      .sort(),
+  ).toEqual(['docs/note.md', 'docs/product/library-index.md'])
+  expect(migrate()).toMatchObject({ failed: 1, libraryWritten: 1 })
+})
+
+it('does not overwrite the entry of an unrelated document with the same filename', () => {
+  write('docs/b/guide.md', 'B')
+  migrate()
+  write('docs/a/guide.md', 'A')
+  expect(migrate().failed).toBe(1)
+  expect(repo.libraryStore.latestVersion('doc.guide')).toBe(1)
+})
+
+it('refuses redirected archive directories', () => {
+  write('docs/product/preview.html', 'preview')
+  const base = join(records, 'projects/demo/documents')
+  mkdirSync(base, { recursive: true })
+  symlinkSync(dir, join(base, 'archive'), 'junction')
+  expect(migrate()).toMatchObject({ failed: 1, archiveWritten: 0 })
+})
+
+describe('项目归档和迁移预览', () => {
+  function input(project?: string) {
+    return {
+      projectPath: dir,
+      recordsRoot: records,
+      repo,
+      now: '2026-12-06T00:00:00.000Z',
+      ...(project === undefined ? {} : { project }),
+    }
+  }
+
+  it.each([undefined, '', '../outside', 'team/project'])(
+    '拒绝缺失或非法的项目身份 %s，且不写入归档',
+    (project) => {
+      const path = 'docs/product/preview.html'
+      write(path, '<p>preview</p>')
+      const request = input(project)
+      expect(migrationIsCurrent(request, planFor(path))).toBe(false)
+      expect(runProjectMigration(request)).toMatchObject({
+        archiveWritten: 0,
+        failed: 1,
+        results: [{ path, target: 'archive', ok: false, id: '', reason: '项目身份缺失或非法' }],
+      })
+      expect(existsSync(join(records, 'projects'))).toBe(false)
+      expect(readFileSync(join(dir, path), 'utf8')).toBe('<p>preview</p>')
+    },
+  )
+
+  it('把仓库入口计为跳过，只对旧版说明核对归档内容', () => {
+    const request = input('demo')
+    write('README.md', '仓库入口')
+    write('docs/README.md', '历史说明')
+    expect(migrate()).toMatchObject({
+      counts: { total: 2, skipped: 1, toArchive: 1 },
+      archiveWritten: 1,
+      failed: 0,
+      results: [{ target: 'archive', path: 'docs/README.md', ok: true }],
+    })
+    expect(migrationIsCurrent(request, planFor('README.md'))).toBe(false)
+    expect(migrationIsCurrent(request, planFor('docs/README.md'))).toBe(true)
+    const archive = join(records, 'projects/demo/documents/archive/docs/README.md')
+    writeFileSync(archive, '损坏的历史说明')
+    expect(migrationIsCurrent(request, planFor('docs/README.md'))).toBe(false)
+    expect(migrate()).toMatchObject({
+      failed: 1,
+      archiveWritten: 0,
+      results: [{ reason: '归档与原始文件不符，拒绝覆盖' }],
+    })
+    expect(readFileSync(archive, 'utf8')).toBe('损坏的历史说明')
+    expect(readFileSync(join(dir, 'docs/README.md'), 'utf8')).toBe('历史说明')
+  })
+
+  it('所有分片都匹配才视为已迁移，重跑只更新发生变化的分片', () => {
+    const path = 'docs/topic.md'
+    const request = input('demo')
+    const plan = planFor(path)
+    const first = '## 首段\n\n' + 'a'.repeat(40 * 1024) + '\n'
+    const second = '## 尾段\n\n' + 'b'.repeat(40 * 1024)
+    write(path, first + second)
+    expect(migrationIsCurrent(request, plan)).toBe(false)
+    expect(migrate()).toMatchObject({ libraryWritten: 2, failed: 0 })
+    expect(migrationIsCurrent(request, plan)).toBe(true)
+    write(path, first + second + '\n新增规则')
+    expect(migrationIsCurrent(request, plan)).toBe(false)
+    expect(migrate()).toMatchObject({ libraryWritten: 1, skippedUnchanged: 1, failed: 0 })
+    expect(repo.libraryStore.latestVersion('doc.topic-1')).toBe(1)
+    expect(repo.libraryStore.latestVersion('doc.topic-2')).toBe(2)
+    expect(migrationIsCurrent(request, plan)).toBe(true)
+    rmSync(join(dir, path))
+    expect(migrationIsCurrent(request, plan)).toBe(false)
+  })
+
+  it('记录库在迁移前不可用时逐项保留失败，附件仍可独立归档', () => {
+    write('docs/guide.md', '# Guide\n\n规则')
+    write('docs/verification/report.md', '# 测试结果')
+    write('docs/verification/result.json', '{"result":"passed"}')
+    const offline = new Repository(Database.open(join(records, 'offline.sqlite')))
+    offline.close()
+    const request = { ...input('demo'), repo: offline }
+    const outcome = runProjectMigration(request)
+    expect(outcome).toMatchObject({
+      failed: 2,
+      archiveWritten: 1,
+      libraryWritten: 0,
+      stateWritten: 0,
+      skippedUnchanged: 0,
+    })
+    const failures = outcome.results.filter((item) => !item.ok)
+    expect(failures.map((item) => item.target).sort()).toEqual(['library', 'state'])
+    for (const failure of failures) {
+      expect(failure.id).toBe('')
+      expect(failure.reason.length).toBeGreaterThan(0)
+      expect(migrationIsCurrent(request, planFor(failure.path))).toBe(false)
+    }
+    expect(migrationIsCurrent(request, planFor('docs/verification/result.json'))).toBe(true)
+    expect(migrate()).toMatchObject({
+      failed: 0,
+      libraryWritten: 1,
+      stateWritten: 1,
+      archiveWritten: 0,
+      skippedUnchanged: 1,
+    })
+  })
+
+  it('保留索引适配器抛出的非 Error 异常内容', () => {
+    write('docs/guide.md', '# Guide\n')
+    const lookup = vi.spyOn(repo.libraryStore, 'latestVersion').mockImplementationOnce(() => {
+      throw '索引读取中断'
+    })
+    try {
+      expect(migrate()).toMatchObject({
+        failed: 1,
+        libraryWritten: 0,
+        results: [
+          { path: 'docs/guide.md', target: 'library', id: '', ok: false, reason: '索引读取中断' },
+        ],
+      })
+    } finally {
+      lookup.mockRestore()
+    }
+    expect(repo.libraryStore.latestVersion('doc.guide')).toBe(0)
+    expect(migrate()).toMatchObject({ libraryWritten: 1, failed: 0 })
+  })
+})

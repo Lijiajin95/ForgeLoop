@@ -778,30 +778,39 @@ describe('library rebuild gaps', () => {
   })
 
   it('records taxonomy read and write failures in the report', async () => {
-    const env = rebuildSetup({
-      runner: () =>
-        asyncResult(() =>
-          completedAgent(
-            JSON.stringify({
-              candidates: [
-                rebuildCandidateJson({
-                  id: 'rules.taxonomy',
-                  placement: { domain: 'orders', type: 'rule', cross_refs: [] },
-                }),
-              ],
-              taxonomy_nodes: [
-                { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
-              ],
-            }),
+    const setup = () =>
+      rebuildSetup({
+        runner: () =>
+          asyncResult(() =>
+            completedAgent(
+              JSON.stringify({
+                candidates: [
+                  rebuildCandidateJson({
+                    id: 'rules.taxonomy',
+                    placement: { domain: 'orders', type: 'rule', cross_refs: [] },
+                  }),
+                ],
+                taxonomy_nodes: [
+                  { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
+                ],
+              }),
+            ),
           ),
-        ),
+      })
+    const env = setup()
+    mkdirSync(join(projectDir(env.config), 'documents/docs/product/library-index.md'), {
+      recursive: true,
     })
-    mkdirSync(join(env.dir, 'docs/product/library-index.md'), { recursive: true })
     const { runId } = await env.service.start({ by: 'owner', source: 'test' })
     await env.service.whenIdle()
     const report = readRunReport(finishedRun(env.service, runId))
     expect(report.errors.join('\n')).toContain('分类索引读取失败')
-    expect(report.errors.join('\n')).toContain('分类索引写入失败')
+    const blocked = setup()
+    writeFileSync(join(projectDir(blocked.config), 'documents'), 'blocked')
+    const started = await blocked.service.start({ by: 'owner', source: 'test' })
+    await blocked.service.whenIdle()
+    const failed = readRunReport(finishedRun(blocked.service, started.runId))
+    expect(failed.errors.join('\n')).toContain('分类索引写入失败')
   })
 
   it('reports an empty batch plan without materials', async () => {

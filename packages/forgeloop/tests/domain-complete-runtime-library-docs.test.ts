@@ -206,7 +206,8 @@ describe('library storage faults and writeback', () => {
     }
     const input = {
       reqId: 'req-1',
-      projectPath,
+      recordsRoot,
+      repo,
       now,
       gaps: [gap],
       answers: [{ questionId: 'Q1-1', question, answer: 'After payment' }],
@@ -218,8 +219,11 @@ describe('library storage faults and writeback', () => {
     expect(
       writeAnswerDecisions({ ...input, existing: [{ ...existing, status: 'draft' }] }),
     ).toEqual({ written: ['Q1-1'], skipped: [] })
-    expect(loadLibrary(projectPath).entries.map((item) => item.entry.id)).toEqual([
-      'decision.req-1.q1-1',
-    ])
+    const decision = 'decision.req-1.q1-1'
+    expect(repo.libraryStore.latestVersion(decision)).toBe(1)
+    const saved = readLibraryDocument({ repo, recordsRoot, projectPath, id: decision })
+    expect(saved?.entry.id).toBe(decision)
+    expect(saved?.content).toContain('After payment')
+    expect(loadLibrary(projectPath).entries).toEqual([])
   })
 })

@@ -178,6 +178,17 @@ describe('requirement stage artifacts', () => {
     )
   })
 
+  it('rejects library references without an authoritative lookup, including supplementary sources', () => {
+    const spec = specOf({
+      references: parsed({
+        references: [reference({ kind: 'library_entry', locator: 'rules.order', version: 'v1' })],
+      }).references,
+    })
+    expect(() => {
+      validate(spec)
+    }).toThrow('未确认或不可读')
+  })
+
   it('rejects artifact mappings that point at unknown ids', () => {
     expect(() => {
       validate(

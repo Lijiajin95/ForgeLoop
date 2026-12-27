@@ -9,9 +9,15 @@
 - 当前活动实现为 TypeScript 原生 DSH 插件（`packages/forgeloop`）；DSH 是唯一常驻宿主。
   退役 Python／独立 Web 实现已从工作树清理，原文从 Git 历史回查。新方案不能被当作现有能力或具体实施授权。
 - 修改前阅读相关设计：状态见 `forgeloop_system_state`，架构见 `architecture.layers` 与
-  `architecture.runtime-ops`，领域术语见 `context.glossary`；完整入口见[文档索引](docs/README.md)。
+  `architecture.runtime-ops`，领域术语见 `context.glossary`；文档入口见[项目资料](README.md)，跨设备恢复见[贡献规范](CONTRIBUTING.md#文档备份与恢复)。
   以所有者最新明确需求和已确认方案界定范围，旧计划、历史证据和现有代码不自动成为新需求。
 - 文档结论须与源码、契约及原始记录核对；不一致时披露。进度、验证数字、环境问题和未落实项写入状态或批次记录，不在本文件固化。
+
+## 仓库与项目记录
+
+项目知识、历史材料、原型和证据保存在 ForgeLoop 记录根，保留清单由 `scripts/ts/document-policy.ts` 检查。
+版本对比使用 `forgeloop_library_history`，状态正文使用 `forgeloop_system_state` 的 `snapshot_id`。
+恢复的历史草稿保留原始来源，不能作为新批准。记录不可用时先报告缺口并核对备份。
 
 ## 简单性与范围
 

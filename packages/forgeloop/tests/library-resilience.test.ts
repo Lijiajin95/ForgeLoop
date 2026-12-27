@@ -107,7 +107,8 @@ describe('library and analysis incident recovery', () => {
       const root = newRoot()
       const ids = Array.from({ length: 500 }, (_, n) => 'rule.item-' + String(n).padStart(3, '0'))
       for (const id of ids) writeEntry(root, id)
-      saveTaxonomy(root, {
+      const runtime = runtimeFor(root, { run: vi.fn() })
+      saveTaxonomy(runtime.config, {
         nodes: [
           { id: 'orders', name: '订单', scope: '交易', parent: '', aliases: [] },
           { id: 'returns', name: '退货', scope: '退货', parent: 'orders', aliases: [] },
@@ -116,7 +117,6 @@ describe('library and analysis incident recovery', () => {
           .slice(480)
           .map((entryId) => ({ entryId, domain: 'returns', type: 'rule', crossRefs: [] })),
       })
-      const runtime = runtimeFor(root, { run: vi.fn() })
       try {
         const fetch = createScopedBoardFetch(() =>
           asyncResult(() => ({
@@ -390,22 +390,28 @@ describe('analysis incident recovery', () => {
       reason: '缺少适用范围',
     }
     const second = { ...gap, question: '用哪个版本？', topic: 'metrics.version' }
-    expect(() =>
-      writeAnswerDecisions({
-        projectPath: root,
-        now: at,
-        reqId: 'req-test',
-        existing: [],
-        gaps: [gap, second],
-        answers: [
-          { questionId: 'Q1-1', question: gap.question, answer: '全部有记录的指标' },
-          { questionId: 'Q1-2', question: second.question, answer: '多'.repeat(80_000) },
-        ],
-      }),
-    ).toThrow()
-    expect(existsSync(join(root, 'docs/product/library/decisions/decision.req-test.q1-1.md'))).toBe(
-      false,
-    )
-    expect(loadLibrary(root).entries).toEqual([])
+    const runtime = runtimeFor(root, { run: vi.fn() })
+    try {
+      expect(() =>
+        writeAnswerDecisions({
+          recordsRoot: runtime.config.recordsRoot,
+          repo: runtime.repo,
+          now: at,
+          reqId: 'req-test',
+          existing: [],
+          gaps: [gap, second],
+          answers: [
+            { questionId: 'Q1-1', question: gap.question, answer: '全部有记录的指标' },
+            { questionId: 'Q1-2', question: second.question, answer: '多'.repeat(80_000) },
+          ],
+        }),
+      ).toThrow()
+      expect(
+        existsSync(join(root, 'docs/product/library/decisions/decision.req-test.q1-1.md')),
+      ).toBe(false)
+      expect(runtime.repo.libraryStore.list()).toEqual([])
+    } finally {
+      runtime.close()
+    }
   })
 })

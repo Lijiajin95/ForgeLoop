@@ -207,7 +207,7 @@ function setup(
     ...(options.omitSync === true ? {} : { sync: options.sync ?? (() => undefined) }),
     now: () => NOW,
   })
-  return { dir, service, store, calls, entryPath: join(dir, 'docs/product/library') }
+  return { dir, service, config, store, calls, entryPath: join(dir, 'docs/product/library') }
 }
 
 describe('library rebuild batch recovery', () => {
@@ -216,7 +216,7 @@ describe('library rebuild batch recovery', () => {
       { id: 'returns', name: '退款售后', aliases: ['售后', '退款', '现有别名'] },
       { id: 'aftersales', name: '售后服务', aliases: ['售后', '客户服务', 'returns'] },
     ]
-    const { service, dir } = setup((request) =>
+    const { service, dir, config } = setup((request) =>
       asyncResult(() => {
         const first = request.prompt.includes('批次 1/2')
         return completed(
@@ -234,7 +234,7 @@ describe('library rebuild batch recovery', () => {
     for (let i = 0; i < 16; i += 1) writeFileSync(join(dir, 'docs', `test-${i}.md`), 'other')
     const { runId } = await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
-    const taxonomy = loadTaxonomy(dir)
+    const taxonomy = loadTaxonomy(config)
     expect(taxonomy.nodes).toMatchObject([
       { id: 'aftersales', aliases: ['客户服务'] },
       { id: 'orders', aliases: ['现有别名'] },
@@ -251,7 +251,7 @@ describe('library rebuild batch recovery', () => {
   })
 
   it('does not replace an existing alias with a generated node id', async () => {
-    const { service, dir } = setup(() =>
+    const { service, dir, config } = setup(() =>
       asyncResult(() =>
         completed(
           JSON.stringify({
@@ -270,7 +270,7 @@ describe('library rebuild batch recovery', () => {
     })
     await service.start({ by: 'owner', source: 'test' })
     await service.whenIdle()
-    expect(loadTaxonomy(dir).nodes).toMatchObject([
+    expect(loadTaxonomy(config).nodes).toMatchObject([
       { id: 'orders', aliases: ['purchase'] },
       { id: 'payments', aliases: [] },
     ])

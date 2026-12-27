@@ -20,6 +20,10 @@ hooks:
     chmod +x .githooks/pre-commit .githooks/post-commit
     @echo "core.hooksPath=.githooks"
 
+[positional-arguments]
+document-backup *args: build-server
+    {{ node }} packages/forgeloop/lib/cli/document-backup.js "$@"
+
 # 编译到 packages/forgeloop/lib
 build:
     {{ pnpm }} --filter forgeloop-dsh run build
@@ -74,7 +78,10 @@ check-fast: check-static test-fast
 check-light: check-fast
 
 # 静态检查：构建、类型检查、lint、契约、预算、断言与可靠性注册表
-check-static: hook-check build-server typecheck typecheck-tests lint build-client verify-image-static contracts budget assertions reliability-registry
+check-static: document-policy hook-check build-server typecheck typecheck-tests lint build-client verify-image-static contracts budget assertions reliability-registry
+
+document-policy:
+    {{ node }} scripts/ts/document-policy.ts
 
 hook-check:
     {{ node }} scripts/ts/hook-check.ts
@@ -266,7 +273,7 @@ format:
 
 # 写入 Prettier 格式
 format-write:
-    {{ pnpm }} exec prettier --write "packages/forgeloop/{src,tests}/**/*.ts" "scripts/ts/**/*.ts" "docs/**/*.md"
+    {{ pnpm }} exec prettier --write "packages/forgeloop/{src,tests}/**/*.ts" "scripts/ts/**/*.ts"
     "{{ just_executable() }}" --fmt
 
 # oxlint + tsgolint（类型感知）

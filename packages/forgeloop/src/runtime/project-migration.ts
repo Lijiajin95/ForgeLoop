@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  lstatSync,
+  mkdirSync,
+  writeFileSync,
+  statSync,
+} from 'node:fs'
+import { join, dirname } from 'node:path'
+import { TAXONOMY_PATH, parseTaxonomy } from '../domain/library-taxonomy.js'
 import { errorMessage } from '../domain/errors.js'
 import {
   LIBRARY_MAX_BODY_BYTES,
@@ -50,9 +59,7 @@ export function scanMigrationFiles(projectPath: string): MigrationFile[] {
     walk(base, projectPath, out, 0)
     if (out.length >= SCAN_MAX_FILES) break
   }
-  return out
-    .filter((file) => !file.path.startsWith('docs/product/assets/'))
-    .slice(0, SCAN_MAX_FILES)
+  return out.slice(0, SCAN_MAX_FILES)
 }
 
 function walk(absolute: string, root: string, out: MigrationFile[], depth: number): void {
@@ -65,28 +72,37 @@ function walk(absolute: string, root: string, out: MigrationFile[], depth: numbe
   }
   for (const entry of entries) {
     if (out.length >= SCAN_MAX_FILES) return
-    if (SKIP_DIRS.has(entry.name)) continue
+    if (
+      SKIP_DIRS.has(entry.name) ||
+      entry.isSymbolicLink() ||
+      entry.name.startsWith('.') ||
+      entry.name.includes('\\')
+    )
+      continue
     const full = join(absolute, entry.name)
     if (entry.isDirectory()) {
       walk(full, root, out, depth + 1)
       continue
     }
-    if (!entry.name.endsWith('.md')) continue
+    const path = full.slice(root.length + 1).replaceAll('\\', '/')
+    if (!entry.isFile() || (!entry.name.endsWith('.md') && planFor(path).toArchive !== true))
+      continue
     const bytes = bytesOf(full)
     if (bytes === null) continue
-    out.push({ path: full.slice(root.length + 1).replaceAll('\\', '/'), bytes })
+    out.push({ path, bytes })
   }
 }
 
 function bytesOf(path: string): number | null {
   try {
-    return readFileSync(path).byteLength
+    return statSync(path).size
   } catch {
     return null
   }
 }
 
 export interface MigrationInput {
+  readonly project?: string
   readonly projectPath: string
   readonly recordsRoot: string
   readonly repo: Repository
@@ -95,7 +111,7 @@ export interface MigrationInput {
 
 export interface MigrationEntryResult {
   readonly path: string
-  readonly target: 'library' | 'state'
+  readonly target: 'library' | 'state' | 'archive'
   readonly id: string
   readonly ok: boolean
   readonly reason: string
@@ -106,6 +122,7 @@ export interface MigrationOutcome {
   readonly counts: ReturnType<typeof summarizePlan>
   readonly results: readonly MigrationEntryResult[]
   readonly libraryWritten: number
+  readonly archiveWritten: number
   readonly stateWritten: number
   readonly skippedUnchanged: number
   readonly failed: number
@@ -114,6 +131,7 @@ export interface MigrationOutcome {
 interface MigrationRecorder {
   readonly results: MigrationEntryResult[]
   libraryWritten: number
+  archiveWritten: number
   stateWritten: number
   skippedUnchanged: number
   failed: number
@@ -130,12 +148,17 @@ export function runProjectMigration(input: MigrationInput): MigrationOutcome {
   const recorder: MigrationRecorder = {
     results: [],
     libraryWritten: 0,
+    archiveWritten: 0,
     stateWritten: 0,
     skippedUnchanged: 0,
     failed: 0,
   }
 
   for (const plan of planned) {
+    if (plan.toArchive === true) {
+      migrateArchive(input, plan.path, recorder)
+      continue
+    }
     if (!plan.toLibrary && !plan.toState) continue
     migrateDocument(input, plan, recorder)
   }
@@ -144,20 +167,66 @@ export function runProjectMigration(input: MigrationInput): MigrationOutcome {
     counts: summarizePlan(planned),
     results: recorder.results,
     libraryWritten: recorder.libraryWritten,
+    archiveWritten: recorder.archiveWritten,
     stateWritten: recorder.stateWritten,
     skippedUnchanged: recorder.skippedUnchanged,
     failed: recorder.failed,
   }
 }
 
-type BodyRead = { readonly text: string } | { readonly error: string }
-
-function readBody(path: string): BodyRead {
-  try {
-    return { text: readFileSync(path, 'utf8').replace(/^\uFEFF/, '') }
-  } catch (error) {
-    return { error: errorMessage(error) }
+function archiveTarget(input: MigrationInput, path: string): string {
+  if (input.project === undefined || !/^[a-z0-9][a-z0-9._-]*$/iu.test(input.project))
+    throw new Error('项目身份缺失或非法')
+  const parts = [
+    'projects',
+    input.project,
+    'documents',
+    ...(path === TAXONOMY_PATH ? [] : ['archive']),
+    ...path.split('/'),
+  ]
+  let target = input.recordsRoot
+  for (const part of parts) {
+    target = join(target, part)
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() === true)
+      throw new Error('归档路径不能经过符号链接')
   }
+  return target
+}
+
+function migrateArchive(input: MigrationInput, path: string, recorder: MigrationRecorder) {
+  try {
+    const target = archiveTarget(input, path)
+    const bytes = readFileSync(join(input.projectPath, path))
+    if (path === TAXONOMY_PATH) parseTaxonomy(bytes.toString('utf8'))
+    const existed = existsSync(target)
+    if (!existed) {
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 })
+    }
+    if (!readFileSync(target).equals(bytes)) throw new Error('归档与原始文件不符，拒绝覆盖')
+    if (existed) recorder.skippedUnchanged++
+    else recorder.archiveWritten++
+    recorder.results.push({
+      path,
+      target: 'archive',
+      id: createHash('sha256').update(bytes).digest('hex'),
+      ok: true,
+      reason: existed ? '已归档，跳过' : '已归档',
+    })
+  } catch (error) {
+    recorder.failed++
+    recorder.results.push({
+      path,
+      target: 'archive',
+      id: '',
+      ok: false,
+      reason: errorMessage(error),
+    })
+  }
+}
+
+function readBody(path: string): string {
+  return readFileSync(path, 'utf8').replace(/^\uFEFF/, '')
 }
 
 function migrateDocument(
@@ -166,24 +235,20 @@ function migrateDocument(
   recorder: MigrationRecorder,
 ): void {
   const absolute = join(input.projectPath, plan.path)
-  if (!existsSync(absolute)) return
-  const body = readBody(absolute)
-  if ('error' in body) {
-    recorder.failed += 1
+  try {
+    const body = readBody(absolute)
+    if (plan.toState) migrateState(input, plan, body, recorder)
+    else migrateLibrary(input, plan, body, recorder)
+  } catch (error) {
+    recorder.failed++
     recorder.results.push({
       path: plan.path,
       target: plan.toLibrary ? 'library' : 'state',
       id: '',
       ok: false,
-      reason: `读取失败：${body.error}`,
+      reason: errorMessage(error),
     })
-    return
   }
-  if (plan.toState) {
-    migrateState(input, plan, body.text, recorder)
-    return
-  }
-  migrateLibrary(input, plan, body.text, recorder)
 }
 
 function migrateState(
@@ -192,8 +257,8 @@ function migrateState(
   body: string,
   recorder: MigrationRecorder,
 ): void {
-  const id = snapshotIdOf(plan.path)
-  if (input.repo.stateStore.list(1000).some((row) => row.snapshotId === id)) {
+  const id = snapshotIdOf(input, plan.path, body)
+  if (input.repo.stateStore.byId(id)?.bodySha256 === sha256Of(body)) {
     recorder.skippedUnchanged += 1
     recorder.results.push({
       path: plan.path,
@@ -303,7 +368,11 @@ function publishLibrarySafely(
   chunk: string,
 ): PublishResult {
   try {
+    const existing = input.repo.libraryStore.byId(id)
+    if (existing && existing.path !== plan.path)
+      return { ok: false, reason: '条目 id 已绑定其他文档' }
     return publishLibraryEntry({
+      expected: existing ? { version: existing.entryVersion, sha256: existing.sha256 } : null,
       recordsRoot: input.recordsRoot,
       repo: input.repo,
       body: withHeader(id, chunk, plan.path),
@@ -321,32 +390,42 @@ function sha256Of(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
-function snapshotIdOf(path: string): string {
-  return 'doc-' + path.replaceAll(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80)
+function snapshotIdOf(input: MigrationInput, path: string, body: string): string {
+  const base = 'doc-' + path.replaceAll(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80)
+  const old = input.repo.stateStore.byId(base)
+  if (old?.bodySha256 === sha256Of(body) || (input.project === undefined && !old)) return base
+  return base + '-' + sha256Of(JSON.stringify([input.project, path, body])).slice(0, 20)
 }
 
-/**
- * 计划层用的已迁移判断：只看库里该来源路径是否已登记条目，
- * 与执行层的同内容比对分开——执行层还要比正文摘要，计划层只要说明「要不要搬」。
- */
-export function migratedEntryIdOf(repo: Repository, path: string): string | null {
-  const normalized = path.replaceAll('\\', '/')
-  for (const row of repo.libraryStore.list()) {
-    if (row.missing) continue
-    if (row.path === normalized) return row.id
+export function migrationIsCurrent(input: MigrationInput, plan: MigrationPlanEntry): boolean {
+  const { path } = plan
+  try {
+    const file = join(input.projectPath, path)
+    if (plan.toArchive === true) {
+      const dest = archiveTarget(input, path)
+      return existsSync(dest) && readFileSync(dest).equals(readFileSync(file))
+    }
+    if (!plan.toLibrary && !plan.toState) return false
+    const body = readBody(file)
+    if (plan.toState)
+      return (
+        input.repo.stateStore.byId(snapshotIdOf(input, path, body))?.bodySha256 === sha256Of(body)
+      )
+    const entryId = entryIdOf(path, body)
+    const chunks = splitByHeadings(body, LIBRARY_MAX_BODY_BYTES)
+    return chunks.every((chunk, index) => {
+      const id = chunks.length === 1 ? entryId : entryId + '-' + String(index + 1)
+      return alreadyMigrated(input, id, withHeader(id, chunk, path))
+    })
+  } catch {
+    return false
   }
-  return null
-}
-
-/** 状态快照按来源路径派生 id，已登记即视为已迁移。 */
-export function stateSnapshotMigrated(repo: Repository, path: string): boolean {
-  const id = snapshotIdOf(path)
-  return repo.stateStore.list(1000).some((row) => row.snapshotId === id)
 }
 
 function entryIdOf(path: string, body: string): string {
+  if (path === 'CONTEXT.md') return 'context.glossary'
   const headerId = /"id"\s*:\s*"([^"]+)"/.exec(body.slice(0, 400))
-  if (headerId?.[1] !== undefined) return headerId[1]
+  if (body.startsWith('<!-- library\n') && headerId?.[1] !== undefined) return headerId[1]
   const base = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/, '')
   const prefix = path.startsWith('docs/product/library/') ? base : `doc.${base}`
   return normalizeEntryId(prefix)
@@ -394,7 +473,7 @@ function withHeader(id: string, chunk: string, sourcePath: string): string {
     id,
     title,
     status: 'draft',
-    domain: 'reference',
+    domain: id === 'context.glossary' ? 'glossary' : 'reference',
     topics: id.split('.', 1),
     summary: summary === '' ? title : summary,
     source: `code:${sourcePath}`,

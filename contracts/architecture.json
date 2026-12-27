@@ -85,7 +85,15 @@
       "architecture_semantic_mappings",
       "architecture_p1_runs"
     ],
-    "library_proposals": "library_rebuild_proposals"
+    "library_proposals": "library_rebuild_proposals",
+    "document_storage": {
+      "managed": "<recordsRoot>/projects/<project>/documents/managed/",
+      "archive": "<recordsRoot>/projects/<project>/documents/archive/",
+      "taxonomy": "<recordsRoot>/projects/<project>/documents/docs/product/library-index.md",
+      "versions": "<recordsRoot>/library/entries/<id>/",
+      "snapshots": "<recordsRoot>/state/",
+      "backup_cli": "packages/forgeloop/lib/cli/document-backup.js"
+    }
   },
   "model_surface": {
     "prefix": "forgeloop_"

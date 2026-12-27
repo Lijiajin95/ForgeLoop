@@ -1,14 +1,12 @@
 {
   "activeRoots": [
     "packages/",
-    "docs/",
     "contracts/",
     "config/",
     "scripts/ts/",
     "AGENTS.md",
     "README.md",
     "CONTRIBUTING.md",
-    "CONTEXT.md",
     "justfile",
     "package.json",
     "pnpm-lock.yaml",

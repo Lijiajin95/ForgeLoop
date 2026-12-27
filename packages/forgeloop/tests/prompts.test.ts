@@ -197,6 +197,9 @@ describe('prompt builders', () => {
     const empty = analysisPrompt(requirement, projectFacts)
     expect(empty).toContain('（项目尚未建立需求库；本轮按无背景处理）')
     expect(empty).toContain('forgeloop_read_library_entry')
+    expect(empty).toContain('library:<id>')
+    expect(empty).toContain('vN')
+    expect(empty).toContain('不写入代码仓库')
     expect(empty).toContain('library_review.reviewed')
     expect(empty).toContain('一次最多 3 条')
 

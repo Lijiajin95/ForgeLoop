@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-/**
- * M1-7 历史回查：扫 docs 中引用的现场路径，逐条核对是否仍可取得。
- * 只做事实核对：存在/缺失，不补造历史材料。
- *
- * 用法：node scripts/ts/m1-history-review.ts
- */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -26,7 +20,9 @@ function docs(): string[] {
       else if (entry.name.endsWith('.md')) out.push(full)
     }
   }
-  walk(join(ROOT, 'docs'))
+  const archive = process.argv[2]
+  if (archive === undefined || !archive.trim()) throw new Error('请传入恢复后的历史文档目录')
+  walk(archive)
   return out.sort()
 }
 

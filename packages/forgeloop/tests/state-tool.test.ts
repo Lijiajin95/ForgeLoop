@@ -87,3 +87,23 @@ describe('系统状态读取工具', () => {
     expect(result.ok).toBe(true)
   })
 })
+
+it('reads the registered snapshot body on request and refuses an unknown ID', async () => {
+  const { publishStateSnapshot } = await import('../src/runtime/state-storage.js')
+  expect(
+    publishStateSnapshot({
+      recordsRoot: config.recordsRoot,
+      repo: runtime.repo,
+      snapshotId: 'handoff',
+      kind: 'historical-document',
+      summary: '历史交接',
+      body: '未完成',
+      at: '2026-12-01T01:00:00Z',
+    }).ok,
+  ).toBe(true)
+  expect(await run({ snapshot_id: 'handoff' })).toMatchObject({
+    ok: true,
+    data: { snapshotId: 'handoff', content: '未完成' },
+  })
+  expect((await run({ snapshot_id: 'unknown' })).ok).toBe(false)
+})

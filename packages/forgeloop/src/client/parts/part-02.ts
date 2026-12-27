@@ -691,7 +691,7 @@ export const workbenchZh = {
   'product.loading': '正在读取需求库…',
   'product.error': '需求库读取失败',
   'product.retry': '重试',
-  'product.empty': '需求库为空；在 docs/product/library/ 下新增条目后刷新',
+  'product.empty': '需求库为空，可从工作台迁移项目文档或重建需求库',
   'product.warnings': '扫描提醒',
   'product.status.confirmed': '已确认',
   'product.status.draft': '草稿',

@@ -15,7 +15,7 @@ import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 
-function serviceFor(dir: string, runner: () => Promise<AgentRunResult>): LibraryRebuildService {
+function serviceFor(dir: string, runner: () => Promise<AgentRunResult>) {
   const raw: RawConfig = {
     project: 'p',
     projectPath: dir,
@@ -26,7 +26,7 @@ function serviceFor(dir: string, runner: () => Promise<AgentRunResult>): Library
   }
   const config = resolveConfig(raw, dir)
   const db = Database.open(join(projectDir(config), 'records.sqlite'))
-  return new LibraryRebuildService({
+  const service = new LibraryRebuildService({
     config,
     store: new LibraryRebuildStore(db),
     runner: { run: runner },
@@ -34,6 +34,7 @@ function serviceFor(dir: string, runner: () => Promise<AgentRunResult>): Library
     sync: () => undefined,
     now: () => NOW,
   })
+  return { service, config }
 }
 
 function candidateFor(
@@ -104,7 +105,7 @@ describe('cross-project library rebuild', () => {
 
     const docsMaterial = await firstMaterial(docsDir)
     const sourceMaterial = await firstMaterial(sourceDir)
-    const docsService = serviceFor(docsDir, () =>
+    const { service: docsService, config: docsConfig } = serviceFor(docsDir, () =>
       asyncResult(() =>
         completed({
           taxonomy_nodes: [
@@ -115,7 +116,7 @@ describe('cross-project library rebuild', () => {
         }),
       ),
     )
-    const sourceService = serviceFor(sourceDir, () =>
+    const { service: sourceService, config: sourceConfig } = serviceFor(sourceDir, () =>
       asyncResult(() =>
         completed({
           taxonomy_nodes: [
@@ -139,20 +140,23 @@ describe('cross-project library rebuild', () => {
     expect(docsLibrary.entries[0]?.entry.body).toContain('订单在签收前可以取消')
     expect(sourceLibrary.entries[0]?.entry.body).toContain('src/cancel.ts')
 
-    const docsTaxonomy = loadTaxonomy(docsDir)
-    const sourceTaxonomy = loadTaxonomy(sourceDir)
+    const docsTaxonomy = loadTaxonomy(docsConfig)
+    const sourceTaxonomy = loadTaxonomy(sourceConfig)
     expect(docsTaxonomy.nodes.map((node) => node.id)).toEqual(['orders', 'orders.cancel'])
     expect(sourceTaxonomy.nodes.map((node) => node.id)).toEqual(['sales', 'sales.cancel'])
     expect(docsTaxonomy.assignments[0]?.domain).toBe('orders.cancel')
     expect(sourceTaxonomy.assignments[0]?.domain).toBe('sales.cancel')
 
-    const renamed = readFileSync(join(docsDir, 'docs/product/library-index.md'), 'utf8')
+    const renamed = readFileSync(
+      join(projectDir(docsConfig), 'documents/docs/product/library-index.md'),
+      'utf8',
+    )
     writeFileSync(
-      join(docsDir, 'docs/product/library-index.md'),
+      join(projectDir(docsConfig), 'documents/docs/product/library-index.md'),
       renamed.replace('"name": "取消"', '"name": "订单取消"'),
       'utf8',
     )
-    const reloaded = loadTaxonomy(docsDir)
+    const reloaded = loadTaxonomy(docsConfig)
     expect(reloaded.assignments[0]?.entryId).toBe('rules.cancel-order')
     expect(loadLibrary(docsDir).entries[0]?.entry.id).toBe('rules.cancel-order')
   })

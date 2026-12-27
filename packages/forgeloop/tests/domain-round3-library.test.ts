@@ -77,7 +77,7 @@ it('does not retain cached metadata if the original document disappears during a
   const read = documents.readProjectDoc
   vi.spyOn(documents, 'readProjectDoc').mockImplementationOnce((project, location) => {
     const result = read(project, location)
-    unlinkSync(join(project, location))
+    unlinkSync(join(root, location))
     return result
   })
   const baseline = loadLibraryBaseline({

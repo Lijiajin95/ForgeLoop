@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  readFileSync,
+  symlinkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { buildScopedTools, buildTools, registerTools } from '../src/tools.js'
@@ -277,6 +285,13 @@ describe('tool surface', () => {
       content: '# 业务背景\n\n行业：本地生活服务\n',
     })
     expect(written.ok, written.text).toBe(true)
+    expect(existsSync(join(dir, 'docs/product/notes.md'))).toBe(false)
+    expect(
+      readFileSync(
+        join(config.recordsRoot, 'projects/testproj/documents/managed/docs/product/notes.md'),
+        'utf8',
+      ),
+    ).toContain('本地生活服务')
     const read = await call('forgeloop_read_project_doc', {
       path: 'docs/product/notes.md',
     })
@@ -734,4 +749,58 @@ it('returns verification evidence and write receipts through registered tools', 
   expect(
     await call('forgeloop_run_verification_check', { req_id: 'req-1', label: 'unit' }),
   ).toEqual(outcome)
+})
+
+it('reads existing project notes without changing them when a managed version is written', async () => {
+  const path = 'notes.md'
+  writeFileSync(join(dir, path), 'legacy')
+  expect((await call('forgeloop_read_project_doc', { path })).data).toMatchObject({
+    content: 'legacy',
+  })
+  expect((await call('forgeloop_write_project_doc', { path, content: 'managed' })).ok).toBe(true)
+  expect((await call('forgeloop_read_project_doc', { path })).data).toMatchObject({
+    content: 'managed',
+  })
+  expect(readFileSync(join(dir, path), 'utf8')).toBe('legacy')
+  expect((await call('forgeloop_write_project_doc', { path: '../bad.md', content: 'x' })).ok).toBe(
+    false,
+  )
+})
+
+it('does not redirect tool writes through a symlinked document store', async () => {
+  const outside = join(dir, 'external')
+  mkdirSync(outside)
+  symlinkSync(outside, join(config.recordsRoot, 'projects/testproj/documents'), 'junction')
+  expect((await call('forgeloop_write_project_doc', { path: 'bad.md', content: 'x' })).ok).toBe(
+    false,
+  )
+  expect(existsSync(join(outside, 'managed/bad.md'))).toBe(false)
+})
+
+it('returns the immutable version of a stored entry', async () => {
+  const { publishLibraryEntry } = await import('../src/runtime/library-storage.js')
+  const raw = {
+    id: 'a',
+    title: 'A',
+    status: 'draft',
+    topics: ['t'],
+    summary: 'a',
+    source: 'code:test',
+    updatedAt: '2026-12-26',
+  }
+  const body = '<!-- library\n' + JSON.stringify(raw) + '\n-->\n\n# Heading\n'
+  expect(
+    publishLibraryEntry({
+      recordsRoot: config.recordsRoot,
+      repo: runtime.repo,
+      body,
+      changeReason: 'test',
+      changedBy: 'test',
+      now: '2026-12-26',
+    }).ok,
+  ).toBe(true)
+  expect((await call('forgeloop_read_library_entry', { id: 'a' })).data).toMatchObject({
+    version: 'v1',
+    content: body,
+  })
 })

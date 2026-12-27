@@ -10,7 +10,7 @@ import type { Requirement } from '../domain/requirement.js'
 import { isTerminal } from '../domain/status.js'
 import type { Repository } from '../records/repository.js'
 import { recordRevisionInvalidation } from './analysis-lifecycle.js'
-import { MAX_DOC_READ_BYTES, resolveProjectDoc } from './project-docs.js'
+import { MAX_DOC_READ_BYTES, resolveDocument } from './project-docs.js'
 import { fail, ok, type OperationResult } from './operation-result.js'
 
 export interface DesignDocumentRuntime {
@@ -37,8 +37,8 @@ type DocumentRead =
   | { readonly ok: true; readonly path: string; readonly text: string }
   | { readonly ok: false; readonly code: string; readonly message: string }
 
-function readDesignDocument(projectPath: string, reference: string): DocumentRead {
-  const target = resolveProjectDoc(projectPath, reference)
+function readDesignDocument(projectPath: ForgeLoopConfig, reference: string): DocumentRead {
+  const target = resolveDocument(projectPath, reference)
   if (!target.ok) {
     return { ok: false, code: 'document_invalid', message: `设计文档不可用：${target.reason}` }
   }
@@ -87,7 +87,7 @@ export class DesignDocumentIntake {
         '文档入口必须给出项目内 Markdown 路径，例如“文档：docs/product/feature.md”',
       )
     }
-    const read = readDesignDocument(this.runtime.config.projectPath, reference)
+    const read = readDesignDocument(this.runtime.config, reference)
     if (!read.ok) return fail(read.code, read.message)
 
     const document = designDocumentSnapshot(read.text, { kind: 'project-doc', path: read.path })

@@ -248,13 +248,13 @@ describe('项目迁移面板的交互', () => {
     expect(buttonWithText(tree, '执行迁移').props['disabled']).toBe(false)
   })
 
-  it('查看计划后展示三类去向统计', async () => {
+  it('查看计划后分别展示需求库、状态、归档和跳过计数', async () => {
     let calls = 0
     const mount = mountPanel({
       read: {
         projectMigrationPlan: () => {
           calls += 1
-          return Promise.resolve({ counts: { toLibrary: 3, toState: 2, skipped: 5 } })
+          return Promise.resolve({ counts: { toLibrary: 3, toState: 2, toArchive: 7, skipped: 5 } })
         },
         projectMigrationRun: () => Promise.resolve({}),
       },
@@ -266,6 +266,7 @@ describe('项目迁移面板的交互', () => {
     expect(text).toContain('待迁移')
     expect(text).toContain('需求库 3 个')
     expect(text).toContain('状态域 2 个')
+    expect(text).toContain('归档 7 个')
     expect(text).toContain('不迁移 5 个')
   })
 
@@ -309,7 +310,12 @@ describe('项目迁移面板的交互', () => {
         projectMigrationPlan: () => Promise.resolve({}),
         projectMigrationRun: () => {
           runs += 1
-          return Promise.resolve({ libraryWritten: 4, stateWritten: 2, failed: 1 })
+          return Promise.resolve({
+            libraryWritten: 4,
+            stateWritten: 2,
+            archiveWritten: 6,
+            failed: 1,
+          })
         },
       },
     })
@@ -321,6 +327,7 @@ describe('项目迁移面板的交互', () => {
     expect(text).toContain('迁移完成')
     expect(text).toContain('需求库 4 条')
     expect(text).toContain('状态域 2 份')
+    expect(text).toContain('归档 6 份')
     expect(text).toContain('失败 1 条')
     expect(buttonWithText(treeOf(mount), '执行迁移').props['disabled']).toBe(false)
   })
@@ -337,6 +344,7 @@ describe('项目迁移面板的交互', () => {
     const text = textOf(treeOf(mount))
     expect(text).toContain('需求库 0 条')
     expect(text).toContain('状态域 0 份')
+    expect(text).toContain('归档 0 份')
     expect(text).toContain('失败 0 条')
   })
 
@@ -408,7 +416,7 @@ it('keeps failures with only a reason and skips empty or successful migration de
   })
   click(buttonWithText(treeOf(mount), '查看迁移计划'))
   await settle()
-  expect(textOf(treeOf(mount))).toContain('需求库 0 个，状态域 1 个，不迁移 0 个')
+  expect(textOf(treeOf(mount))).toContain('需求库 0 个，状态域 1 个，归档 0 个，不迁移 0 个')
   click(buttonWithText(treeOf(mount), '执行迁移'))
   await settle()
   const failures: string[] = []

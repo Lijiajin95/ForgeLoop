@@ -315,12 +315,24 @@ describe('product analysis run', () => {
     expect(runtime.repo.analysisAttempts(reqId, 2).map(({ outcome }) => outcome)).toEqual(['done'])
   })
 
-  it('writes the business context document from the analysis result, not from a tool call', async () => {
+  it('keeps the legacy file intact and uses managed context on the next analysis', async () => {
     next = script(analysisWithBusiness(NEW_BUSINESS))
     const reqId = submit()
     const outcome = await runtime.analyzeRequirement(reqId)
     expect(outcome.ok, outcome.message).toBe(true)
-    expect(readFileSync(join(project, BUSINESS_CONTEXT_DOC), 'utf8')).toBe(NEW_BUSINESS)
+    expect(readFileSync(join(project, BUSINESS_CONTEXT_DOC), 'utf8')).toBe(BUSINESS)
+    const saved = join(
+      runtime.config.recordsRoot,
+      'projects/demo/documents/managed',
+      BUSINESS_CONTEXT_DOC,
+    )
+    expect(readFileSync(saved, 'utf8')).toBe(NEW_BUSINESS)
+    requests = []
+    const follow = submit('下一次门店订单查询')
+    expect((await runtime.analyzeRequirement(follow)).ok).toBe(true)
+    expect(requests.find((request) => request.tools === 'default')?.prompt).toContain(
+      NEW_BUSINESS.trim(),
+    )
     expect(runtime.repo.latestAnalysis(reqId)).not.toBeNull()
   })
 

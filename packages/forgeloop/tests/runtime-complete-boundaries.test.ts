@@ -15,16 +15,16 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { planFor } from '../src/domain/migration-plan.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { sendDeploymentAlert } from '../src/runtime/deployment-alerts.js'
 import { runFormalTest } from '../src/runtime/formal-test.js'
 import { readLogTail } from '../src/runtime/log-tail.js'
 import {
-  migratedEntryIdOf,
+  migrationIsCurrent,
   runProjectMigration,
   scanMigrationFiles,
-  stateSnapshotMigrated,
 } from '../src/runtime/project-migration.js'
 import { resolveProjectDoc } from '../src/runtime/project-docs.js'
 import { publishStateSnapshot, readStateSnapshot } from '../src/runtime/state-storage.js'
@@ -208,20 +208,24 @@ describe('project migration evidence under file changes', () => {
     repo.close()
   })
 
-  function migrate() {
-    return runProjectMigration({
+  function migrationInput() {
+    return {
       repo,
       projectPath: dir,
       recordsRoot: join(dir, '.forgeloop'),
       now: '2026-12-06T00:00:00.000Z',
-    })
+    }
+  }
+
+  function migrate() {
+    return runProjectMigration(migrationInput())
   }
 
   it('skips unreadable sources and directories during inventory', () => {
     const source = join(dir, 'doc.md')
     writeFileSync(source, '# title')
     expect(scanMigrationFiles(source)).toEqual([])
-    vi.mocked(readFileSync).mockImplementationOnce(() => {
+    vi.mocked(statSync).mockImplementationOnce(() => {
       throw new Error('permission denied')
     })
     expect(scanMigrationFiles(dir)).toEqual([])
@@ -237,37 +241,39 @@ describe('project migration evidence under file changes', () => {
       const source = join(dir, path)
       mkdirSync(dirname(source), { recursive: true })
       writeFileSync(source, '# title')
-      vi.mocked(readFileSync)
-        .mockReturnValueOnce(Buffer.from('# title'))
-        .mockImplementationOnce(() => {
-          throw new Error('mount unavailable')
-        })
+      vi.mocked(readFileSync).mockImplementationOnce(() => {
+        throw new Error('mount unavailable')
+      })
       const outcome = migrate()
       expect(outcome).toMatchObject({
         failed: 1,
         stateWritten: 0,
         libraryWritten: 0,
-        results: [{ path, target, ok: false, reason: '读取失败：mount unavailable' }],
+        results: [{ path, target, ok: false, reason: 'mount unavailable' }],
       })
       expect(repo.libraryStore.list()).toHaveLength(0)
       expect(repo.stateStore.list(1)).toHaveLength(0)
     },
   )
 
-  it('skips a source removed between inventory and publication', () => {
+  it('reports a source removed between inventory and publication without writing a version', () => {
     const source = join(dir, 'doc.md')
     writeFileSync(source, '# removed')
-    vi.mocked(readFileSync).mockImplementationOnce(() => {
+    const metadata = statSync(source)
+    vi.mocked(statSync).mockImplementationOnce(() => {
       rmSync(source)
-      return Buffer.from('# removed')
+      return metadata
     })
-    expect(migrate()).toMatchObject({
+    const outcome = migrate()
+    expect(outcome).toMatchObject({
       counts: { total: 1 },
-      failed: 0,
-      results: [],
+      failed: 1,
+      results: [{ path: 'doc.md', target: 'library', ok: false }],
       libraryWritten: 0,
       stateWritten: 0,
     })
+    expect(outcome.results[0]?.reason).toContain('ENOENT')
+    expect(repo.libraryStore.list()).toEqual([])
   })
 
   it('distinguishes skipped package notes, missing library sources, and migrated status records', () => {
@@ -282,11 +288,15 @@ describe('project migration evidence under file changes', () => {
       stateWritten: 1,
       libraryWritten: 1,
     })
-    expect(migratedEntryIdOf(repo, 'docs\\architecture.md')).toBe('doc.architecture')
-    expect(migratedEntryIdOf(repo, 'packages/internal.md')).toBeNull()
-    expect(stateSnapshotMigrated(repo, 'docs/verification/result.md')).toBe(true)
-    expect(stateSnapshotMigrated(repo, 'docs/verification/other.md')).toBe(false)
-    repo.db.prepare('UPDATE library_entries SET missing=1 WHERE id=?').run('doc.architecture')
-    expect(migratedEntryIdOf(repo, 'docs/architecture.md')).toBeNull()
+    const current = (path: string) => migrationIsCurrent(migrationInput(), planFor(path))
+    expect(repo.libraryStore.latestVersion('doc.architecture')).toBe(1)
+    expect(current('docs\\architecture.md')).toBe(true)
+    expect(current('packages/internal.md')).toBe(false)
+    expect(current('docs/verification/result.md')).toBe(true)
+    expect(current('docs/verification/other.md')).toBe(false)
+    writeFileSync(join(dir, 'docs', 'architecture.md'), '# 已修改的架构')
+    expect(current('docs/architecture.md')).toBe(false)
+    rmSync(join(dir, 'docs', 'architecture.md'))
+    expect(current('docs/architecture.md')).toBe(false)
   })
 })

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
+import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { resolveConfig } from '../src/config.js'
 import type { AgentRunRequest, AgentRunResult } from '../src/runtime/agent-runner.js'
 import { requireValue } from './support/runtime.js'
@@ -74,10 +75,11 @@ function problemAnalysis(overrides: Record<string, unknown> = {}): string {
   })
 }
 
-function makeRuntime(root: string, text: string): ForgeLoopRuntime {
+function makeRuntime(root: string, text: string, onRun?: () => void): ForgeLoopRuntime {
   const runner: AgentLike = {
     run(request: AgentRunRequest): Promise<AgentRunResult> {
       return asyncResult(() => {
+        onRun?.()
         return {
           status: 'completed',
           text,
@@ -115,6 +117,127 @@ function tempProject(): string {
   roots.push(root)
   return root
 }
+
+const orderConvention = 'rules.order-status'
+const statusRule = '订单列表必须支持按状态筛选。'
+
+function publishOrderRule(runtime: ForgeLoopRuntime, status: 'confirmed' | 'draft', body: string) {
+  const header = {
+    id: orderConvention,
+    title: '订单列表',
+    status,
+    topics: ['订单'],
+    summary: '订单状态显示规则',
+    source: 'user:order-status',
+    updatedAt: '2026-12-15',
+  }
+  const result = publishLibraryEntry({
+    recordsRoot: runtime.config.recordsRoot,
+    repo: runtime.repo,
+    body: `<!-- library\n${JSON.stringify(header)}\n-->\n\n${body}\n`,
+    changeReason: '更新订单筛选规则',
+    changedBy: 'test',
+    now: '2026-12-15T08:00:00.000Z',
+  })
+  if (!result.ok) throw new Error(result.reason)
+  return result.path
+}
+
+function libraryAnalysis(overrides: Record<string, unknown> = {}): string {
+  return requirementAnalysis({
+    business_points: [point({ basis: 'project_convention', source: 'library:rules.order-status' })],
+    references: [
+      {
+        id: 'REF-1',
+        kind: 'library_entry',
+        locator: orderConvention,
+        version: 'v1',
+        excerpt: statusRule,
+        point_ids: ['BP-1'],
+        acceptance_ids: [],
+        ...overrides,
+      },
+    ],
+    library_review: {
+      reviewed: [{ id: orderConvention, mode: 'read' }],
+      used: [orderConvention],
+      gaps: [],
+    },
+  })
+}
+
+describe('versioned library conventions', () => {
+  it('records the effective confirmed version despite a newer draft without project Markdown', async () => {
+    const runtime = makeRuntime(tempProject(), libraryAnalysis())
+    try {
+      publishOrderRule(runtime, 'confirmed', statusRule)
+      publishOrderRule(runtime, 'draft', '订单按创建日期筛选。')
+      const reqId = submit(runtime)
+      const outcome = await runtime.analyzeRequirement(reqId)
+      expect(outcome.ok, outcome.message).toBe(true)
+      expect(runtime.repo.latestAnalysis(reqId)?.references).toMatchObject([
+        { kind: 'library_entry', locator: orderConvention, version: 'v1', excerpt: statusRule },
+      ])
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it.each([
+    ['wrong version', { version: 'v2' }, '版本不匹配'],
+    ['missing entry', { locator: 'rules.unknown' }, '未确认或不可读'],
+    ['metadata instead of body', { excerpt: '订单状态显示规则' }, '正文摘录'],
+    ['fabrication', { excerpt: '订单支持批量取消。' }, '正文摘录'],
+    ['punctuation', { excerpt: '。' }, '正文摘录'],
+    ['different source', { kind: 'owner_decision' }, '对应的 library_entry'],
+    ['unmapped reference', { point_ids: [], acceptance_ids: ['AC-1'] }, '对应的 library_entry'],
+  ] as const)('rejects %s', async (_case, overrides, message) => {
+    const runtime = makeRuntime(tempProject(), libraryAnalysis(overrides))
+    try {
+      publishOrderRule(runtime, 'confirmed', statusRule)
+      const reqId = submit(runtime)
+      const outcome = await runtime.analyzeRequirement(reqId)
+      expect(outcome.ok).toBe(false)
+      expect(outcome.message).toContain(message)
+      expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it('rejects a draft even when version and text match', async () => {
+    const runtime = makeRuntime(tempProject(), libraryAnalysis())
+    try {
+      publishOrderRule(runtime, 'draft', statusRule)
+      const outcome = await runtime.analyzeRequirement(submit(runtime))
+      expect(outcome.ok).toBe(false)
+      expect(outcome.message).toContain('未确认或不可读')
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it.each(['corrupt', 'revised'])('rejects %s evidence during the model run', async (change) => {
+    const runtime = makeRuntime(
+      tempProject(),
+      libraryAnalysis({ version: change === 'revised' ? 'v2' : 'v1' }),
+      () => {
+        if (change === 'corrupt') writeFileSync(path, 'invalid')
+        else publishOrderRule(runtime, 'confirmed', statusRule)
+      },
+    )
+    const path = publishOrderRule(runtime, 'confirmed', statusRule)
+    try {
+      const reqId = submit(runtime)
+      const outcome = await runtime.analyzeRequirement(reqId)
+      expect(outcome.ok).toBe(false)
+      expect(outcome.message).toContain('未确认或不可读')
+      expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
+    } finally {
+      runtime.close()
+    }
+  })
+})
 
 describe('business point sources', () => {
   it('accepts a user requirement quote that appears verbatim in the requirement text', async () => {

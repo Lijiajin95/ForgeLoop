@@ -9,8 +9,40 @@ describe('迁移去向判定', () => {
     })
   })
 
-  it('分类索引进需求库', () => {
-    expect(planFor('docs/product/library-index.md').toLibrary).toBe(true)
+  it('分类索引作为结构化资料迁移', () => {
+    expect(planFor('docs/product/library-index.md')).toMatchObject({
+      toLibrary: false,
+      toArchive: true,
+    })
+  })
+
+  it.each(['docs/product/library/README.md', 'docs/README.md', 'README.zh-CN.md'])(
+    '把旧版说明 %s 作为归档保留',
+    (path) => {
+      expect(planFor(path)).toEqual({
+        path,
+        toLibrary: false,
+        toState: false,
+        toArchive: true,
+        reason: '旧版说明',
+      })
+    },
+  )
+
+  it('区分仓库入口、旧版说明和需要发布的条目', () => {
+    const plans = [
+      'README.md',
+      'docs\\product\\library\\README.md',
+      'docs/product/library/design.md',
+    ].map(planFor)
+    expect(summarizePlan(plans)).toEqual({
+      total: 3,
+      toLibrary: 1,
+      toState: 0,
+      toArchive: 1,
+      skipped: 1,
+    })
+    expect(plans[1]?.path).toBe('docs/product/library/README.md')
   })
 
   it('验证与运维记录进状态域', () => {
@@ -43,7 +75,7 @@ describe('迁移去向判定', () => {
   })
 
   it('仓库约束文件不迁移', () => {
-    for (const file of ['AGENTS.md', 'CONTRIBUTING.md', 'README.md', 'docs/README.md']) {
+    for (const file of ['AGENTS.md', 'CONTRIBUTING.md', 'README.md']) {
       const plan = planFor(file)
       expect(plan.toLibrary).toBe(false)
       expect(plan.toState).toBe(false)
@@ -63,7 +95,7 @@ describe('迁移去向判定', () => {
       planFor('docs/verification/b.md'),
       planFor('packages/c.ts'),
     ])
-    expect(counts).toEqual({ toLibrary: 1, toState: 1, skipped: 1, total: 3 })
+    expect(counts).toEqual({ toLibrary: 1, toState: 1, toArchive: 0, skipped: 1, total: 3 })
   })
 })
 

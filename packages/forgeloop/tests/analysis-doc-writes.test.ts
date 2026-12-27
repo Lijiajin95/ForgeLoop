@@ -147,6 +147,9 @@ describe('business context drafts', () => {
     expect(outcome.ok).toBe(false)
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_failed')
     expect(existsSync(join(root, BUSINESS_CONTEXT_DOC))).toBe(false)
+    expect(
+      existsSync(join(root, '.forgeloop/projects/demo/documents/managed', BUSINESS_CONTEXT_DOC)),
+    ).toBe(false)
     expect(runtime.repo.businessContextChanges(reqId)).toMatchObject([
       { status: 'draft', requirementVersion: 1, reason: '识别到门店行业背景' },
     ])
@@ -165,13 +168,16 @@ describe('business context drafts', () => {
     expect(outcome.ok, outcome.message).toBe(true)
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('awaiting_clarification')
     expect(existsSync(join(root, BUSINESS_CONTEXT_DOC))).toBe(false)
+    expect(
+      existsSync(join(root, '.forgeloop/projects/demo/documents/managed', BUSINESS_CONTEXT_DOC)),
+    ).toBe(false)
     expect(runtime.repo.businessContextChanges(reqId)).toMatchObject([
       { status: 'draft', requirementVersion: 1 },
     ])
     runtime.close()
   })
 
-  it('writes the business context to the configured project path', async () => {
+  it('uses the configured logical path under project records', async () => {
     const root = tempRoot('forgeloop-context-custom-')
     const custom = 'docs/business/context.md'
     const runtime = makeRuntime(
@@ -182,8 +188,13 @@ describe('business context drafts', () => {
     const reqId = submit(runtime)
     const outcome = await runtime.analyzeRequirement(reqId)
     expect(outcome.ok, outcome.message).toBe(true)
-    expect(readFileSync(join(root, custom), 'utf8')).toBe(CONTEXT)
+    expect(
+      readFileSync(join(root, '.forgeloop/projects/demo/documents/managed', custom), 'utf8'),
+    ).toBe(CONTEXT)
     expect(existsSync(join(root, BUSINESS_CONTEXT_DOC))).toBe(false)
+    expect(
+      existsSync(join(root, '.forgeloop/projects/demo/documents/managed', BUSINESS_CONTEXT_DOC)),
+    ).toBe(false)
     runtime.close()
   })
 
@@ -196,7 +207,13 @@ describe('business context drafts', () => {
     const reqId = submit(runtime)
     const outcome = await runtime.analyzeRequirement(reqId)
     expect(outcome.ok, outcome.message).toBe(true)
-    expect(readFileSync(join(root, BUSINESS_CONTEXT_DOC), 'utf8')).toBe(CONTEXT)
+    expect(
+      readFileSync(
+        join(root, '.forgeloop/projects/demo/documents/managed', BUSINESS_CONTEXT_DOC),
+        'utf8',
+      ),
+    ).toBe(CONTEXT)
+    expect(existsSync(join(root, BUSINESS_CONTEXT_DOC))).toBe(false)
     expect(runtime.repo.businessContextChanges(reqId)).toMatchObject([
       {
         status: 'applied',
@@ -229,6 +246,9 @@ describe('business context drafts', () => {
     expect(runtime.repo.getRequirement(reqId)?.status).toBe('analysis_failed')
     expect(runtime.repo.businessContextChanges(reqId)).toMatchObject([{ status: 'draft' }])
     expect(existsSync(join(root, BUSINESS_CONTEXT_DOC))).toBe(false)
+    expect(
+      existsSync(join(root, '.forgeloop/projects/demo/documents/managed', BUSINESS_CONTEXT_DOC)),
+    ).toBe(false)
     runtime.close()
   })
 
@@ -240,6 +260,9 @@ describe('business context drafts', () => {
     expect(outcome.ok).toBe(false)
     expect(outcome.message).toContain('reason')
     expect(existsSync(join(root, BUSINESS_CONTEXT_DOC))).toBe(false)
+    expect(
+      existsSync(join(root, '.forgeloop/projects/demo/documents/managed', BUSINESS_CONTEXT_DOC)),
+    ).toBe(false)
     runtime.close()
   })
 })
