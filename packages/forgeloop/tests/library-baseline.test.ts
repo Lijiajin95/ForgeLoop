@@ -242,3 +242,38 @@ it('loads an entry after publication through a root path with a trailing separat
   expect(result.entries.map((item) => item.entry.id)).toEqual([FIELDS.id])
   expect(result.entries[0]?.content).toBe(body())
 })
+
+it('rejects an unavailable body even when copying an Error stripped its non-enumerable diagnostic', () => {
+  const saved = publishLibraryEntry({
+    recordsRoot: records,
+    repo,
+    body: body(),
+    changeReason: 'original',
+    changedBy: 'fixture',
+    now: NOW,
+  })
+  if (!saved.ok) throw new Error(saved.reason)
+  const row = repo.libraryStore.byId(FIELDS.id)
+  if (!row) throw new Error('Missing library index')
+  unlinkSync(saved.path)
+  const failed = versionReader.resolveLibraryVersion({
+    recordsRoot: records,
+    library: repo.libraryStore,
+    row,
+  })
+  if (failed.ok) throw new Error('Missing body was accepted')
+  const input = { repo, recordsRoot: records, projectPath: root, now: NOW }
+  const problem = Object.assign(new Error('storage diagnostic'), {
+    kind: 'version-body-missing',
+    version: 1,
+  })
+  const copied = { ...problem }
+  expect(copied).not.toHaveProperty('message')
+  vi.spyOn(versionReader, 'resolveLibraryVersion').mockReturnValueOnce({
+    ...failed,
+    issues: [copied],
+  })
+  expect(() => refreshLibraryIndex(input)).toThrow(/^需求库正文缺失$/u)
+  expect(() => refreshLibraryIndex(input)).toThrow(/版本 1 正文缺失/u)
+  expect(repo.libraryStore.byId(FIELDS.id)).toEqual(row)
+})

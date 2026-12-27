@@ -9,6 +9,7 @@ import * as planning from '../src/domain/library-rebuild.js'
 import { evidenceIdOf } from '../src/domain/library-rebuild.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import * as taxonomy from '../src/runtime/library-taxonomy.js'
 import { loadLibraryBaseline } from '../src/runtime/library-docs.js'
 import {
   LibraryRebuildService,
@@ -496,4 +497,32 @@ it('retains the later active run when an earlier registration finishes reentrant
     await current.whenIdle()
   }
   expect(current.status(second.runId)?.status).toBe('cancelled')
+})
+
+it('keeps a missing entry visible without sending the stale classification body to the model', async () => {
+  original('confirmed')
+  const stale = requireValue(baseline().entries[0]).entry
+  const stored = requireValue(repo.libraryStore.version(id, 1))
+  unlinkSync(join(config.recordsRoot, stored.path))
+  const current = baseline()
+  expect(current.entries).toEqual([])
+  expect(current.metadata.map((row) => row.id)).toEqual([id])
+  vi.spyOn(taxonomy, 'applicableLibraryEntries').mockReturnValueOnce([stale])
+  const runAgent = vi.fn<LibraryRebuildDeps['runner']['run']>().mockResolvedValue({
+    status: 'completed',
+    text: '{"candidates":[]}',
+    sessionId: 'rebuild-test',
+    reason: '',
+    transcriptPath: '',
+    durationMs: 1,
+    toolCalls: [],
+  })
+  const result = await run(service({ runner: { run: runAgent } }))
+  const prompt = requireValue(runAgent.mock.calls[0])[0].prompt
+  expect(prompt).toContain('[rules.refund] confirmed v1')
+  expect(prompt).toContain('[rules.refund] confirmed 正文缺失，保留元数据：Refund window')
+  expect(prompt).not.toContain('Refund immediately. refund.ts')
+  expect(prompt).not.toContain('（正文截断）')
+  expect(result.published).toBe(0)
+  expect(repo.libraryStore.latestVersion(id)).toBe(1)
 })
