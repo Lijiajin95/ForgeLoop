@@ -1,4 +1,8 @@
+import { architectureAlerts, type ArchitectureAlerts } from '../domain/architecture-alerts.js'
+import { architectureSyncStatus } from '../records/architecture-mainline.js'
+import type { RiskHistory } from '../domain/architecture-risk-history.js'
 import { asRecord } from '../domain/json.js'
+import { comparableRiskSnapshots, readRiskHistory } from '../records/architecture-risk-history.js'
 import type { Repository } from '../records/repository.js'
 
 export interface ArchitectureP1SeriesPoint {
@@ -115,6 +119,8 @@ export interface ArchitectureP1PropagationView {
   readonly totalExposure: number | null
   readonly weightedAverageImpact: number | null
   readonly normalizedWeightedPropagationCost: number | null
+  readonly normalizedDependentExposure?: number | null
+  readonly topDependents?: readonly unknown[]
   readonly graph: unknown
   readonly missingReasons: readonly string[]
   readonly topExposure: readonly unknown[]
@@ -154,6 +160,8 @@ export interface ArchitectureP1View {
   readonly functions: readonly ArchitectureP1FunctionRow[]
   readonly risks: readonly ArchitectureP1RiskRow[]
   readonly riskTotal: number
+  readonly riskHistory?: RiskHistory | undefined
+  readonly riskAlerts?: (ArchitectureAlerts & { comparable: boolean }) | undefined
   readonly windows: readonly ArchitectureP1WindowView[]
   readonly propagationByWindow?: Readonly<Record<string, ArchitectureP1PropagationView | null>>
   readonly propagation: ArchitectureP1PropagationView | null
@@ -282,6 +290,8 @@ function propagationView(
     totalExposure: numberOrNull(raw['totalExposure']),
     weightedAverageImpact: numberOrNull(raw['weightedAverageImpact']),
     normalizedWeightedPropagationCost: numberOrNull(raw['normalizedWeightedPropagationCost']),
+    normalizedDependentExposure: numberOrNull(raw['normalizedDependentExposure']),
+    topDependents: asArray(raw['topDependents']).slice(0, 20),
     graph: raw['graph'],
     missingReasons: missing.filter((code) => code !== ''),
     topExposure: asArray(raw['topExposure']).slice(0, 20),
@@ -410,13 +420,73 @@ function rankingsFor(
   }
 }
 
+function selectedHistory(
+  store: Repository['architectureP1'],
+  project: string,
+  history: SnapshotRow[],
+  selected: string | undefined,
+) {
+  if (
+    selected === undefined ||
+    !history.every((row) => Object.hasOwn(asRecord(row.payload) ?? {}, 'parent'))
+  )
+    return undefined
+  const selectedRow = history.at(-1)
+  const summary = asRecord(asRecord(asRecord(selectedRow?.payload)?.['riskSummary'])?.['summary'])
+  const active = numberOrNull(summary?.['active'])
+  if (active === null) return undefined
+  const result = readRiskHistory(store.db, project, history)
+  return result.instances.filter((item) => item.rightTruncated).length === active
+    ? result
+    : undefined
+}
+
+function applyHistory(row: ArchitectureP1RiskRow, history: RiskHistory | undefined) {
+  const instance = history?.instances.find((item) => item.id === row.id)
+  if (!instance) return row
+  const status =
+    instance.state === 'worsening' || instance.state === 'improving' || instance.state === 'mixed'
+      ? 'persisting'
+      : instance.state
+  return { ...row, status, sustainedCommitCount: instance.activeCommits }
+}
+
+function historySeries(rows: SnapshotRow[], history: RiskHistory | undefined) {
+  if (!history) return rows.map(seriesPoint)
+  const added = new Map<string, number>()
+  for (const event of history.events) {
+    if (event.state === 'new') added.set(event.commit, (added.get(event.commit) ?? 0) + 1)
+  }
+  return rows.map((row, index) => {
+    const point = seriesPoint(row)
+    return {
+      ...point,
+      riskNew: index === 0 || point.riskNew === null ? null : (added.get(row.commitSha) ?? 0),
+    }
+  })
+}
+
+function visibleSnapshots(
+  store: Repository['architectureP1'],
+  project: string,
+): readonly SnapshotRow[] {
+  const progress = architectureSyncStatus(store.db, project)
+  const synchronized = progress?.state === 'ready' || progress?.lastSuccessAt !== undefined
+  return store.snapshots(project, synchronized)
+}
+
+function alertsAt(history: SnapshotRow[], risk: RiskHistory | undefined, head: string) {
+  if (!risk) return undefined
+  return { ...architectureAlerts(risk, head), comparable: comparableRiskSnapshots(history) }
+}
+
 export function architectureP1View(
   repository: Repository,
   project: string,
   selected?: string,
 ): ArchitectureP1View | null {
   const store = repository.architectureP1
-  const snapshots: readonly SnapshotRow[] = store.snapshots(project)
+  const snapshots = visibleSnapshots(store, project)
   const latest =
     selected === undefined
       ? snapshots.at(-1)
@@ -427,6 +497,8 @@ export function architectureP1View(
   const runs = store.runs(project)
   const run = runs.find((item) => item.refCommit === head)
   const runPayload = asRecord(run?.payload) ?? {}
+  const history = seriesThrough(snapshots, latest)
+  const riskHistory = selectedHistory(store, project, history, selected)
   const rankings = rankingsFor(store, project, head, selected !== undefined)
   const windows = store
     .evolutionWindows(project, head)
@@ -442,11 +514,14 @@ export function architectureP1View(
     layerOrder: asArray(runPayload['layerOrder']).map((item) => String(item)),
     timingsMs: runPayload['timingsMs'] ?? null,
     counts: runPayload['counts'] ?? null,
-    series: seriesThrough(snapshots, latest).map(seriesPoint),
+    series: historySeries(history, riskHistory),
+    riskHistory,
+    riskAlerts: alertsAt(history, riskHistory, head),
     complexity: payload['complexity'] ?? null,
     decoupling: payload['decoupling'] ?? null,
     riskSummary: payload['riskSummary'] ?? null,
     ...rankings,
+    risks: rankings.risks.map((row) => applyHistory(row, riskHistory)),
     windows,
     propagationByWindow: Object.fromEntries(
       windows.map(({ key }) => [

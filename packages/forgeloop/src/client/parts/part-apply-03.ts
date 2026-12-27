@@ -124,6 +124,7 @@ export function ReliabilityPane(props: {
             points: report.history.architecture ?? [],
             scopedReadings: report.history.architectureObservations,
             architectureP1: report.history.architectureP1,
+            architectureSync: report.history.architectureSync,
             reader: props.architectureReader,
             revision: report.revision,
             head: report.history.architectureHead,

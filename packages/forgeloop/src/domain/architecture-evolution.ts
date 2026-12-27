@@ -1,6 +1,6 @@
 /** Deterministic, side-effect-free evolution hotspot and frequency-weighted propagation cost metrics. */
 
-import { reachablePaths } from './architecture-reachability.js'
+import { reachablePaths } from './architecture-reachability.ts'
 
 export type EvolutionFileClass = 'production' | 'test' | 'build' | 'generated' | 'docs' | 'other'
 export type EvolutionExcludedClass = Exclude<EvolutionFileClass, 'production'>
@@ -95,7 +95,7 @@ export class EvolutionInputError extends Error {
 }
 
 export const EVOLUTION_ALGORITHM_VERSION = 'architecture-evolution-v1'
-export const WEIGHTED_PROPAGATION_ALGORITHM_VERSION = 'architecture-weighted-propagation-v1'
+export const WEIGHTED_PROPAGATION_ALGORITHM_VERSION = 'architecture-weighted-propagation-v2'
 export const EVOLUTION_THRESHOLD_SOURCE = 'experimental-default-v1'
 
 export const DEFAULT_EVOLUTION_THRESHOLDS: EvolutionThresholds = {
@@ -1651,7 +1651,42 @@ export interface EvolutionPropagationGraphInfo {
   readonly uncoveredFileCount: number | null
 }
 
+interface DependentExposure {
+  readonly path: string
+  readonly dependentCount: number
+  readonly modificationFrequency: number
+  readonly exposure: number
+}
+
+function dependentExposure(
+  files: readonly EvolutionPropagationFile[],
+  graph: PreparedGraph,
+  limit: number,
+  activity: EvolutionActivity,
+) {
+  const deleted = new Set(
+    activity.identities.filter((row) => row.lastKind === 'delete').map((row) => row.currentPath),
+  )
+  const counts = new Map<string, number>()
+  for (const dependencies of graph.impacts.values()) {
+    for (const dependency of dependencies) counts.set(dependency, (counts.get(dependency) ?? 0) + 1)
+  }
+  let total = 0
+  const rows = files.map(({ path, modificationFrequency, weight, normalizedWeight }) => {
+    const dependentCount = deleted.has(path) ? 0 : (counts.get(path) ?? 0)
+    total += normalizedWeight * dependentCount
+    return { path, modificationFrequency, dependentCount, exposure: weight * dependentCount }
+  })
+  rows.sort((a, b) => b.exposure - a.exposure || compareText(a.path, b.path))
+  return {
+    normalizedDependentExposure: total / (graph.nodes.size - 1),
+    topDependents: rows.slice(0, limit),
+  }
+}
+
 export interface EvolutionPropagationReport {
+  readonly normalizedDependentExposure: number | null
+  readonly topDependents: readonly DependentExposure[]
   readonly algorithmVersion: string
   readonly status: 'measured' | 'partial' | 'missing'
   readonly missingReasons: readonly EvolutionMissingReason[]
@@ -1757,6 +1792,8 @@ function propagationMissingReport(input: PropagationMissingInput): EvolutionProp
     },
     businessCriticality: input.business,
     files: [],
+    normalizedDependentExposure: null,
+    topDependents: [],
     topExposure: [],
     topHighFrequencyHighImpact: [],
   }
@@ -1945,6 +1982,9 @@ export function evaluateWeightedPropagationCost(
     },
     businessCriticality: business,
     files,
+    ...(measured
+      ? dependentExposure(files, graphEnd.value, topLimit, activity)
+      : { normalizedDependentExposure: null, topDependents: [] }),
     topExposure: files.filter((file) => file.exposure !== null).slice(0, topLimit),
     topHighFrequencyHighImpact: files
       .filter((file) => file.highFrequency && file.highFrequencyHighImpact)

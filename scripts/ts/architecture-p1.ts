@@ -1,5 +1,13 @@
 #!/usr/bin/env node
 
+import { riskSignals, type FileSignals } from './support/architecture-risk-signals.ts'
+import { riskEvidence } from './support/architecture-risk-evidence.ts'
+import {
+  analysisScope,
+  loadFacts,
+  storeFacts,
+  type StoredFacts,
+} from './support/architecture-fact-cache.ts'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -12,6 +20,7 @@ import {
   ArchitectureP1Store,
   ARCHITECTURE_P1_SCHEMA,
 } from '../../packages/forgeloop/src/records/architecture-p1.ts'
+import { architectureCommitSha } from '../../packages/forgeloop/src/records/architecture-metrics.ts'
 import { inspectCommittedSources } from './architecture-commits.ts'
 import {
   aggregateComplexity,
@@ -73,6 +82,7 @@ export interface P1CommitFacts {
   readonly parent: string | null
   readonly graph: readonly GraphNode[] | null
   readonly files: readonly FileComplexity[] | null
+  readonly signals: readonly FileSignals[] | null
   readonly changes: readonly EvolutionFileChange[]
   readonly addedRanges: Readonly<Record<string, readonly { start: number; end: number }[]>>
   readonly evaluatorDigests: {
@@ -82,8 +92,14 @@ export interface P1CommitFacts {
   }
 }
 
+export type SourceFacts = { complexity: FileComplexity; signals: FileSignals }
 export interface P1FactCache {
-  readonly sourceFacts: Map<string, FileComplexity>
+  scope: string
+  policyRef?: string | undefined
+  cacheHits: { snapshots: number; files: number; changes: number }
+  readonly used: Set<string>
+  readonly snapshots: Map<string, StoredFacts>
+  readonly sourceFacts: Map<string, SourceFacts>
   readonly facts: Map<string, P1CommitFacts>
   readonly changes: Map<string, readonly EvolutionFileChange[]>
   readonly timings: { evaluatorMs: number; complexityMs: number; gitMs: number }
@@ -91,6 +107,10 @@ export interface P1FactCache {
 
 export function newP1Cache(): P1FactCache {
   return {
+    scope: '',
+    cacheHits: { snapshots: 0, files: 0, changes: 0 },
+    used: new Set(),
+    snapshots: new Map(),
     sourceFacts: new Map(),
     facts: new Map(),
     changes: new Map(),
@@ -259,12 +279,43 @@ function addedRangesFor(
 
 function changesFor(root: string, sha: string, cache: P1FactCache): readonly EvolutionFileChange[] {
   const cached = cache.changes.get(sha)
+  if (cached !== undefined && !cache.used.has(sha)) cache.cacheHits.changes++
+  cache.used.add(sha)
   if (cached !== undefined) return cached
   const started = performance.now()
   const changes = parseEvolutionChanges(root, sha)
   cache.timings.gitMs += Math.round(performance.now() - started)
   cache.changes.set(sha, changes)
   return changes
+}
+
+function restoreSnapshot(
+  info: CommitInfo,
+  changes: readonly EvolutionFileChange[],
+  cache: P1FactCache,
+): P1CommitFacts | undefined {
+  const previous = cache.snapshots.get(info.sha)
+  if (
+    !previous?.graph ||
+    previous.parent !== info.parent ||
+    previous.committedAt !== info.committedAt
+  )
+    return undefined
+  const sources = previous.keys.map((key) => cache.sourceFacts.get(key))
+  if (!sources.every((item): item is SourceFacts => item !== undefined)) return undefined
+  const facts = {
+    ...previous,
+    changes,
+    signals: sources.map((s) => s.signals),
+    files: applyGraphComplexity(
+      sources.map((s) => s.complexity),
+      previous.graph,
+    ),
+  }
+  cache.facts.set(info.sha, facts)
+  cache.cacheHits.snapshots++
+  cache.cacheHits.files += sources.length
+  return facts
 }
 
 function factsFor(
@@ -274,10 +325,17 @@ function factsFor(
   log: (line: string) => void,
 ): P1CommitFacts {
   const cached = cache.facts.get(info.sha)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) {
+    cache.used.add(info.sha)
+    return cached
+  }
   const changes = changesFor(root, info.sha, cache)
 
+  const restored = restoreSnapshot(info, changes, cache)
+  if (restored) return restored
+  const keys: string[] = []
   let files: readonly FileComplexity[] | null = null
+  let signals: readonly FileSignals[] | null = null
   let graph: readonly GraphNode[] | null = null
   let digests: P1CommitFacts['evaluatorDigests'] = {
     policySha256: null,
@@ -286,7 +344,7 @@ function factsFor(
   }
   const evalStart = performance.now()
   try {
-    const scan = inspectCommittedSources(root, info.sha)
+    const scan = inspectCommittedSources(root, info.sha, cache.policyRef)
     cache.timings.evaluatorMs += Math.round(performance.now() - evalStart)
     graph = scan.graph.map((node) => ({ ...node, dependsOn: [...node.dependsOn] }))
     digests = {
@@ -297,13 +355,21 @@ function factsFor(
     const start = performance.now()
     const raw = scan.sources.map(({ path, source }) => {
       const key = path + '@' + createHash('sha256').update(source).digest('hex')
+      keys.push(key)
       const prior = cache.sourceFacts.get(key)
       if (prior) return prior
-      const measured = measureFileComplexity(path, source)
+      const measured = {
+        complexity: measureFileComplexity(path, source),
+        signals: riskSignals(path, source),
+      }
       cache.sourceFacts.set(key, measured)
       return measured
     })
-    files = applyGraphComplexity(raw, graph)
+    files = applyGraphComplexity(
+      raw.map((s) => s.complexity),
+      graph,
+    )
+    signals = raw.map((s) => s.signals)
     cache.timings.complexityMs += Math.round(performance.now() - start)
   } catch (error) {
     log('历史图不可用 ' + info.sha + ' ' + String(error))
@@ -314,17 +380,36 @@ function factsFor(
     parent: info.parent,
     graph,
     files,
+    signals,
     changes,
     addedRanges: addedRangesFor(root, info.sha, info.parent),
     evaluatorDigests: digests,
+  }
+  if (graph && files) {
+    cache.snapshots.set(info.sha, {
+      sha: info.sha,
+      parent: info.parent,
+      committedAt: info.committedAt,
+      graph,
+      keys,
+      addedRanges: facts.addedRanges,
+      evaluatorDigests: digests,
+    })
   }
   cache.facts.set(info.sha, facts)
   return facts
 }
 
-function layerDefinitions(root: string): readonly { name: string; mayImport: readonly string[] }[] {
+function layerDefinitions(
+  root: string,
+  policyRef?: string,
+): readonly { name: string; mayImport: readonly string[] }[] {
   const contract = asRecord(
-    JSON.parse(readFileSync(join(root, 'contracts/architecture.json'), 'utf8')),
+    JSON.parse(
+      policyRef === undefined
+        ? readFileSync(join(root, 'contracts/architecture.json'), 'utf8')
+        : git(root, ['show', policyRef + ':contracts/architecture.json']),
+    ),
   )
   const layers = contract?.['layers']
   if (!Array.isArray(layers)) return []
@@ -344,8 +429,8 @@ function layerDefinitions(root: string): readonly { name: string; mayImport: rea
   return result
 }
 
-export function layerOrderOf(root: string): readonly string[] {
-  const layers = layerDefinitions(root)
+export function layerOrderOf(root: string, policyRef?: string): readonly string[] {
+  const layers = layerDefinitions(root, policyRef)
   const names = layers.map((layer) => layer.name)
   const incoming = new Map<string, number>(names.map((name) => [name, 0]))
   for (const layer of layers)
@@ -448,21 +533,26 @@ function semanticMappingOf(input: {
     .flatMap((commit) => commit.files.map((file) => file.path))
     .filter((path) => /(^|\/)(tests?|__tests__)\//.test(path) || /\.test\.ts$/.test(path))
   const tests = [...new Set(testFiles)].sort().map((testPath) => ({ testPath }))
+  const productionFiles = input.files.map((file) => file.path)
+  const libraryQuery = {
+    recordsRoot: input.libraryRoot,
+    project: input.project,
+    cutoff: input.cutoff,
+    commits,
+    productionFiles,
+  }
   return analyzeSemanticMapping({
-    ...semanticLibraryInput({
-      recordsRoot: input.libraryRoot,
-      project: input.project,
-      cutoff: input.cutoff,
-      commits,
-    }),
+    ...semanticLibraryInput(libraryQuery),
     commits,
     sourceReferences,
     tests,
-    productionFiles: input.files.map((file) => file.path),
+    productionFiles,
   })
 }
 
 interface SeriesEntry {
+  readonly productionChanged: boolean
+  readonly expiredCommit: string | null
   readonly commit: string
   readonly committedAt: string
   readonly fileCount: number
@@ -502,6 +592,7 @@ function commitSeriesEntry(input: {
   readonly windowIndex: number
   readonly previousDecoupling: StructuralDecouplingResult | undefined
   readonly previousRisk: ArchitectureRiskDetection | undefined
+  readonly evidence: ReturnType<typeof riskEvidence>
 }): {
   readonly entry: SeriesEntry
   readonly decoupling: StructuralDecouplingResult
@@ -522,6 +613,7 @@ function commitSeriesEntry(input: {
     churn: historyForRisk.churn.get(fact.path) ?? 0,
   }))
   const risks = detectArchitectureRisks({
+    ...input.evidence,
     observedAt: input.info.committedAt,
     commit: input.info.sha,
     files: fileFacts,
@@ -543,6 +635,11 @@ function commitSeriesEntry(input: {
     entry: {
       commit: input.info.sha,
       committedAt: input.info.committedAt,
+      productionChanged:
+        input.windowCommits[input.windowIndex]?.files.some(
+          (file) => file.fileClass === 'production',
+        ) ?? false,
+      expiredCommit: input.windowCommits[input.windowIndex - 90]?.sha ?? null,
       ...complexityTotals(files),
       decouplingScore: decoupling.score,
       riskActive: risks.status === 'insufficient-samples' && active === 0 ? null : active,
@@ -555,6 +652,7 @@ function commitSeriesEntry(input: {
 
 function riskSummaryOf(risks: ArchitectureRiskDetection) {
   return {
+    evidenceVersion: 'typescript-guards-and-declared-relationships-v1',
     status: risks.status,
     summary: risks.summary,
     kinds: countBy(risks.findings, (finding) => finding.kind),
@@ -569,6 +667,8 @@ function riskSummaryOf(risks: ArchitectureRiskDetection) {
 }
 
 function buildSeries(input: {
+  readonly project: string
+  readonly libraryRoot: string | null
   readonly root: string
   readonly history: readonly CommitInfo[]
   readonly windowStart: number
@@ -582,12 +682,15 @@ function buildSeries(input: {
 }): {
   readonly series: readonly SeriesEntry[]
   readonly riskHistory: ReadonlyMap<string, ArchitectureRiskDetection>
+  readonly semantics: ReadonlyMap<string, SemanticMappingAnalysis>
   readonly refDecoupling: StructuralDecouplingResult | null
   readonly riskSummary: Record<string, unknown>
   readonly refRisks: ArchitectureRiskDetection | undefined
 } {
   const series: SeriesEntry[] = []
   const riskHistory = new Map<string, ArchitectureRiskDetection>()
+  const semantics = new Map<string, SemanticMappingAnalysis>()
+  let previous: P1CommitFacts | undefined
   let previousDecoupling: StructuralDecouplingResult | undefined
   let previousRisk: ArchitectureRiskDetection | undefined
   let riskSummary: Record<string, unknown> = {}
@@ -596,7 +699,17 @@ function buildSeries(input: {
     const info = input.history[index]
     if (info === undefined) continue
     const facts = factsFor(input.root, info, input.cache, input.log)
+    const analysis = semanticMappingOf({
+      project: input.project,
+      libraryRoot: input.libraryRoot,
+      cutoff: info.committedAt,
+      history: input.windowCommits.slice(0, index + 1),
+      graph: facts.graph ?? [],
+      files: facts.files ?? [],
+    })
+    semantics.set(info.sha, analysis)
     const point = commitSeriesEntry({
+      evidence: riskEvidence(facts, previous, analysis.mappings),
       info,
       facts,
       layerOrder: input.layerOrder,
@@ -606,6 +719,7 @@ function buildSeries(input: {
       previousDecoupling,
       previousRisk,
     })
+    previous = facts
     previousDecoupling = point.decoupling
     previousRisk = point.risks
     riskHistory.set(info.sha, point.risks)
@@ -615,7 +729,7 @@ function buildSeries(input: {
       riskSummary = riskSummaryOf(point.risks)
     }
   }
-  return { series, riskHistory, refDecoupling, riskSummary, refRisks: previousRisk }
+  return { series, riskHistory, semantics, refDecoupling, riskSummary, refRisks: previousRisk }
 }
 
 function baselineIndexOf(
@@ -771,7 +885,7 @@ function prepareCollection(
     windowStart: Math.max(0, cutoffIndex - limit + 1),
     windowSpecs,
     historyCommits,
-    layerOrder: layerOrderOf(root),
+    layerOrder: layerOrderOf(root, cache.policyRef),
   }
 }
 
@@ -795,8 +909,7 @@ function refComplexity(input: {
 }
 
 interface PersistInput {
-  readonly referenceOnly: boolean
-  readonly libraryRoot: string | null
+  readonly selected: ReadonlySet<string> | undefined
   readonly root: string
   readonly databasePath: string
   readonly project: string
@@ -811,6 +924,7 @@ interface PersistInput {
   readonly propagationReports: ReturnType<typeof evaluateWeightedPropagationCost>[]
   readonly series: readonly SeriesEntry[]
   readonly riskHistory: ReadonlyMap<string, ArchitectureRiskDetection>
+  readonly semantics: ReadonlyMap<string, SemanticMappingAnalysis>
   readonly refAggregate: ReturnType<typeof aggregateComplexity>
   readonly refDecoupling: StructuralDecouplingResult | null
   readonly riskSummary: Record<string, unknown>
@@ -828,6 +942,7 @@ function persistCollection(input: PersistInput): void {
     database.exec('BEGIN IMMEDIATE')
     writeWindowRows(store, input)
     writeRefRows(store, input)
+    storeFacts(database, input.project, input.cache)
     store.recordRun({
       project: input.project,
       refCommit: input.prepared.ref,
@@ -859,6 +974,7 @@ function persistCollection(input: PersistInput): void {
         },
       },
     })
+    if (input.cache.policyRef !== undefined) assertMainline(input.root, input.prepared.ref)
     database.exec('COMMIT')
   } finally {
     database.close()
@@ -889,6 +1005,7 @@ function writeHistoricalDetails(
   })
   const graph = facts.graph ?? []
   const layerMap = Object.fromEntries(graph.map((node) => [node.path, node.layer]))
+  let hotspotRows = 0
   for (const window of windowSpecs) {
     const params = {
       commits: history,
@@ -897,16 +1014,13 @@ function writeHistoricalDetails(
       graphSnapshots: snapshot.graphSnapshots,
     }
     const label = evolutionWindowLabel(window)
-    store.replaceEvolution(
-      input.project,
-      info.sha,
-      label,
-      evaluateEvolutionWindow({
-        ...params,
-        complexitySnapshots: snapshot.complexitySnapshots,
-        layerMap,
-      }),
-    )
+    const report = evaluateEvolutionWindow({
+      ...params,
+      complexitySnapshots: snapshot.complexitySnapshots,
+      layerMap,
+    })
+    hotspotRows += report.files.length
+    store.replaceEvolution(input.project, info.sha, label, report)
     store.replaceWeightedPropagation(
       input.project,
       info.sha,
@@ -914,14 +1028,8 @@ function writeHistoricalDetails(
       evaluateWeightedPropagationCost({ ...params, topLimit: 20 }),
     )
   }
-  const semantic = semanticMappingOf({
-    history,
-    graph,
-    project: input.project,
-    files: facts.files ?? [],
-    cutoff: info.committedAt,
-    libraryRoot: input.libraryRoot,
-  })
+  const semantic = input.semantics.get(info.sha)
+  if (!semantic) throw new Error('历史语义快照缺失 ' + info.sha)
   store.replaceSemanticMapping(
     input.project,
     info.sha,
@@ -929,6 +1037,7 @@ function writeHistoricalDetails(
     semantic,
   )
   return {
+    hotspotRows,
     windowStart: first.sha,
     windowEnd: info.sha,
     layerOrder: input.prepared.layerOrder,
@@ -939,30 +1048,37 @@ function writeHistoricalDetails(
 function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void {
   const { prepared } = input
   for (const info of prepared.window) {
+    if (input.selected && !input.selected.has(info.sha)) continue
     const facts = factsFor(input.root, info, input.cache, input.log)
     const point = input.series.find((entry) => entry.commit === info.sha)
     const isRef = info.sha === prepared.ref
-    if (!isRef && input.referenceOnly) continue
     if (facts.files === null || facts.graph === null) throw new Error('历史快照不完整 ' + info.sha)
     const risk = input.riskHistory.get(info.sha)
-    const detail = isRef ? {} : writeHistoricalDetails(store, input, info, facts)
+    if (!risk || !point) throw new Error('历史度量不完整 ' + info.sha)
+    const detail = isRef
+      ? { hotspotRows: input.reports.reduce((sum, report) => sum + report.files.length, 0) }
+      : writeHistoricalDetails(store, input, info, facts)
     store.replaceSnapshot({
       project: input.project,
       commit: info.sha,
       algorithmVersion: P1_ALGORITHM_VERSION,
       generatedAt: input.generatedAt,
       payload: {
-        commit: info.sha,
-        committedAt: info.committedAt,
+        ...point,
         parent: info.parent,
         algorithmVersion: P1_ALGORITHM_VERSION,
+        riskAlgorithm: {
+          ...ARCHITECTURE_RISK_ALGORITHM,
+          inputs: 'typescript-guards-and-declared-relationships-v1',
+        },
+        riskThresholds: risk.thresholds,
+        riskRows: risk.findings.length + risk.resolved.length + risk.unobserved.length,
         moduleCount: facts.graph.length,
-        ...point,
         evaluatorDigests: facts.evaluatorDigests,
         windowStart: prepared.first.sha,
         windowEnd: prepared.ref,
         ...detail,
-        ...(risk ? { riskSummary: riskSummaryOf(risk) } : {}),
+        riskSummary: riskSummaryOf(risk),
         ...(isRef
           ? {
               complexity: input.refAggregate,
@@ -981,7 +1097,7 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
         file.functions.map((value, ordinal) => ({ path: file.path, ordinal, value })),
       ),
     )
-    if (risk) store.replaceRisks(input.project, info.sha, risk)
+    store.replaceRisks(input.project, info.sha, risk)
   }
 }
 
@@ -1013,6 +1129,8 @@ function writeRefRows(store: ArchitectureP1Store, input: PersistInput): void {
 }
 
 export interface P1CollectionSummary {
+  readonly snapshotReads: number
+  readonly cacheHits: P1FactCache['cacheHits']
   readonly project: string
   readonly ref: string
   readonly generatedAt: string
@@ -1063,6 +1181,27 @@ export interface P1CollectionSummary {
   }
 }
 
+function growthSummary(aggregate: ReturnType<typeof aggregateComplexity>) {
+  const growth = aggregate.growth
+  return growth === null
+    ? null
+    : {
+        added: growth.added,
+        removed: growth.removed,
+        net: growth.net,
+        growthRate: growth.growthRate,
+      }
+}
+
+function propagationSummary(last: ReturnType<typeof evaluateWeightedPropagationCost> | undefined) {
+  return {
+    status: last?.status ?? 'missing',
+    totalExposure: last?.totalExposure ?? null,
+    normalizedWeightedPropagationCost: last?.normalizedWeightedPropagationCost ?? null,
+    normalizedDependentExposure: last?.normalizedDependentExposure ?? null,
+  }
+}
+
 function summaryOf(input: {
   readonly project: string
   readonly generatedAt: string
@@ -1081,6 +1220,8 @@ function summaryOf(input: {
 }): P1CollectionSummary {
   const last = input.propagationReports.at(-1)
   return {
+    snapshotReads: input.cache.facts.size,
+    cacheHits: input.cache.cacheHits,
     project: input.project,
     ref: input.prepared.ref,
     generatedAt: input.generatedAt,
@@ -1125,14 +1266,7 @@ function summaryOf(input: {
         highComplexity: input.refAggregate.highComplexity,
         hugeFunctions: input.refAggregate.hugeFunctions,
         concentration: input.refAggregate.concentration,
-        growth: input.refAggregate.growth
-          ? {
-              added: input.refAggregate.growth.added,
-              removed: input.refAggregate.growth.removed,
-              net: input.refAggregate.growth.net,
-              growthRate: input.refAggregate.growth.growthRate,
-            }
-          : null,
+        growth: growthSummary(input.refAggregate),
       },
       decoupling: {
         score: input.refDecoupling?.score ?? null,
@@ -1146,11 +1280,7 @@ function summaryOf(input: {
         effectiveProductionCommitCount: report.denominators.effectiveProductionCommitCount,
         missingReasons: report.missingReasons.map((reason) => reason.code),
       })),
-      weightedPropagation: {
-        status: last?.status ?? 'missing',
-        totalExposure: last?.totalExposure ?? null,
-        normalizedWeightedPropagationCost: last?.normalizedWeightedPropagationCost ?? null,
-      },
+      weightedPropagation: propagationSummary(last),
       semanticMapping: {
         formalMappings: input.semantic.counts.confirmedFormal,
         candidateMappings: input.semantic.counts.candidates,
@@ -1160,22 +1290,66 @@ function summaryOf(input: {
   }
 }
 
-export function collectArchitectureP1(input: {
+function assertMainline(root: string, ref: string): void {
+  if (git(root, ['rev-parse', '--verify', 'refs/heads/main']).trim() !== ref)
+    throw new Error('refs/heads/main 与目标提交不一致')
+}
+
+function mainlineSelection(input: P1CollectionInput): ReadonlySet<string> | undefined {
+  if (input.mainlineOnly === undefined) return undefined
+  if (input.referenceOnly === true) throw new Error('--mainline-only 不能与 --reference-only 混用')
+  if (!architectureCommitSha(input.ref)) throw new Error('--mainline-only 需要 --ref 为完整 SHA')
+  const selected = new Set(input.mainlineOnly)
+  if (
+    !selected.has(input.ref) ||
+    selected.size !== input.mainlineOnly.length ||
+    !input.mainlineOnly.every(architectureCommitSha)
+  ) {
+    throw new Error('--mainline-only 需要含主线 tip 且不重复的完整 SHA 清单')
+  }
+  assertMainline(input.root, input.ref)
+  return selected
+}
+
+interface P1CollectionInput {
   readonly root: string
   readonly databasePath: string
   readonly project: string
   readonly ref: string
+  readonly reuseDatabase?: string | undefined
   readonly referenceOnly?: boolean
+  readonly mainlineOnly?: readonly string[] | undefined
   readonly limit?: number
   readonly libraryRoot?: string | null
   readonly cache?: P1FactCache
   readonly log?: (line: string) => void
-}): P1CollectionSummary {
+}
+
+function prepareRun(input: P1CollectionInput, cache: P1FactCache) {
+  const selected = mainlineSelection(input)
+  cache.policyRef = selected ? input.ref : undefined
+  const policyPath = (cache.policyRef ?? 'HEAD') + ':contracts/architecture.json'
+  const policy = git(input.root, ['show', policyPath])
+  const scope = analysisScope(policy, input.project, resolve(input.root))
+  loadFacts(input.reuseDatabase ?? input.databasePath, input.project, scope, cache)
+  cache.facts.clear()
+  const prepared = prepareCollection(input.root, input.ref, input.limit ?? 90, cache)
+  if (selected && prepared.window.filter((info) => selected.has(info.sha)).length !== selected.size)
+    throw new Error('--mainline-only 包含本次窗口外的提交')
+  return {
+    selected: input.referenceOnly === true ? new Set([prepared.ref]) : selected,
+    policyPath,
+    policy,
+    prepared,
+  }
+}
+
+export function collectArchitectureP1(input: P1CollectionInput): P1CollectionSummary {
   const started = performance.now()
   const cache = input.cache ?? newP1Cache()
   const log = input.log ?? (() => undefined)
   const generatedAt = new Date().toISOString()
-  const prepared = prepareCollection(input.root, input.ref, input.limit ?? 90, cache)
+  const { selected, policyPath, policy, prepared } = prepareRun(input, cache)
   const snapshot = snapshotFacts({
     root: input.root,
     history: prepared.history,
@@ -1215,6 +1389,8 @@ export function collectArchitectureP1(input: {
     }),
   )
   const built = buildSeries({
+    project: input.project,
+    libraryRoot: input.libraryRoot ?? null,
     root: input.root,
     history: prepared.history,
     windowStart: prepared.windowStart,
@@ -1236,17 +1412,12 @@ export function collectArchitectureP1(input: {
     log,
   })
   const refFiles = endFacts.files
-  const semantic = semanticMappingOf({
-    cutoff: prepared.last.committedAt,
-    project: input.project,
-    history: prepared.historyCommits,
-    files: refFiles,
-    graph: endFacts.graph,
-    libraryRoot: input.libraryRoot ?? null,
-  })
+  const semantic = built.semantics.get(prepared.ref)
+  if (!semantic) throw new Error('目标提交缺少语义快照')
+  if (git(input.root, ['show', policyPath]) !== policy) throw new Error('采集时架构契约发生变化')
   persistCollection({
-    referenceOnly: input.referenceOnly ?? false,
-    libraryRoot: input.libraryRoot ?? null,
+    selected,
+    semantics: built.semantics,
     root: input.root,
     databasePath: input.databasePath,
     project: input.project,
@@ -1314,7 +1485,11 @@ if (
       databasePath: flag('--db'),
       project: flag('--project'),
       ref: flag('--ref'),
+      reuseDatabase: process.argv.includes('--reuse-db') ? flag('--reuse-db') : undefined,
       referenceOnly: process.argv.includes('--reference-only'),
+      mainlineOnly: process.argv.includes('--mainline-only')
+        ? flag('--mainline-only').split(',')
+        : undefined,
       limit: process.argv.includes('--limit') ? Number(flag('--limit')) : 90,
       libraryRoot: process.argv.includes('--library-root')
         ? flag('--library-root')

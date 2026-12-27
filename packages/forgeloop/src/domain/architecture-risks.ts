@@ -10,7 +10,7 @@
  * `previousFindings`; findings match by `id` (`kind::detectionObject`). `sustainedCommitCount` counts
  * consecutive observation points in the current episode (one evaluation is normally one commit).
  */
-import { reachablePaths } from './architecture-reachability.js'
+import { reachablePaths } from './architecture-reachability.ts'
 
 export const ARCHITECTURE_RISK_ALGORITHM = {
   id: 'forgeloop-architecture-candidate-risks',

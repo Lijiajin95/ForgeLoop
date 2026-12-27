@@ -9,6 +9,7 @@ import {
   architectureMetricGroups,
   architectureMetricDefinitions,
 } from './architecture-metrics-catalog'
+import { mainlineStatus } from './architecture-sync'
 
 type Point = ReliabilityContract.ArchitectureCommitPoint
 type StructuralMetric = keyof NonNullable<Point['metrics']>
@@ -1159,6 +1160,7 @@ export function ArchitectureHistory(props: {
   reader?: Reader | undefined
   revision?: string | undefined
   architectureP1?: ReliabilityContract.ArchitectureP1View | undefined
+  architectureSync?: ReliabilityContract.ArchitectureSyncView | undefined
   head?: string | undefined
   onEvaluate?: ((commit: string, ticket?: string) => Promise<void>) | undefined
   onOpenEvidence?: () => void
@@ -1216,6 +1218,7 @@ export function ArchitectureHistory(props: {
           onEvaluate: props.onEvaluate,
         })
       : null,
+    props.architectureSync ? mainlineStatus(props.architectureSync, language === 0) : null,
     observationPicker({
       t,
       active: observation,

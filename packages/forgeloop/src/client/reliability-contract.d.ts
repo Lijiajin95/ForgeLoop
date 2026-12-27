@@ -815,6 +815,8 @@ declare namespace ReliabilityContract {
     readonly totalExposure: number | null
     readonly weightedAverageImpact: number | null
     readonly normalizedWeightedPropagationCost: number | null
+    readonly normalizedDependentExposure?: number | null
+    readonly topDependents?: readonly unknown[]
     readonly graph: unknown
     readonly missingReasons: readonly string[]
     readonly topExposure: readonly unknown[]
@@ -838,7 +840,59 @@ declare namespace ReliabilityContract {
     readonly taskImpactSummary: unknown
   }
 
+  interface ArchitectureRiskHistory {
+    readonly counts: Readonly<Record<string, number>>
+    readonly latest: {
+      readonly new: number
+      readonly resolved: number
+      readonly reappeared: number
+    }
+    readonly instances: readonly {
+      readonly id: string
+      readonly object: string
+      readonly kind: string
+      readonly state: string
+      readonly first: string | null
+      readonly last: string | null
+      readonly activeCommits: number
+      readonly recurrences: number
+      readonly leftTruncated: boolean
+      readonly rightTruncated: boolean
+    }[]
+    readonly events: readonly {
+      readonly id: string
+      readonly object: string
+      readonly kind: string
+      readonly commit: string
+      readonly state: string
+      readonly reason?: string | undefined
+      readonly changes: readonly {
+        readonly key: string
+        readonly before: number
+        readonly after: number
+      }[]
+    }[]
+  }
+
+  interface ArchitectureAlerts {
+    readonly comparable: boolean
+    readonly added: number
+    readonly worsened: number
+    readonly reappeared: number
+    readonly resolved: number
+    readonly incomparable: number
+    readonly items: readonly {
+      readonly id: string
+      readonly kind: string
+      readonly object: string
+      readonly state: 'new' | 'worsening' | 'reappeared'
+      readonly changes: ArchitectureRiskHistory['events'][number]['changes']
+    }[]
+  }
+
   interface ArchitectureP1View {
+    readonly riskAlerts?: ArchitectureAlerts
+    readonly riskHistory?: ArchitectureRiskHistory | undefined
     readonly head: string | null
     readonly generatedAt: string | null
     readonly algorithmVersion: string | null
@@ -860,7 +914,23 @@ declare namespace ReliabilityContract {
     readonly semantic: ArchitectureP1SemanticView | null
   }
 
+  interface ArchitectureSyncView {
+    readonly state: 'queued' | 'scan' | 'history' | 'publish' | 'ready' | 'failed'
+    readonly head: string
+    readonly total: number
+    readonly complete: number
+    readonly updatedAt: string
+    readonly startedAt?: string
+    readonly lastSuccessAt?: string
+    readonly elapsedMs?: number
+    readonly nextAt?: string
+    readonly error?: string
+    readonly cacheHits?: number
+    readonly cacheTotal?: number
+  }
+
   interface ReliabilityHistoryView {
+    readonly architectureSync?: ArchitectureSyncView
     readonly architectureHead?: string
     readonly architectureObservations?: readonly ArchitectureObservationView[]
     readonly architectureP1?: ArchitectureP1View

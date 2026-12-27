@@ -1097,6 +1097,23 @@ describe('frequency-weighted propagation cost', () => {
     })
   }
 
+  it('distinguishes transitive consumers from dependencies using the same modification weights', () => {
+    const report = evaluate()
+    expect(report.normalizedDependentExposure).toBeCloseTo(1 / 6, 12)
+    expect(report.topDependents.map((row) => [row.path, row.dependentCount])).toEqual([
+      ['src/c.ts', 2],
+      ['src/b.ts', 1],
+      ['src/a.ts', 0],
+      ['src/d.ts', 0],
+    ])
+    expect(report.topDependents[0]?.exposure).toBe(0.5)
+    expect(evaluate({ topLimit: 1 }).topDependents).toHaveLength(1)
+    expect(evaluate({ graphSnapshots: undefined })).toMatchObject({
+      normalizedDependentExposure: null,
+      topDependents: [],
+    })
+  })
+
   it('computes W_i, exposure, total exposure, weighted impact and normalized cost by hand', () => {
     const report = evaluate()
     expect(report.algorithmVersion).toBe(WEIGHTED_PROPAGATION_ALGORITHM_VERSION)
@@ -1442,6 +1459,13 @@ describe('frequency-weighted propagation cost: partial data and boundaries', () 
       impactedFileCount: 0,
       exposure: 0,
     })
+    const stale = evaluateWeightedPropagationCost({
+      commits: [commit('d1', 0, [del('src/c.ts', 5)])],
+      cutoff: 'd1',
+      window: { kind: 'commits', count: 10 },
+      graphSnapshots: [standardGraph('d1')],
+    })
+    expect(stale.normalizedDependentExposure).toBe(0)
     expect(deleted.totalExposure).toBe(0)
     expect(deleted.normalizedWeightedPropagationCost).toBe(0)
   })

@@ -1,3 +1,4 @@
+import { ACTIVITY_SCHEMA } from './architecture-activity.js'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -787,6 +788,45 @@ CREATE TABLE IF NOT EXISTS requirement_stops (
     resumed_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS architecture_mainline_sync (
+  project TEXT PRIMARY KEY,
+  owner TEXT NOT NULL DEFAULT '',
+  expires_ms INTEGER NOT NULL DEFAULT 0,
+  status_json TEXT CHECK (status_json IS NULL OR json_valid(status_json))
+);
+
+CREATE TABLE IF NOT EXISTS architecture_semantic_reviews (
+  revision INTEGER PRIMARY KEY,
+  project TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  entry_version INTEGER NOT NULL,
+  body_sha256 TEXT NOT NULL,
+  original_path TEXT NOT NULL,
+  candidate_digest TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('confirm','reject')),
+  target_path TEXT NOT NULL,
+  capability TEXT NOT NULL,
+  component TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  source TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS architecture_review_window ON architecture_semantic_reviews(project,reviewed_at);
+
+CREATE TABLE IF NOT EXISTS architecture_execution_baselines (
+    project TEXT NOT NULL,
+    req_id TEXT NOT NULL,
+    requirement_version INTEGER NOT NULL,
+    plan_version INTEGER NOT NULL,
+    baseline_commit TEXT NOT NULL,
+    snapshot_commit TEXT NOT NULL,
+    measured_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+    digest TEXT NOT NULL,
+    PRIMARY KEY (project,req_id,requirement_version,plan_version,baseline_commit,snapshot_commit)
+);
 CREATE TABLE IF NOT EXISTS requirement_code_candidates (
     req_id TEXT NOT NULL,
     plan_version INTEGER NOT NULL,
@@ -1113,6 +1153,7 @@ export class Database {
       handle.exec(ARCHITECTURE_METRICS_SCHEMA)
       handle.exec(ARCHITECTURE_P1_SCHEMA)
       handle.exec(ARCHITECTURE_OBSERVATIONS_SCHEMA)
+      handle.exec(ACTIVITY_SCHEMA)
       ensureColumn(
         handle,
         'requirement_commitment_resolutions',
@@ -1178,6 +1219,23 @@ export class Database {
       ensureColumn(handle, 'library_entries', 'confirmed_at', "TEXT NOT NULL DEFAULT ''")
       ensureColumn(handle, 'library_entries', 'reviewed_by', "TEXT NOT NULL DEFAULT ''")
       ensureColumn(handle, 'library_entries', 'reviewed_at', "TEXT NOT NULL DEFAULT ''")
+      handle.exec(`
+        CREATE TABLE IF NOT EXISTS architecture_confirmation_history(
+          entry_id TEXT NOT NULL, version INTEGER NOT NULL, body_sha256 TEXT NOT NULL,
+          confirmed_by TEXT NOT NULL, confirmed_at TEXT NOT NULL, replaced_at TEXT NOT NULL,
+          PRIMARY KEY(entry_id,version,body_sha256,confirmed_at)
+        );
+        CREATE TRIGGER IF NOT EXISTS architecture_preserve_confirmation
+        BEFORE UPDATE OF confirmed_version ON library_entries
+        WHEN OLD.confirmed_version > 0 AND NEW.confirmed_version > OLD.confirmed_version
+          AND trim(OLD.confirmed_by)<>'' AND trim(NEW.confirmed_by)<>''
+          AND julianday(OLD.confirmed_at)<julianday(NEW.confirmed_at)
+        BEGIN
+          INSERT OR IGNORE INTO architecture_confirmation_history
+          SELECT OLD.id,version,body_sha256,OLD.confirmed_by,OLD.confirmed_at,NEW.confirmed_at
+          FROM library_entry_versions WHERE id=OLD.id AND version=OLD.confirmed_version
+          AND status='confirmed' AND julianday(created_at)<=julianday(OLD.confirmed_at);
+        END;`)
     }
     return new Database(handle, path)
   }

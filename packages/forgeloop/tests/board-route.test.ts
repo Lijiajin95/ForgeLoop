@@ -1012,3 +1012,12 @@ describe('board library reporting', () => {
     }
   })
 })
+
+it('requires a workspace-bound board session to review a semantic relationship', async () => {
+  const response = await post(setup().fetch, {
+    endpoint: 'architecture-semantic-review',
+    sessionId: 'model',
+    action: 'confirm',
+  })
+  expect(response.status).toBe(403)
+})
