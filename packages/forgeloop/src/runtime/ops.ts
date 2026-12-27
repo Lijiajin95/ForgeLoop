@@ -138,7 +138,7 @@ export function runOpsCommand(
     let aborted = false
     let settled = false
     const launch = prepareCommand([executable, ...argv.slice(1)])
-    const child = spawn(launch.argv[0] ?? executable, launch.argv.slice(1), {
+    const child = spawn(launch.argv[0], launch.argv.slice(1), {
       cwd,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],

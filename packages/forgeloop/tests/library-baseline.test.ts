@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import * as versionReader from '../src/runtime/library-versions.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
 import { loadLibraryBaseline, refreshLibraryIndex } from '../src/runtime/library-docs.js'
@@ -42,6 +43,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   db.close()
   rmSync(root, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
 })
@@ -169,4 +171,74 @@ describe('library baseline', () => {
     expect(result.issues.map((issue) => issue.reason)).toContain('正文缺失，仅保留元数据')
     expect(result.incomplete).toBe(true)
   })
+})
+
+it('retains the indexed domain and initializes absent provenance on an older version response', () => {
+  const saved = publishLibraryEntry({
+    recordsRoot: records,
+    repo,
+    body: body(),
+    changeReason: 'original',
+    changedBy: 'test',
+    now: NOW,
+  })
+  expect(saved.ok).toBe(true)
+  const indexed = repo.libraryStore.byId(FIELDS.id)
+  if (!indexed) throw new Error('Entry not indexed')
+  const resolve = versionReader.resolveLibraryVersion
+  vi.spyOn(versionReader, 'resolveLibraryVersion').mockImplementationOnce((input) => {
+    const result = resolve(input)
+    if (!result.ok) throw new Error('Version unavailable')
+    return {
+      ...result,
+      value: {
+        ...result.value,
+        entry: { ...result.value.entry, domain: undefined, provenanceDetail: undefined },
+      },
+    }
+  })
+  const current = baseline()
+  expect(current.resolved).toMatchObject([
+    { id: FIELDS.id, domain: indexed.domain, provenanceDetail: '{}' },
+  ])
+  expect(current.versions).toMatchObject([
+    { id: FIELDS.id, domain: indexed.domain, confirmed: true },
+  ])
+})
+
+it('reports a metadata-only warning without an empty identifier prefix', () => {
+  expect(
+    publishLibraryEntry({
+      recordsRoot: records,
+      repo,
+      body: body(),
+      changeReason: 'original',
+      changedBy: 'test',
+      now: NOW,
+    }).ok,
+  ).toBe(true)
+  const indexed = repo.libraryStore.byId(FIELDS.id)
+  if (!indexed) throw new Error('Entry not indexed')
+  vi.spyOn(repo.libraryStore, 'list').mockReturnValueOnce([
+    indexed,
+    { ...indexed, id: '', missing: true, path: '', entryVersion: 0, bodySha256: '' },
+  ])
+  const library = refreshLibraryIndex({ repo, projectPath: root, recordsRoot: records, now: NOW })
+  expect(library.entries.map((item) => item.entry.id)).toEqual([FIELDS.id])
+  expect(library.warnings).toContain('正文缺失，仅保留元数据')
+})
+
+it('loads an entry after publication through a root path with a trailing separator', () => {
+  const saved = publishLibraryEntry({
+    recordsRoot: records + '/',
+    repo,
+    body: body(),
+    changeReason: 'original',
+    changedBy: 'test',
+    now: NOW,
+  })
+  expect(saved.ok).toBe(true)
+  const result = loadLibraryFromStore(records, repo)
+  expect(result.entries.map((item) => item.entry.id)).toEqual([FIELDS.id])
+  expect(result.entries[0]?.content).toBe(body())
 })

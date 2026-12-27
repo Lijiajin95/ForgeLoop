@@ -110,3 +110,37 @@ it('preserves the Git diagnostic when a failed process writes only to stdout', a
   expect(result.skipped).toContain('Git 记录读取失败：history unavailable')
   expect(result.counts.git).toBe(0)
 })
+
+it('keeps Git field boundaries and quoted test titles intact when adjacent commits are truncated', async () => {
+  const sep = String.fromCharCode(1)
+  const field = String.fromCharCode(2)
+  const paths = String.fromCharCode(3)
+  const payload = [
+    ['missing-time'],
+    ['missing-subject', 'time'],
+    ['missing-body', 'time', 'subject'],
+    [' aaaa ', ' 2026-12-01 ', ' shipping ', ' body  ' + paths + 'src/a.ts'],
+  ]
+    .map((parts) => sep + parts.join(field))
+    .join('')
+  writeFileSync(
+    join(project, 'order.test.ts'),
+    [
+      "it('  first title  ', () => {})",
+      'test.only("second title", () => {})',
+      "it('unterminated, () => {})",
+    ].join('\n'),
+  )
+  vi.spyOn(workspace, 'git').mockImplementation((_cwd, args) => {
+    const stdout =
+      args[0] === 'rev-parse' ? 'true' : args.includes('--format=%x01%cs') ? '' : payload
+    return Promise.resolve({ code: 0, stdout, stderr: '' })
+  })
+  const result = await collectRebuildMaterials(project)
+  expect(result.materials.filter((item) => item.kind === 'git')).toMatchObject([
+    { ref: 'aaaa', time: '2026-12-01', text: 'shipping\n\nbody' },
+  ])
+  expect(
+    result.materials.filter((item) => item.kind === 'acceptance').map((item) => item.text),
+  ).toEqual(['first title', 'second title'])
+})

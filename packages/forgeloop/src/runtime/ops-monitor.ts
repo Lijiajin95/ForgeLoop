@@ -92,6 +92,10 @@ export interface MonitorScanOutcome {
   readonly errors: readonly string[]
 }
 
+type CompletedScan = MonitorScanOutcome & {
+  readonly scanned: true
+  readonly status: MonitorReport['status'] | 'error'
+}
 const EMPTY_OUTCOME: MonitorScanOutcome = {
   scanned: false,
   status: '',
@@ -302,7 +306,7 @@ export class OpsMonitor {
     return beatError ? { ...outcome, errors: [...outcome.errors, beatError] } : outcome
   }
 
-  private async runScan(started: Date, signal?: AbortSignal): Promise<MonitorScanOutcome> {
+  private async runScan(started: Date, signal?: AbortSignal): Promise<CompletedScan> {
     try {
       return await this.scanOnce(started, signal)
     } catch (error) {
@@ -314,7 +318,7 @@ export class OpsMonitor {
     }
   }
 
-  private async beat(at: Date, outcome: MonitorScanOutcome, signal?: AbortSignal): Promise<string> {
+  private async beat(at: Date, outcome: CompletedScan, signal?: AbortSignal): Promise<string> {
     const heartbeat = this.config.ops.monitor.heartbeat
     if (heartbeat.url === '' || (signal !== undefined && signal.aborted)) return ''
     const result = await sendOpsHeartbeat({
@@ -323,7 +327,7 @@ export class OpsMonitor {
       timeoutSeconds: heartbeat.timeoutSeconds,
       project: this.config.project,
       at,
-      status: outcome.status || 'unknown',
+      status: outcome.status,
       issues: outcome.issues,
     })
     this.repo.setMeta(
@@ -338,7 +342,7 @@ export class OpsMonitor {
     return result.ok ? '' : result.error
   }
 
-  private async scanOnce(started: Date, signal?: AbortSignal): Promise<MonitorScanOutcome> {
+  private async scanOnce(started: Date, signal?: AbortSignal): Promise<CompletedScan> {
     const snapshot = await collectMonitorSnapshot({
       config: this.config,
       repo: this.repo,
@@ -541,7 +545,9 @@ export class OpsMonitor {
     return { opened, merged, alerted, errors }
   }
 
-  private decideExecution(issue: MonitorIssue): { auto: boolean; reason: string } {
+  private decideExecution(
+    issue: MonitorIssue,
+  ): { auto: true; actionId: string; reason: string } | { auto: false; reason: string } {
     const proposed = issue.proposedAction
     if (!proposed) return { auto: false, reason: '监控报告没有给出处置动作，等待所有者决定' }
     const action = this.action(proposed.actionId)
@@ -559,7 +565,8 @@ export class OpsMonitor {
       action,
       diagnosis: issue,
     })
-    if (authorization.auto) return { auto: true, reason: authorization.source }
+    if (authorization.auto)
+      return { auto: true, actionId: proposed.actionId, reason: authorization.source }
     return { auto: false, reason: `${authorization.reason}；等待所有者决定` }
   }
 
@@ -617,7 +624,7 @@ export class OpsMonitor {
       at: now,
       kind: decision.auto ? 'authorization' : 'decision_required',
       summary: decision.auto
-        ? `按目录自动授权处置 ${issue.proposedAction?.actionId ?? ''}（${decision.reason}）`
+        ? `按目录自动授权处置 ${decision.actionId}（${decision.reason}）`
         : decision.reason,
     })
     return created

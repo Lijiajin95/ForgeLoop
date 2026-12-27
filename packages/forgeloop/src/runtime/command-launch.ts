@@ -56,6 +56,11 @@ function wrapWithCommandShell(
 }
 
 export function prepareCommand(
+  argv: readonly [string, ...string[]],
+  options?: LaunchOptions,
+): PreparedCommand & { readonly argv: [string, ...string[]] }
+export function prepareCommand(argv: readonly string[], options?: LaunchOptions): PreparedCommand
+export function prepareCommand(
   argv: readonly string[],
   options: LaunchOptions = {},
 ): PreparedCommand {

@@ -159,22 +159,17 @@ export function createLibraryRebuild(
           baseline: (projectPath: string) =>
             loadLibraryBaseline({ recordsRoot: config.recordsRoot, projectPath, library }),
           publishVersion: (input: PublishRequest) => {
-            if (parseLibraryEntry(input.body, input.sourcePath).id !== input.id)
+            const { id, expectedSha, expectedVersion, ...publication } = input
+            if (parseLibraryEntry(publication.body, publication.sourcePath).id !== id)
               return { ok: false, reason: '条目身份不一致' }
             return publishLibraryEntry({
+              ...publication,
               recordsRoot: config.recordsRoot,
               repo: { libraryStore: library },
-              body: input.body,
-              ...(input.afterWrite ? { afterWrite: input.afterWrite } : {}),
-              sourcePath: input.sourcePath,
               expected:
-                input.expectedSha !== undefined
-                  ? { version: input.expectedVersion ?? 1, sha256: input.expectedSha }
-                  : null,
-              changeReason: input.changeReason,
-              changedBy: input.changedBy,
-              now: input.now,
-              ...(input.triggerReq === undefined ? {} : { triggerReq: input.triggerReq }),
+                expectedSha === undefined
+                  ? null
+                  : { version: expectedVersion ?? 1, sha256: expectedSha },
             })
           },
         }),
@@ -188,6 +183,18 @@ interface PublishedEntry {
   readonly id: string
   readonly sha256: string
   readonly fingerprint: string
+}
+
+function publicationRecord(
+  item: RebuildPlan['publish'][number],
+  candidates: ReadonlyMap<string, RebuildCandidate>,
+): PublishedEntry {
+  const candidate = candidates.get(item.id)
+  return {
+    id: item.id,
+    sha256: sha256Of(item.content),
+    fingerprint: candidate ? candidateFingerprint(candidate) : '',
+  }
 }
 
 export class LibraryRebuildService {
@@ -920,12 +927,7 @@ export class LibraryRebuildService {
         content: item.content,
         expectedSha256: item.replacesSha || undefined,
       })
-      const candidate = candidates.get(item.id)
-      published.push({
-        id: item.id,
-        sha256: sha256Of(item.content),
-        fingerprint: candidate ? candidateFingerprint(candidate) : '',
-      })
+      published.push(publicationRecord(item, candidates))
     }
     if (!changes.length) return []
     try {
@@ -967,12 +969,7 @@ export class LibraryRebuildService {
         errors.push(`${item.id}：${result?.ok === false ? result.reason : '写入失败'}`)
         continue
       }
-      const candidate = candidates.get(item.id)
-      published.push({
-        id: item.id,
-        sha256: sha256Of(item.content),
-        fingerprint: candidate ? candidateFingerprint(candidate) : '',
-      })
+      published.push(publicationRecord(item, candidates))
     }
     return published
   }
@@ -1281,7 +1278,7 @@ function sourceHints(baseline: LibraryBaseline, taxonomy: LibraryTaxonomy) {
     topics: [
       ...new Set(
         snapshots(baseline)
-          .flatMap((row) => row.topics ?? [])
+          .flatMap((row) => row.topics)
           .flatMap((topic) => topic.split(/[._-]/u))
           .filter((word) => word.length > 2),
       ),
@@ -1329,8 +1326,10 @@ function baselineContext(
     .join('\n')
 }
 
-function snapshots(baseline: LibraryBaseline): RebuildEntrySnapshot[] {
-  const rows = new Map<string, RebuildEntrySnapshot>()
+type TopicSnapshot = RebuildEntrySnapshot & { readonly topics: readonly string[] }
+
+function snapshots(baseline: LibraryBaseline): TopicSnapshot[] {
+  const rows = new Map<string, TopicSnapshot>()
   for (const row of baseline.metadata)
     rows.set(row.id, {
       id: row.id,

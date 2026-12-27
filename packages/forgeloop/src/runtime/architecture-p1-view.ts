@@ -211,7 +211,7 @@ function fileRow(raw: Record<string, unknown>): ArchitectureP1FileRow {
   const cognitive = distributionOf(raw['cognitive'])
   return {
     path: String(raw['path'] ?? ''),
-    layer: typeof raw['layer'] === 'string' ? raw['layer'] : null,
+    layer: nullableString(raw['layer']),
     sloc: numberOrNull(raw['sloc']) ?? 0,
     functionCount: numberOrNull(raw['functionCount']) ?? 0,
     classCount: numberOrNull(raw['classCount']) ?? 0,

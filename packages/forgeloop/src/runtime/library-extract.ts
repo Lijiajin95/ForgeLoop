@@ -297,15 +297,20 @@ interface GitChunk {
   readonly paths: readonly string[]
 }
 
+function hasGitFields(fields: string[]): fields is [string, string, string, string, ...string[]] {
+  return fields.length >= 4
+}
+
 function parseGitChunk(chunk: string): GitChunk | undefined {
-  const fields = chunk.split('\x02')
-  if (fields.length < 4) return undefined
-  const sha = (fields[0] ?? '').trim()
+  const fields = chunk.split('\x02', 4)
+  if (!hasGitFields(fields)) return undefined
+  const [rawSha, rawTime, rawSubject, details] = fields
+  const sha = rawSha.trim()
   if (!sha) return undefined
-  const time = (fields[1] ?? '').trim()
-  const subject = (fields[2] ?? '').trim()
+  const time = rawTime.trim()
+  const subject = rawSubject.trim()
   // 没有标记时 split 只给一段，paths 自然为空，不需要额外分支。
-  const [bodyPart = '', pathsPart = ''] = (fields[3] ?? '').split('\x03')
+  const [bodyPart = '', pathsPart = ''] = details.split('\x03')
   const body = bodyPart.trim()
   const paths = pathsPart
     .split(/\r?\n/)

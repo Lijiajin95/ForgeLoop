@@ -8,7 +8,7 @@ import { parseLibraryEntry } from '../src/domain/library.js'
 import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { createLibraryRebuild } from '../src/runtime/library-rebuild.js'
+import { createLibraryRebuild, LibraryRebuildService } from '../src/runtime/library-rebuild.js'
 import { collectRebuildMaterials } from '../src/runtime/library-extract.js'
 import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { readLibraryDocument } from '../src/runtime/library-docs.js'
@@ -249,6 +249,30 @@ describe('versioned library rebuild', () => {
     })
     return { service, candidate, config }
   }
+
+  it('keeps a file-backed draft intact when an update has no authoritative indexed version', async () => {
+    const { service, candidate, config } = await draftFixture()
+    const old = { ...candidate, summary: '旧规则', behavior: '按旧流程处理' }
+    const previous = new LibraryRebuildService({
+      config,
+      store: repo.libraryRebuildStore,
+      runner: { run: () => Promise.resolve(completed(JSON.stringify({ candidates: [old] }))) },
+    })
+    const before = await previous.start({ by: 'fixture', source: 'old-rebuild' })
+    await previous.whenIdle()
+    expect(previous.status(before.runId)).toMatchObject({ status: 'done', published: 1 })
+    const path = join(dir, 'docs/product/library', candidate.id + '.md')
+    const original = readFileSync(path, 'utf8')
+    const next = await service.start({ by: 'fixture', source: 'versioned-rebuild' })
+    await service.whenIdle()
+    const saved = service.status(next.runId)
+    expect(saved?.published).toBe(0)
+    if (!saved) throw new Error('Missing rebuild record')
+    const report = readFileSync(join(saved.reportPath, 'run.json'), 'utf8')
+    expect(report).toContain('条目版本或摘要已变化')
+    expect(repo.libraryStore.latestVersion(candidate.id)).toBe(0)
+    expect(readFileSync(path, 'utf8')).toBe(original)
+  })
 
   it('refuses to publish when the planned entry id disagrees with the header in its body', async () => {
     const { service, candidate } = await draftFixture()

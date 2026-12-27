@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { errorMessage } from '../domain/errors.js'
 import { parseLibraryEntry, provenanceOfSource, type LibraryEntry } from '../domain/library.js'
 import type { LibraryEntryRow, LibraryStore, LibraryVersionRow } from '../records/library-store.js'
 
@@ -116,7 +117,7 @@ function verifyVersion(input: {
       issues: [
         issue(
           'version-body-invalid',
-          `条目 ${row.id} 版本 ${version.version} 正文无法解析：${error instanceof Error ? error.message : String(error)}`,
+          `条目 ${row.id} 版本 ${version.version} 正文无法解析：${errorMessage(error)}`,
           version.version,
         ),
       ],

@@ -410,3 +410,90 @@ it('rejects a stored proposal whose source evidence has a digest but no file ref
   expect(repo.libraryStore.latestVersion(id)).toBe(1)
   expect(current.pendingProposals()).toEqual([stored])
 })
+
+it('reports both typed and untyped persistence failures before starting a rebuild and can retry', async () => {
+  const current = service()
+  const error = new Error('storage unavailable')
+  vi.spyOn(repo.libraryRebuildStore, 'save')
+    .mockImplementationOnce(() => {
+      throw 'disk offline'
+    })
+    .mockImplementationOnce(() => {
+      throw error
+    })
+  const request = { by: 'test', source: 'fixture' }
+  await expect(current.start(request)).rejects.toThrow('disk offline')
+  await expect(current.start(request)).rejects.toBe(error)
+  expect(current.status()).toBeNull()
+  expect((await run(current)).published).toBe(1)
+})
+
+it('does not credit evidence to a version writer that returns no receipt', async () => {
+  const writer = vi.fn<NonNullable<LibraryRebuildDeps['publishVersion']>>()
+  const result = await run(service({ publishVersion: writer }))
+  expect(writer).toHaveBeenCalledOnce()
+  expect(result.published).toBe(0)
+  expect(repo.libraryStore.latestVersion(id)).toBe(0)
+  const report = readFileSync(join(result.reportPath, 'run.json'), 'utf8')
+  expect(report).toContain('rules.refund：写入失败')
+  const parsed: unknown = JSON.parse(report)
+  expect(parsed).toMatchObject({ completedEvidence: [] })
+})
+
+it('does not authorize another overwrite if a planner reply lacked its matching review', async () => {
+  const rebuild = planning.planRebuild
+  vi.spyOn(planning, 'planRebuild').mockImplementationOnce((input) => {
+    const plan = rebuild(input)
+    return { ...plan, reviews: [] }
+  })
+  const initial = await run(service())
+  const published: unknown = JSON.parse(initial.publishedJson)
+  expect(published).toMatchObject([{ id, fingerprint: '' }])
+  const next = await run(service({}, 30))
+  expect(next.published).toBe(0)
+  expect(repo.libraryStore.latestVersion(id)).toBe(1)
+})
+
+it('retains the later active run when an earlier registration finishes reentrantly', async () => {
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const finished = {
+    status: 'completed' as const,
+    text: '{"candidates":[]}',
+    sessionId: 'unit',
+    reason: '',
+    transcriptPath: '',
+    durationMs: 1,
+    toolCalls: [],
+  }
+  const runner = {
+    run: vi
+      .fn()
+      .mockResolvedValueOnce(finished)
+      .mockImplementationOnce(async () => {
+        entered.resolve()
+        await resume.promise
+        return finished
+      }),
+  }
+  const current = service({ runner })
+  const save = repo.libraryRebuildStore.save.bind(repo.libraryRebuildStore)
+  let firstCompletion: Promise<void> | undefined
+  vi.spyOn(repo.libraryRebuildStore, 'save').mockImplementationOnce((record) => {
+    save(record)
+    const first = current.start({ by: 'fixture', source: 'storage-notification' })
+    const idle = current.whenIdle()
+    firstCompletion = first.then(() => idle)
+  })
+  const second = await current.start({ by: 'fixture', source: 'request' })
+  try {
+    await entered.promise
+    await firstCompletion
+    expect(current.status()?.runId).toBe(second.runId)
+    expect(current.cancel(second.runId)).toBe(true)
+  } finally {
+    resume.resolve()
+    await current.whenIdle()
+  }
+  expect(current.status(second.runId)?.status).toBe('cancelled')
+})

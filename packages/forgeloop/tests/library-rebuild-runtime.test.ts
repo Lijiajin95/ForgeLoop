@@ -1181,3 +1181,36 @@ describe('library rebuild confirmation', () => {
       })
     }))
 })
+
+it('finds both previous fingerprints from one run and leaves both unchanged on a second rebuild', async () => {
+  const candidates = [
+    candidateJson(),
+    candidateJson({
+      id: 'rules.deadline',
+      title: '订单取消时限',
+      summary: '签收之后不可取消',
+      behavior: '已签收订单拒绝取消',
+    }),
+  ]
+  const { service, entryPath } = setup(() =>
+    asyncResult(() => completed(JSON.stringify({ candidates }))),
+  )
+  const request = { by: 'test', source: 'fixture' }
+  const initial = await service.start(request)
+  await service.whenIdle()
+  expect(service.status(initial.runId)).toMatchObject({ status: 'done', published: 2 })
+  const texts = () =>
+    ['rules.cancel-shipped-order', 'rules.deadline'].map((id) =>
+      readFileSync(join(entryPath, id + '.md'), 'utf8'),
+    )
+  const before = texts()
+  const next = await service.start(request)
+  await service.whenIdle()
+  expect(service.status(next.runId)).toMatchObject({
+    status: 'done',
+    published: 0,
+    conflicts: 0,
+    unresolved: 0,
+  })
+  expect(texts()).toEqual(before)
+})

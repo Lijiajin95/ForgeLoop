@@ -44,7 +44,7 @@ export function runCommand(
       try {
         const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extraEnv }
         const launch = prepareCommand([command, ...commandArgs], { env })
-        return spawn(launch.argv[0] ?? command, launch.argv.slice(1), {
+        return spawn(launch.argv[0], launch.argv.slice(1), {
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,

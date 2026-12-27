@@ -120,7 +120,7 @@ export async function runDeploymentTool(
   const stdout = new OutputBuffer()
   const stderr = new OutputBuffer()
   const launch = prepareCommand([command, ...args])
-  const child = spawn(launch.argv[0] ?? command, launch.argv.slice(1), {
+  const child = spawn(launch.argv[0], launch.argv.slice(1), {
     cwd: dirname(tool.path),
     env: deploymentToolEnv(tool),
     stdio: ['ignore', 'pipe', 'pipe'],

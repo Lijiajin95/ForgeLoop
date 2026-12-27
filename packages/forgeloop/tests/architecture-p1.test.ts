@@ -848,3 +848,24 @@ describe('architecture history across partial measurements', () => {
     expect(architectureP1View(repo, 'p', COMMIT_B)).toMatchObject({ risks: [], riskTotal: 0 })
   })
 })
+
+it('keeps the measured source layer and distinguishes an unassigned file in the same ranking', () => {
+  store.replaceSnapshot({
+    project: 'p',
+    commit: COMMIT_A,
+    algorithmVersion: 'v1',
+    generatedAt: NOW,
+    payload: {},
+  })
+  const file = sampleFile('src/a.ts', 'export const value=1')
+  store.replaceFileComplexity('p', COMMIT_A, [
+    { ...file, layer: 'domain' },
+    { ...file, path: 'src/b.ts', layer: null },
+  ])
+  expect(
+    architectureP1View(repo, 'p', COMMIT_A)?.files.map((row) => [row.path, row.layer]),
+  ).toEqual([
+    ['src/a.ts', 'domain'],
+    ['src/b.ts', null],
+  ])
+})

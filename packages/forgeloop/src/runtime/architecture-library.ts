@@ -11,6 +11,7 @@ import { observationBatchOf, type ObservationBatch } from '../domain/architectur
 import type { ArchitectureMetricEvidence } from '../domain/reliability.js'
 import type { LibraryEntryRow } from '../records/library-store.js'
 import type { Repository } from '../records/repository.js'
+import { libraryGitReferences } from './architecture-semantic-input.js'
 import { readProjectDoc } from './project-docs.js'
 import { resolveLibraryVersion } from './library-versions.js'
 import type { ForgeLoopConfig } from '../config.js'
@@ -89,9 +90,9 @@ function bodyOf(repo: Repository, context: Context, row: LibraryEntryRow) {
 
 function citedFiles(body: string, nodes: ReadonlySet<string>, workspace: string) {
   const refs = new Map<string, string>()
-  for (const match of body.matchAll(/\[git\]\s+([a-f0-9]{40}|[a-f0-9]{64})\s*·\s*([^·\n]+)/g)) {
-    for (const path of (match[2] ?? '').split(',').map((value) => value.trim())) {
-      if (nodes.has(path) && !/[\r\n\0]/.test(path)) refs.set(match[1] + ':' + path, path)
+  for (const { sha, paths } of libraryGitReferences(body)) {
+    for (const path of paths.split(',').map((value) => value.trim())) {
+      if (nodes.has(path) && !/[\r\n\0]/.test(path)) refs.set(sha + ':' + path, path)
     }
   }
   if (refs.size === 0) return []
@@ -163,15 +164,15 @@ function renamedFiles(workspace: string, from: string, to: string): Map<string, 
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     )
-    const tokens = output.split('\0')
+    const tokens = output.split('\0').values()
     const renames = new Map<string, string>()
-    for (let index = 0; index + 2 < tokens.length;) {
-      const status = tokens[index] ?? ''
+    for (const status of tokens) {
+      const source = tokens.next()
+      if (source.done === true) break
       if (status.startsWith('R') || status.startsWith('C')) {
-        renames.set(tokens[index + 1] ?? '', tokens[index + 2] ?? '')
-        index += 3
-      } else {
-        index += 2
+        const target = tokens.next()
+        if (target.done === true) break
+        renames.set(source.value, target.value)
       }
     }
     return renames
@@ -597,12 +598,10 @@ function versionBindingDetail(input: {
   readonly definitions: readonly Definition[]
   readonly mappedCapabilities: readonly string[]
 }): Detail {
-  const usedIds = new Set<string>()
-  for (const definition of input.definitions) usedIds.add(definition.id)
-  for (const capability of input.mappedCapabilities) {
-    const separator = capability.indexOf('@')
-    usedIds.add(separator < 0 ? capability : capability.slice(0, separator))
-  }
+  const usedIds = new Set([
+    ...input.definitions.map(({ id }) => id),
+    ...input.mappedCapabilities.flatMap((reference) => reference.split('@', 1)),
+  ])
   const versions = input.bindings
     .filter((binding) => usedIds.has(binding.id) || binding.pendingVersion > 0)
     .map(

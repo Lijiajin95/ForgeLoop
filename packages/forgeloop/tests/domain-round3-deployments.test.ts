@@ -223,3 +223,25 @@ it('leaves the intent at draft without running a tool when the state machine den
     deny.mockRestore()
   }
 })
+
+it('keeps preflight closed without exposing an unstructured parser failure', async () => {
+  vi.spyOn(transitions, 'parseDeploymentToolResult').mockImplementationOnce(() => {
+    throw 'private payload'
+  })
+  const current = deployments()
+  const result = await current.request({
+    targetId: 'staging',
+    artifact: artifact('1.0'),
+    source: 'test',
+  })
+  expect(result).toMatchObject({
+    ok: false,
+    code: 'preflight_failed',
+    message: '工具 testtool 的 preflight 输出不可解析：',
+  })
+  const intent = requireValue(current.list()[0])
+  expect(intent.state).toBe('preflight_failed')
+  expect(current.detail(intent.intentId)?.attempts).toMatchObject([
+    { op: 'preflight', state: 'failed', detail: '工具 testtool 的 preflight 输出不可解析：' },
+  ])
+})

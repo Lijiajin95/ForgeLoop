@@ -139,8 +139,8 @@ function readLines(config: ForgeLoopConfig, log: OpsArtifactLog): string[] {
 function tailWithinBudget(lines: readonly string[], limit: number): string[] {
   const picked: string[] = []
   let budget = MAX_LOG_TEXT
-  for (let index = lines.length - 1; index >= 0 && picked.length < limit; index -= 1) {
-    const line = bounded(lines[index] ?? '')
+  for (const raw of lines.slice(-limit).reverse()) {
+    const line = bounded(raw)
     if (line.length > budget) break
     budget -= line.length + 1
     picked.push(line)

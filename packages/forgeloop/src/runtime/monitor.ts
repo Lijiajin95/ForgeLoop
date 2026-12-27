@@ -196,11 +196,11 @@ interface ProcessRow {
 
 function parseProcessLine(line: string): ProcessRow | null {
   const matched = /^\s*(\d+)\s+([\d.]+)\s+(\d+)\s+(.+)$/.exec(line)
-  if (!matched) return null
-  const cpu = Number(matched[2])
-  const rss = Number(matched[3])
-  const command = matched[4] ?? ''
-  if (!Number.isFinite(cpu) || !Number.isFinite(rss) || !command) return null
+  const command = matched?.[4]
+  if (command === undefined || command === '') return null
+  const cpu = Number(matched?.[2])
+  const rss = Number(matched?.[3])
+  if (!Number.isFinite(cpu) || !Number.isFinite(rss)) return null
   return { cpu, rssBytes: rss * 1024, command }
 }
 

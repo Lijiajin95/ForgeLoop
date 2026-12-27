@@ -16,6 +16,18 @@ interface LibraryInput {
   readonly commits: readonly CommitEvidence[]
 }
 
+export function* libraryGitReferences(body: string) {
+  const references = /\[git\]\s+(?:[a-f0-9]{40}|[a-f0-9]{64})\s*·\s*[^·\n]+/g
+  for (const match of body.matchAll(references)) {
+    const reference = match[0]
+    const divider = reference.indexOf('·')
+    yield {
+      sha: reference.slice('[git]'.length, divider).trim(),
+      paths: reference.slice(divider + 1).trim(),
+    }
+  }
+}
+
 function citationPaths(text: string, files: readonly string[]) {
   const paths = text.split(',').map((path) => path.trim())
   const explicit = paths.some((path) => path.includes('/') || /\.[jt]sx?$/.test(path))
@@ -32,11 +44,10 @@ function verifiedCitations(
 ) {
   const { id, version, digest, body } = entry
   const citations: GitCitation[] = []
-  for (const match of body.matchAll(/\[git\]\s+([a-f0-9]{40}|[a-f0-9]{64})\s*·\s*([^·\n]+)/g)) {
-    const sha = match[1] ?? ''
+  for (const { sha, paths } of libraryGitReferences(body)) {
     const files = commits.get(sha)
     if (!files) continue
-    for (const file of citationPaths(match[2] ?? '', files)) {
+    for (const file of citationPaths(paths, files)) {
       citations.push({ id, version, sha, path: file, digest })
     }
   }

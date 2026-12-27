@@ -16,7 +16,7 @@ function extractMember(
 ): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const launch = prepareCommand(['tar', '-xzf', tarballName, '-O', member])
-    const child = spawn(launch.argv[0] ?? 'tar', launch.argv.slice(1), {
+    const child = spawn(launch.argv[0], launch.argv.slice(1), {
       windowsVerbatimArguments: launch.windowsVerbatimArguments,
       cwd: tarballDir,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -131,9 +131,9 @@ export async function inspectRequirementModules(
   const expectedSources = admitted
     ? [
         ...(await readFile(candidateDiffPath, 'utf8')).matchAll(
-          /^\+\+\+ b\/(packages\/forgeloop\/src\/[^\n]+\.ts)$/gm,
+          /^\+\+\+ b\/packages\/forgeloop\/src\/[^\n]+\.ts$/gm,
         ),
-      ].map((match) => match[1] ?? '')
+      ].map((match) => match[0].slice('+++ b/'.length))
     : plan.tasks.flatMap((task) => task.files)
   const expectedModules = [...new Set(expectedSources)]
     .filter((file) => file.startsWith('packages/forgeloop/src/') && file.endsWith('.ts'))

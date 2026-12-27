@@ -111,9 +111,33 @@ describe('command launch resolution', () => {
     () => {
       const launch = prepareCommand(['node', '--version'])
       expect(launch.argv[0]).not.toBe('node')
-      expect(launch.argv[0]?.toLowerCase()).toMatch(/node\.exe$/)
+      expect(launch.argv[0].toLowerCase()).toMatch(/node\.exe$/)
       expect(launch.argv.slice(1)).toEqual(['--version'])
       expect(launch.windowsVerbatimArguments).toBe(false)
     },
   )
+})
+
+it('preserves a command at the front of every non-empty launch, including wrapper commands', () => {
+  const original: readonly [string, ...string[]] = ['build', '--scope', 'current']
+  for (const option of [
+    { platform: 'linux', env: {}, expected: 'build' },
+    { platform: 'win32', env: {}, expected: 'build' },
+    {
+      platform: 'win32',
+      env: { PATH: 'C:\\tools', PATHEXT: '.EXE' },
+      expected: 'C:\\tools\\build.exe',
+    },
+    { platform: 'win32', env: { PATH: 'C:\\tools', PATHEXT: '.CMD' }, expected: 'cmd.exe' },
+  ] as const) {
+    const launch = prepareCommand(original, {
+      platform: option.platform,
+      env: option.env,
+      exists: () => true,
+    })
+    const executable: string = launch.argv[0]
+    expect(executable).toBe(option.expected)
+    expect(launch.argv).not.toBe(original)
+  }
+  expect(original).toEqual(['build', '--scope', 'current'])
 })

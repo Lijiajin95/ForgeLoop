@@ -62,8 +62,10 @@ function projectFiles(projectPath: string): Map<string, CachedFile> {
   const current = loadedFiles.get(projectPath)
   if (current) return current
   if (loadedFiles.size >= 32) {
-    const oldest = loadedFiles.keys().next().value
-    if (oldest !== undefined) loadedFiles.delete(oldest)
+    for (const oldest of loadedFiles.keys()) {
+      loadedFiles.delete(oldest)
+      break
+    }
   }
   const files = new Map<string, CachedFile>()
   loadedFiles.set(projectPath, files)
@@ -206,6 +208,7 @@ function resolveVersionMetadata(input: {
   if (!resolution.ok) return { ok: false as const, issues: resolution.issues }
   const value = resolution.value
   const effective = value.entry
+  const domain = effective.domain ?? value.row.domain
   const provenanceKind = provenanceOfSource(effective.source)
   return {
     ok: true as const,
@@ -224,7 +227,7 @@ function resolveVersionMetadata(input: {
       provenanceKind,
       status: effective.status,
       title: effective.title,
-      domain: effective.domain ?? value.row.domain,
+      domain,
       topics: effective.topics,
       summary: effective.summary,
       always: effective.always,
@@ -237,7 +240,7 @@ function resolveVersionMetadata(input: {
       id: value.row.id,
       path: effective.path,
       status: effective.status,
-      domain: effective.domain ?? value.row.domain,
+      domain,
       source: effective.source,
       indexedVersion: value.indexedVersion,
       latestEditedVersion: value.latestEditedVersion,
@@ -293,7 +296,7 @@ export function loadLibraryBaseline(input: {
   readonly recordsRoot: string
   readonly projectPath: string
   readonly library: LibraryStore
-}): LibraryBaseline {
+}): LibraryBaseline & { readonly warnings: readonly string[] } {
   const metadata = input.library.list()
   const issues: LibraryBaselineIssue[] = []
   const warnings: string[] = []
@@ -387,7 +390,7 @@ export function refreshLibraryIndex(input: LibrarySource): LoadedLibrary {
     throw new LibraryError(baseline.issues[0]?.reason ?? '需求库正文缺失')
   }
   const loaded = loadedLibraryOf(baseline.entries, [
-    ...(baseline.warnings ?? []),
+    ...baseline.warnings,
     ...baseline.issues
       .filter((item) => item.kind !== 'unregistered-project-entry')
       .map((item) => (item.id ? `${item.id}：${item.reason}` : item.reason)),
