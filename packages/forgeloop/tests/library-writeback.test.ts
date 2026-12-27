@@ -10,6 +10,7 @@ import {
 } from '../src/runtime/library-writeback.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
+import { loadLibrary } from '../src/runtime/library-docs.js'
 import { loadLibraryFromStore } from '../src/runtime/library-storage.js'
 import type { LibraryGap } from '../src/domain/library.js'
 import { requireValue } from './support/runtime.js'
@@ -289,5 +290,58 @@ describe('answer write-back', () => {
     expect(warning).toContain('登记版本失败：decision blocked')
     expect(repo.libraryStore.list()).toEqual([])
     expect(existsSync(join(root, 'docs'))).toBe(false)
+  })
+})
+
+describe('legacy project document write-back', () => {
+  const now = '2026-11-14T00:00:00.000Z'
+  function clarify() {
+    return writeBackClarificationAnswers({
+      projectPath: root,
+      reqId: 'req-2',
+      now,
+      questions: [{ questionId: answer.questionId, text: answer.question }],
+      answer: answer.answer,
+      repo: {
+        libraryEntries: () => repo.libraryEntries(),
+        syncLibrary: (entries, timestamp) => repo.syncLibrary(entries, timestamp),
+        latestLibraryReview: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
+      },
+    })
+  }
+  it('indexes the entire directory and keeps the original decision when adding an answer', () => {
+    const path = writeAnswerDecision({
+      projectPath: root,
+      reqId: 'req-1',
+      now,
+      ...answer,
+      topic: 'existing',
+    })
+    expect(path).toBe('docs/product/library/decisions/decision.req-1.q1-1.md')
+    repo.syncLibrary(loadLibrary(root).entries, now)
+    expect(clarify()).toBe('')
+    expect(
+      repo
+        .libraryEntries()
+        .map((entry) => entry.id)
+        .sort(),
+    ).toEqual(['decision.req-1.q1-1', 'decision.req-2.q1-1'])
+    const stored = loadLibrary(root).entries.find(({ entry }) => entry.id === 'decision.req-2.q1-1')
+    expect(stored?.entry.source).toBe('owner-answer:req-2#Q1-1')
+    expect(stored?.entry.body).toContain(answer.question)
+    expect(clarify()).toBe('')
+    expect(repo.libraryEntries()).toHaveLength(2)
+  })
+
+  it('rolls back a directory update that would drop a records-only decision', () => {
+    writeAnswerDecision({ recordsRoot, repo, reqId: 'req-1', now, ...answer, topic: 'existing' })
+    const before = repo.libraryEntries()
+    expect(before).toHaveLength(1)
+    expect(clarify()).toContain('目录不能覆盖已有需求库条目')
+    expect(repo.libraryEntries()).toEqual(before)
+    expect(loadLibrary(root).entries).toEqual([])
+    expect(loadLibraryFromStore(recordsRoot, repo).entries.map(({ entry }) => entry.id)).toEqual([
+      'decision.req-1.q1-1',
+    ])
   })
 })
