@@ -20,7 +20,11 @@ import { runCommand } from './workspace.js'
 import { clipText, loggerFor, redactText } from './log.js'
 import type { Repository, VerificationRecord, BusinessReviewRecord } from '../records/repository.js'
 import { authorizePlan, type TaskPlan } from '../domain/task-plan.js'
-import { type BuildMaterialsInput, type BuildMaterialsResult } from './build-materials.js'
+import {
+  hasCommitIdentity,
+  type BuildMaterialsInput,
+  type BuildMaterialsResult,
+} from './build-materials.js'
 import type { OperationResult } from './operation-result.js'
 import { fail, ok } from './operation-result.js'
 import type { CodeCandidateRecord, RequirementCommitRecord } from '../records/repository.js'
@@ -169,6 +173,7 @@ export class CandidatePipeline {
       requireCommit: true,
     })
     if (!materials.ok) return fail(materials.code, materials.message)
+    if (!hasCommitIdentity(commit)) return fail('commit_required', '候选尚未受控提交；不能构建')
     const prepared = await this.prepareCandidateBuild(input, {
       plan,
       candidate,
@@ -195,7 +200,7 @@ export class CandidatePipeline {
       files,
       gitHead,
       builtAt: builtAt || this.deps.now(),
-      commitSha: commit?.commitSha ?? '',
+      commitSha: commit.commitSha,
       sourceWorkspace: source,
       at: this.deps.now(),
     }

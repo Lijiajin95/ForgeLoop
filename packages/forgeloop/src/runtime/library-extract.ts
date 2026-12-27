@@ -268,13 +268,13 @@ function collectAcceptance(input: {
     }
     const lines = text.split(/\r?\n/)
     for (const [index, line] of lines.entries()) {
-      const match = TEST_TITLE.exec(line)
-      if (!match) continue
+      const captured = TEST_TITLE.exec(line)?.[2]
+      if (captured === undefined) continue
       if (materials.length >= input.limitTitles) {
         input.skipped.push(`验收用例超过 ${input.limitTitles} 条，只取前 ${input.limitTitles} 条`)
         return materials
       }
-      const title = redactSecrets((match[2] ?? '').trim())
+      const title = redactSecrets(captured.trim())
       materials.push(
         withEvidenceId({
           kind: 'acceptance',

@@ -1,3 +1,4 @@
+import { capturedValues } from '../domain/pattern-values.js'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { asRecord } from '../domain/json.js'
@@ -116,10 +117,11 @@ function citedFiles(body: string, nodes: ReadonlySet<string>, workspace: string)
 
 function blocks(body: string) {
   const results = []
-  for (const match of body.matchAll(
+  for (const json of capturedValues(
+    body,
     /^```forgeloop-architecture[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm,
   )) {
-    const block = asRecord(JSON.parse(match[1] ?? ''))
+    const block = asRecord(JSON.parse(json))
     if (!block || typeof block['commit'] !== 'string') throw new Error('度量声明缺少提交')
     results.push({ block, declaredCommit: block['commit'] })
   }

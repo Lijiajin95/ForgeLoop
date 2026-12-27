@@ -1,3 +1,4 @@
+import { capturedValues } from '../domain/pattern-values.js'
 import { asRecord } from '../domain/json.js'
 import { parseJsonObject } from '../domain/json.js'
 import { existsSync, readFileSync } from 'node:fs'
@@ -13,6 +14,12 @@ import { candidateIdentity } from './integration.js'
 import { git, requireGit, runCommand } from './workspace.js'
 import { VERIFICATION_MATERIAL_DIR } from './service-helpers.js'
 import { sha256OfText } from '../domain/delivery.js'
+
+export function hasCommitIdentity(
+  commit: RequirementCommitRecord | null,
+): commit is RequirementCommitRecord {
+  return typeof commit?.commitSha === 'string' && commit.commitSha !== ''
+}
 
 export interface BuildMaterialsInput {
   readonly reqId: string
@@ -167,7 +174,7 @@ export class BuildMaterialValidator {
           '候选身份与需求/方案绑定不一致；不能构建',
         )
       }
-      diffNames = [...diffText.matchAll(/^\+\+\+ b\/([^\n]+)$/gm)].map((match) => match[1] ?? '')
+      diffNames = [...capturedValues(diffText, /^\+\+\+ b\/([^\n]+)$/gm)]
     }
     return { ok: true, value: { diffPath, diffNames } }
   }
@@ -178,7 +185,7 @@ export class BuildMaterialValidator {
   ): Promise<BuildMaterialCheck<null>> {
     if (!input.requireCommit) return { ok: true, value: null }
     const { commit, candidate, verification, plan } = input
-    if (!commit || commit.commitSha === '') {
+    if (!hasCommitIdentity(commit)) {
       return this.failure('commit_required', '候选尚未受控提交；不能构建')
     }
     if (

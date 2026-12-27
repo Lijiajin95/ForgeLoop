@@ -1088,3 +1088,29 @@ describe('acceptance guards', () => {
     })
   })
 })
+
+it.each(['absent', 'empty'])(
+  'refuses an %s controlled commit even if a material adapter returns success',
+  async (kind) => {
+    const reqId = 'req-fail-closed'
+    const sentinel = join(root, 'unexpected-build')
+    const fixture = admittedBuildFixture(reqId, {
+      buildCommand: [
+        process.execPath,
+        '-e',
+        `require('node:fs').writeFileSync(${JSON.stringify(sentinel)},'started')`,
+      ],
+      packageCommand: [process.execPath, '-e', PACKAGE_SCRIPT],
+    })
+    const pipeline = pipelineFrom(fixture.deps, {
+      commitForCandidate: () => (kind === 'absent' ? null : { ...fixture.commit, commitSha: '' }),
+    })
+    const outcome = await pipeline.buildCandidate({ reqId, by: 'test-operator' })
+    expect(outcome).toMatchObject({
+      ok: false,
+      code: 'commit_required',
+      message: '候选尚未受控提交；不能构建',
+    })
+    expect(existsSync(sentinel)).toBe(false)
+  },
+)
