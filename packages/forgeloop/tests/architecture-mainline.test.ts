@@ -313,6 +313,23 @@ it('promotes complete mainline details to ready without collecting them again', 
   await monitor.stop()
 }, 60000)
 
+it('repairs a damaged middle point while keeping the complete tip in the same batch', async () => {
+  const [, middle, tip] = setup()
+  await sync(tip)
+  const db = repo.architectureP1.db
+  db.prepare('delete from architecture_function_complexity where project=? and commit_sha=?').run(
+    project,
+    middle,
+  )
+  expect(repo.architectureP1.functions(project, middle)).toEqual([])
+  const before = version(middle)
+
+  await sync(tip)
+  expect(state()).toMatchObject({ state: 'ready', head: tip, total: 3, complete: 3 })
+  expect(repo.architectureP1.functions(project, middle).length).toBeGreaterThan(0)
+  expect(version(middle)).not.toBe(before)
+}, 60000)
+
 it('prevents an expired writer from committing or releasing its successor and ignores a stopped monitor', async () => {
   const db = repo.architectureP1.db
   const lease = claimArchitectureWrite(db, project)
