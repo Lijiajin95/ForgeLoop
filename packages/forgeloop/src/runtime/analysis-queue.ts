@@ -13,6 +13,16 @@ import type { Repository } from '../records/repository.js'
 import { fail, ok, type OperationResult } from './operation-result.js'
 
 export const ANALYSIS_RETRY_SOURCE = 'system:analysis-retry'
+export const QUEUED_ANALYSIS_SOURCE = 'system:intake'
+
+export function queuedAnalysisSource(requirementVersion: number): string {
+  return `${QUEUED_ANALYSIS_SOURCE}:v${requirementVersion}`
+}
+
+export function queuedAnalysisVersionOf(source: string): number | null {
+  const match = /^system:intake:v([1-9]\d*)$/.exec(source)
+  return match ? Number(match[1]) : null
+}
 
 export function analysisModeOf(source: string): AnalysisMode {
   if (source.startsWith(ANALYSIS_RETRY_SOURCE)) return 'auto'
@@ -50,9 +60,7 @@ export class AnalysisQueue {
     requirement: Requirement,
     input: { created: boolean; source: string; analyze: boolean },
   ): string {
-    const trusted =
-      this.deps.config.autonomy.enabled && sourceTrusted(input.source, this.deps.config.autonomy)
-    if (!input.created || !trusted || !input.analyze) return ''
+    if (!input.created || !this.canSchedule(input)) return ''
     const entry = {
       requirementId: requirement.reqId,
       project: this.deps.config.project,
@@ -60,7 +68,29 @@ export class AnalysisQueue {
     }
     if (requirement.versions.length > 1) this.deps.queue.enqueueRevision(entry)
     else this.deps.queue.enqueue(entry)
-    const started = this.deps.intakeQueuedRequirement() === requirement.reqId
+    return this.start(requirement.reqId)
+  }
+
+  revised(requirement: Requirement, input: { source: string; analyze: boolean }): string {
+    const shouldAnalyze = this.canSchedule(input) && !this.deps.repo.activeStop(requirement.reqId)
+    this.deps.queue.rescheduleRevision(
+      {
+        requirementId: requirement.reqId,
+        project: requirement.project,
+        enqueuedAt: requirement.versions[0]?.createdAt ?? this.deps.now(),
+      },
+      shouldAnalyze,
+    )
+    return shouldAnalyze ? this.start(requirement.reqId) : ''
+  }
+
+  private canSchedule(input: { source: string; analyze: boolean }): boolean {
+    const { autonomy } = this.deps.config
+    return input.analyze && autonomy.enabled && sourceTrusted(input.source, autonomy)
+  }
+
+  private start(reqId: string): string {
+    const started = this.deps.intakeQueuedRequirement() === reqId
     return started ? '；已入队并开始自动分析' : '；已入队，等待研发任务空闲'
   }
 

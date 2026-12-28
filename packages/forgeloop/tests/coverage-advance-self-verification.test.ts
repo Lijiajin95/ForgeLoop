@@ -992,6 +992,37 @@ describe('advance pipeline self verification and dev clarification', () => {
     expect(repairCalls).toEqual([])
   })
 
+  it('keeps an environment_error block out of repair and failure counting', async () => {
+    verifyQueue = [
+      {
+        state: 'block',
+        detail: '独立测试阻断（environment_error）：sh: 1: patch: not found',
+        blocking: ['sh: 1: patch: not found'],
+        verification: { verdict: 'block' },
+        repairRecommended: false,
+        failureKind: 'environment_error',
+      },
+    ]
+    const pipeline = makePipeline()
+
+    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+
+    expect(outcome).toEqual({
+      state: 'failed',
+      detail: '测试未通过（environment_error）：sh: 1: patch: not found；未要求研发修改代码',
+    })
+    expect(statuses.at(-1)).toEqual([
+      'req-1',
+      'blocked',
+      '测试未通过（environment_error）：sh: 1: patch: not found；独立测试阻断（environment_error）：sh: 1: patch: not found',
+    ])
+    expect(issueRecords).toEqual([])
+    expect(repairCalls).toEqual([])
+    expect(commitCalls).toEqual([])
+    expect(failureRounds).toEqual([])
+    expect(verifyInputs).toHaveLength(1)
+  })
+
   it('repairs a business-review failure with no blocking items instead of stopping at the quota', async () => {
     remainingRounds = 0
     verifyQueue = [

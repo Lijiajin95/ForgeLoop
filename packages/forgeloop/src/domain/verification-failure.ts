@@ -31,17 +31,133 @@ export interface VerificationFailureInput {
   readonly environmentIssues?: readonly string[]
 }
 
-const ASSERTION_SIGNATURES = [
+const CONCRETE_ASSERTION_SIGNATURES = [
   /AssertionError/i,
   /\bexpected\b[\s\S]{0,120}\b(?:to|but|actual|received)\b/i,
   /\bactual\s*:\s*/i,
-  /\bFAIL(?:ED)?\b/,
-  /✕|×/,
   /not ok \d+/i,
 ]
 
+const ASSERTION_SIGNATURES = [...CONCRETE_ASSERTION_SIGNATURES, /\bFAIL(?:ED)?\b/, /✕|×/]
+
+const RUNTIME_FAILURE_SIGNATURES = [
+  /\b(?:TypeError|ReferenceError|SyntaxError|RangeError|EvalError|URIError)\b/u,
+  /\bUnhandled(?:PromiseRejection|Rejection)\b/iu,
+]
+
+const ENVIRONMENT_SIGNATURES = [
+  /\bspawn\s+[^\s]+\s+ENOENT\b/iu,
+  /\bexec:\s*["']?[^"'\s]+["']?:\s*executable file not found\b/iu,
+  /\b(?:sh|bash|zsh|dash|env):\s*(?:line\s*)?\d*:?\s*[^\s:]+:\s*(?:command\s+)?not found\b/iu,
+  /\b[^\s:]+:\s*command not found\b/iu,
+  /\berror while loading shared libraries\b/iu,
+  /\b(?:EACCES|EPERM)\b[^\n]{0,80}\b(?:spawn|exec)\b/iu,
+]
+
+const TEST_FILE_NAME = /\.(?:test|spec)\.[cm]?[jt]sx?$/u
+const REPORTED_TEST_FILE =
+  /^[ \t]*(?:[✓✔×✕❯]|FAIL|PASS)[ \t]+((?:\.\/)?[^\s>]+\.(?:test|spec)\.[cm]?[jt]sx?)\b/gmu
+const FAILED_TEST_FILE = /^[ \t]*FAIL[ \t]+((?:\.\/)?[^\s>]+\.(?:test|spec)\.[cm]?[jt]sx?)\b/gmu
+
 function hasAssertionSignature(output: string): boolean {
   return ASSERTION_SIGNATURES.some((pattern) => pattern.test(output))
+}
+
+function hasConcreteAssertionSignature(output: string): boolean {
+  return CONCRETE_ASSERTION_SIGNATURES.some((pattern) => pattern.test(output))
+}
+
+function hasConcreteFailureEvidence(output: string): boolean {
+  return (
+    hasConcreteAssertionSignature(output) ||
+    RUNTIME_FAILURE_SIGNATURES.some((pattern) => pattern.test(output))
+  )
+}
+
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*m/gu, '')
+}
+
+function failureRegion(output: string): string {
+  const clean = stripAnsi(output)
+  const failed = clean.search(/\bFailed Tests\s+\d+/u)
+  if (failed >= 0) return clean.slice(failed)
+  const firstFail = clean.search(/^[ \t]*FAIL[ \t]+\S+/mu)
+  return firstFail >= 0 ? clean.slice(firstFail) : clean
+}
+
+function failureExcerpt(output: string): string {
+  const text = failureRegion(output).replace(/\s+/gu, ' ').trim()
+  return text.length <= 400 ? text : text.slice(0, 400)
+}
+
+function environmentSignal(run: VerificationCheckRun): string | null {
+  if (run.exitCode === 127 || run.exitCode === 126) {
+    return `退出码 ${run.exitCode}（命令不可执行或依赖缺失）`
+  }
+  if (run.exitCode === null) return null
+  const region = failureRegion(run.output)
+  for (const pattern of ENVIRONMENT_SIGNATURES) {
+    const match = pattern.exec(region)
+    if (match !== null) {
+      return `输出命中环境故障：${match[0].trim().slice(0, 200)}`
+    }
+  }
+  return null
+}
+
+function normalizeTestPath(path: string): string {
+  return path.replace(/^\.\//u, '').replace(/\\/gu, '/').replace(/\/+/gu, '/')
+}
+
+function targetTestFilters(argv: readonly string[]): string[] {
+  const targets: string[] = []
+  for (const [index, arg] of argv.entries()) {
+    if (arg.startsWith('-')) continue
+    const isFile = TEST_FILE_NAME.test(arg)
+    if (!isFile && !/(?:^|\/)tests?\//u.test(arg)) continue
+    const previous = argv[index - 1]
+    if (previous !== undefined && previous.startsWith('-') && previous !== '--' && !isFile) {
+      continue
+    }
+    targets.push(arg)
+  }
+  return targets
+}
+
+function matchesTarget(file: string, target: string): boolean {
+  const normalizedFile = normalizeTestPath(file)
+  const normalizedTarget = normalizeTestPath(target)
+  if (TEST_FILE_NAME.test(normalizedTarget)) {
+    return (
+      normalizedFile === normalizedTarget ||
+      normalizedFile.endsWith(`/${normalizedTarget}`) ||
+      normalizedTarget.endsWith(`/${normalizedFile}`)
+    )
+  }
+  const directory = normalizedTarget.endsWith('/') ? normalizedTarget : `${normalizedTarget}/`
+  return (
+    normalizedFile === normalizedTarget ||
+    normalizedFile.startsWith(directory) ||
+    normalizedFile.includes(`/${directory}`)
+  )
+}
+
+function ignoredTargetFilter(
+  run: VerificationCheckRun,
+): { targets: string[]; failed: string[]; reported: number } | null {
+  const targets = targetTestFilters(run.argv)
+  if (targets.length === 0) return null
+  const clean = stripAnsi(run.output)
+  const failed = unique(
+    [...clean.matchAll(FAILED_TEST_FILE)].map((match) => normalizeTestPath(match[1] ?? '')),
+  )
+  if (failed.length === 0) return null
+  if (failed.some((file) => targets.some((target) => matchesTarget(file, target)))) return null
+  const reported = unique(
+    [...clean.matchAll(REPORTED_TEST_FILE)].map((match) => normalizeTestPath(match[1] ?? '')),
+  )
+  return { targets, failed, reported: reported.length }
 }
 
 function unique(items: readonly string[]): string[] {
@@ -73,22 +189,89 @@ function unexecutedCommandsFailure(
   }
 }
 
-function preBusinessFailure(
+function ignoredFilterFailure(
+  blocking: readonly string[],
+  failedRuns: readonly VerificationCheckRun[],
+): VerificationFailureClassification | null {
+  const ignoredFilters: Array<{
+    run: VerificationCheckRun
+    filter: NonNullable<ReturnType<typeof ignoredTargetFilter>>
+  }> = []
+  for (const run of failedRuns) {
+    const filter = ignoredTargetFilter(run)
+    if (filter !== null) ignoredFilters.push({ run, filter })
+  }
+  if (ignoredFilters.length === 0) return null
+  return {
+    kind: 'test_error',
+    reasons: [
+      ...blocking,
+      ...ignoredFilters.map(
+        ({ run, filter }) =>
+          `验证命令没有按定向过滤执行：${run.label} 目标是 ${filter.targets.join('、')}，输出中的失败测试是 ${filter.failed.join('、')}`,
+      ),
+    ],
+    evidence: ignoredFilters.map(
+      ({ run, filter }) =>
+        `${runEvidence(run)}；过滤目标 ${filter.targets.join('、')}；失败测试 ${filter.failed.join('、')}；输出共列出 ${filter.reported} 个测试文件`,
+    ),
+    requiresCodeChange: false,
+    guidance:
+      '验证命令没有按定向过滤执行（例如把测试文件放在 `--` 之后）；修正命令过滤后在同一候选复验，不要求研发改代码。',
+  }
+}
+
+function derivedEnvironmentFailure(
+  blocking: readonly string[],
+  failedRuns: readonly VerificationCheckRun[],
+): VerificationFailureClassification | null {
+  const environmentRuns = failedRuns
+    .map((run) => ({ run, signal: environmentSignal(run) }))
+    .filter((item): item is { run: VerificationCheckRun; signal: string } => item.signal !== null)
+  const concreteFailure = failedRuns.some((run) => hasConcreteFailureEvidence(run.output))
+  if (
+    environmentRuns.length === 0 ||
+    concreteFailure ||
+    environmentRuns.length !== failedRuns.length
+  ) {
+    return null
+  }
+  return {
+    kind: 'environment_error',
+    reasons: [
+      ...blocking,
+      ...environmentRuns.map(
+        ({ run, signal }) => `环境依赖或执行器故障：${run.label}（${signal}）`,
+      ),
+    ],
+    evidence: environmentRuns.map(({ run, signal }) => `${runEvidence(run)}：${signal}`),
+    requiresCodeChange: false,
+    guidance:
+      '命令依赖或执行器缺失属于环境故障；先恢复环境，再按同一候选与验证方案复验，不要求研发改代码。',
+  }
+}
+
+function noExitCodeFailure(
+  blocking: readonly string[],
+  noExitCode: readonly VerificationCheckRun[],
+  failedRuns: readonly VerificationCheckRun[],
+): VerificationFailureClassification | null {
+  if (noExitCode.length === 0) return null
+  if (failedRuns.some((run) => hasConcreteFailureEvidence(run.output))) return null
+  if (failedRuns.some((run) => environmentSignal(run) === null)) return null
+  return {
+    kind: 'environment_error',
+    reasons: [...blocking, ...noExitCode.map((run) => `测试命令未取得退出码：${run.label}`)],
+    evidence: noExitCode.map(runEvidence),
+    requiresCodeChange: false,
+    guidance: '命令无法启动或执行器异常；恢复环境后按同一方案复验，不要求研发改代码。',
+  }
+}
+
+function executionContextFailure(
   input: VerificationFailureInput,
   blocking: readonly string[],
 ): VerificationFailureClassification | null {
-  const unexecuted = unexecutedCommandsFailure(input, blocking)
-  if (unexecuted) return unexecuted
-  const environmentIssues = input.environmentIssues ?? []
-  if (environmentIssues.length > 0) {
-    return {
-      kind: 'environment_error',
-      reasons: unique(environmentIssues),
-      evidence: unique(environmentIssues),
-      requiresCodeChange: false,
-      guidance: '先恢复依赖、宿主或外部服务；按环境依据复验同一候选，旧异常与未验证状态保留。',
-    }
-  }
   const aborted = input.commandRuns.filter((run) => run.aborted)
   if (aborted.length > 0) {
     return {
@@ -130,6 +313,27 @@ function preBusinessFailure(
         '必过用例没有证明能发现对应错误行为；修订用例与敏感性对照，按测试修订流程复核后复验。',
     }
   }
+  return null
+}
+
+function preBusinessFailure(
+  input: VerificationFailureInput,
+  blocking: readonly string[],
+): VerificationFailureClassification | null {
+  const unexecuted = unexecutedCommandsFailure(input, blocking)
+  if (unexecuted) return unexecuted
+  const environmentIssues = input.environmentIssues ?? []
+  if (environmentIssues.length > 0) {
+    return {
+      kind: 'environment_error',
+      reasons: unique(environmentIssues),
+      evidence: unique(environmentIssues),
+      requiresCodeChange: false,
+      guidance: '先恢复依赖、宿主或外部服务；按环境依据复验同一候选，旧异常与未验证状态保留。',
+    }
+  }
+  const contextFailure = executionContextFailure(input, blocking)
+  if (contextFailure !== null) return contextFailure
   // 归到测试材料错误，让 Agent 改脚本，而不是让研发去改实现。
   // 只在“确实失败”且“没有任何业务断言失败”时才这样归类：对照组正常输出里的同类文本、
   // 或被别的命令的业务断言遮蔽时，不能把真实缺陷判成测试材料问题。
@@ -142,6 +346,8 @@ function preBusinessFailure(
       run.expectFailure !== true,
   )
   const hasAssertionFailure = failedRuns.some((run) => hasAssertionSignature(run.output))
+  const ignored = ignoredFilterFailure(blocking, failedRuns)
+  if (ignored !== null) return ignored
   // 这是测试材料写法问题，不是候选业务缺陷。
   if (!hasAssertionFailure) {
     const moduleErrors = failedRuns.filter((run) =>
@@ -178,18 +384,13 @@ function preBusinessFailure(
         '验证脚本是 CommonJS 却被当作 ESM 执行（或反之）；把脚本改成工程一致的模块形式（ESM import 或 .cjs）后在同一候选复验，不要求研发改代码。',
     }
   }
+  const environment = derivedEnvironmentFailure(blocking, failedRuns)
+  if (environment !== null) return environment
   const noExitCode = input.commandRuns.filter(
     (run) => run.exitCode === null && !run.aborted && !run.timedOut,
   )
-  if (noExitCode.length > 0) {
-    return {
-      kind: 'environment_error',
-      reasons: [...blocking, ...noExitCode.map((run) => `测试命令未取得退出码：${run.label}`)],
-      evidence: noExitCode.map(runEvidence),
-      requiresCodeChange: false,
-      guidance: '命令无法启动或执行器异常；恢复环境后按同一方案复验，不要求研发改代码。',
-    }
-  }
+  const noExit = noExitCodeFailure(blocking, noExitCode, failedRuns)
+  if (noExit !== null) return noExit
   return null
 }
 
@@ -205,7 +406,7 @@ function failedCommandFailure(
     return {
       kind: 'implementation_defect',
       reasons: [...blocking, ...failedRuns.map((run) => `业务断言失败：${run.label}`)],
-      evidence: failedRuns.map((run) => `${runEvidence(run)}: ${run.output.slice(0, 400)}`),
+      evidence: failedRuns.map((run) => `${runEvidence(run)}: ${failureExcerpt(run.output)}`),
       requiresCodeChange: true,
       guidance:
         '失败来自业务断言；附复现步骤、预期、实际、候选身份、关联用例与日志引用，交回研发定向修复。',
@@ -214,7 +415,7 @@ function failedCommandFailure(
   return {
     kind: 'undetermined',
     reasons: [...blocking, ...failedRuns.map((run) => `测试命令非零退出：${run.label}`)],
-    evidence: failedRuns.map((run) => `${runEvidence(run)}: ${run.output.slice(0, 400)}`),
+    evidence: failedRuns.map((run) => `${runEvidence(run)}: ${failureExcerpt(run.output)}`),
     requiresCodeChange: false,
     guidance: '命令失败但没有可识别的业务断言证据；先诊断失败来源，不直接要求研发改代码。',
   }

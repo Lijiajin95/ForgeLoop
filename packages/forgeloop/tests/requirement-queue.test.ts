@@ -292,3 +292,117 @@ it.each(['memory', 'sqlite'])(
     }
   },
 )
+
+it.each(['memory', 'sqlite'])(
+  'retains the original queue position and project on %s revisions',
+  (kind) => {
+    const db = kind === 'sqlite' ? Database.open(':memory:') : undefined
+    try {
+      const queue = new RequirementQueue(
+        db ? new SqliteRequirementQueueStore(db) : new MemoryRequirementQueueStore(),
+        FIXED_NOW,
+      )
+      const entry = { requirementId: 'earlier', project: 'alpha' }
+      queue.rescheduleRevision(entry, true)
+      const follower = enqueue(queue, 'later', FIXED_NOW().toISOString(), 'beta')
+      const before = queue.pending()
+      expect(before).toMatchObject([{ ...entry, state: 'queued', claimedAt: '' }, follower])
+      expect(queue.claimNext()).toMatchObject({ ...entry, state: 'claimed' })
+      const wrong = { ...entry, project: 'beta' }
+      expect(() => queue.rescheduleRevision(wrong, true)).toThrow(/属于项目 alpha/)
+      queue.rescheduleRevision(wrong, false)
+      expect(queue.inFlight()).toMatchObject({ ...entry, state: 'claimed' })
+      queue.rescheduleRevision({ ...entry, enqueuedAt: '2026-11-28T00:00:00Z' }, true)
+      expect(queue.inFlight()).toBeNull()
+      expect(queue.pending()).toEqual(before)
+      expect(() => queue.complete('earlier')).toThrow(/尚未领取/)
+      expect(() => queue.enqueue(entry)).toThrow(/重复入队/)
+      queue.rescheduleRevision(entry, false)
+      expect(drain(queue)).toEqual(['later'])
+    } finally {
+      db?.close()
+    }
+  },
+)
+
+it.each(['memory', 'sqlite'])(
+  'keeps one queue position and one claim through repeated revisions on %s',
+  (kind) => {
+    const db = kind === 'sqlite' ? Database.open(':memory:') : undefined
+    try {
+      const queue = new RequirementQueue(
+        db ? new SqliteRequirementQueueStore(db) : new MemoryRequirementQueueStore(),
+        FIXED_NOW,
+      )
+      const original = {
+        requirementId: 'earlier',
+        project: 'alpha',
+        enqueuedAt: '2026-10-31T08:00:00.000Z',
+      }
+      queue.rescheduleRevision(original, true)
+      const follower = enqueue(queue, 'later', '2026-10-31T09:00:00.000Z', 'beta')
+      for (const enqueuedAt of [
+        '2026-11-01T00:00:00.000Z',
+        '2026-11-02T00:00:00.000Z',
+        '2026-11-03T00:00:00.000Z',
+      ]) {
+        queue.rescheduleRevision({ ...original, enqueuedAt }, true)
+      }
+      const before = queue.pending()
+      expect(before).toEqual([
+        { ...original, sequence: 1, state: 'queued', claimedAt: '' },
+        follower,
+      ])
+      const first = queue.claimNext()
+      expect(first?.requirementId).toBe('earlier')
+      expect(queue.claimNext()).toBeNull()
+
+      queue.rescheduleRevision(original, true)
+      expect(queue.inFlight()).toBeNull()
+      expect(queue.pending()).toEqual(before)
+      expect(queue.claimNext()).toEqual(first)
+      expect(queue.claimNext()).toBeNull()
+
+      queue.rescheduleRevision(original, false)
+      expect(queue.inFlight()).toBeNull()
+      expect(drain(queue)).toEqual(['later'])
+    } finally {
+      db?.close()
+    }
+  },
+)
+
+it('keeps a revised queue entry at its original position across a sqlite reopen', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-queue-revision-'))
+  const path = join(dir, 'records.sqlite')
+  let db: Database | null = null
+  try {
+    db = Database.open(path)
+    const queue = new RequirementQueue(new SqliteRequirementQueueStore(db), FIXED_NOW)
+    const original = {
+      requirementId: 'earlier',
+      project: 'alpha',
+      enqueuedAt: '2026-10-31T08:00:00.000Z',
+    }
+    queue.rescheduleRevision(original, true)
+    const follower = enqueue(queue, 'later', '2026-10-31T09:00:00.000Z', 'beta')
+    expect(queue.claimNext()?.requirementId).toBe('earlier')
+    queue.rescheduleRevision({ ...original, enqueuedAt: '2026-11-28T00:00:00.000Z' }, true)
+
+    db.close()
+    db = Database.open(path)
+    const reopened = new RequirementQueue(new SqliteRequirementQueueStore(db), FIXED_NOW)
+    expect(reopened.inFlight()).toBeNull()
+    expect(reopened.pending()).toEqual([
+      { ...original, sequence: 1, state: 'queued', claimedAt: '' },
+      follower,
+    ])
+    expect(reopened.claimNext()).toMatchObject({ requirementId: 'earlier', sequence: 1 })
+    expect(reopened.claimNext()).toBeNull()
+    reopened.complete('earlier')
+    expect(drain(reopened)).toEqual(['later'])
+  } finally {
+    db?.close()
+    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+  }
+})

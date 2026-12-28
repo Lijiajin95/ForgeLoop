@@ -131,7 +131,7 @@ jobs:
           failed=0
           for outcome in "$COVERAGE" "$STABILITY" "$PROPERTIES" "$STATE_MACHINE" "$SCENARIOS" "$MUTATION" "$INTERRUPT"; do
             case "$outcome" in
-              success|skipped) ;;
+              success) ;;
               *) failed=1 ;;
             esac
           done
@@ -148,6 +148,8 @@ jobs:
             reports/mutation-incremental.json
             reports/reliability-*-tests.json
             reports/docker-verification/
+            reports/m1/
+            reports/verification-base/base-pin.json
           if-no-files-found: warn
           retention-days: 14
 

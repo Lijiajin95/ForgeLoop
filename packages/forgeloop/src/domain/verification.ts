@@ -848,6 +848,52 @@ export function validateRequirementVerificationPlan(
     issues.push(...verificationControlReadinessIssues(plan))
   }
   issues.push(...verificationPlanBudgetIssues(plan))
+  issues.push(...verificationArgFilterIssues(plan))
+  return issues
+}
+
+const TEST_FILE_FILTER = /\.(?:test|spec)\.[cm]?[jt]sx?$/
+const PACKAGE_RUNNERS = new Set(['pnpm', 'npm', 'yarn', 'bun', 'npx', 'corepack'])
+
+function isTestScriptInvocation(argv: readonly string[]): boolean {
+  if (
+    argv.some((arg) => {
+      const base = arg.split(/[\\/]/).at(-1) ?? arg
+      return base === 'vitest' || /^vitest(?:\.[cm]?js)?$/u.test(base)
+    })
+  ) {
+    return true
+  }
+  const executable = (argv[0]?.split(/[\\/]/).at(-1) ?? '').replace(/\.(?:cmd|exe)$/u, '')
+  return (
+    PACKAGE_RUNNERS.has(executable) &&
+    argv.some((arg) => arg === 'test' || /^test(?::|-)/u.test(arg))
+  )
+}
+
+function testFilterArguments(argv: readonly string[]): string[] {
+  const separator = argv.indexOf('--')
+  if (separator === -1 || !isTestScriptInvocation(argv.slice(0, separator))) return []
+  return argv.slice(separator + 1).filter((arg, offset) => {
+    if (arg.startsWith('-')) return false
+    const previous = argv[separator + offset]
+    if (previous !== undefined && previous !== '--' && previous.startsWith('-')) {
+      return TEST_FILE_FILTER.test(arg)
+    }
+    return TEST_FILE_FILTER.test(arg) || /(?:^|\/)tests?\//u.test(arg)
+  })
+}
+
+export function verificationArgFilterIssues(plan: VerificationPlan): string[] {
+  const issues: string[] = []
+  for (const scenario of plan.scenarios) {
+    for (const check of scenario.checks ?? []) {
+      if (testFilterArguments(check.argv).length === 0) continue
+      issues.push(
+        `验证命令 ${check.label} 把测试文件或目录放在 \`--\` 之后：vitest 不会按文件过滤而会跑全量套件；请去掉 \`--\`（例如 pnpm --filter forgeloop-dsh run test tests/xxx.test.ts）`,
+      )
+    }
+  }
   return issues
 }
 

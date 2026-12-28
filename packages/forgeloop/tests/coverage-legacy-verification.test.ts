@@ -1074,3 +1074,89 @@ it('deduplicates an integrity issue already recorded in the verification snapsho
   expect(outcome.blocking.filter((text) => text.includes(issue))).toEqual([issue])
   expect(recorded).toHaveLength(1)
 })
+
+describe('environment attribution and recovery', () => {
+  it('keeps a missing external command out of code repair and preserves earlier failure rounds', async () => {
+    failureRounds.push({
+      roundId: 'earlier-round',
+      stage: 'verification',
+      summary: 'earlier failure',
+      occurredAt: '2026-11-03T09:00:00.000Z',
+    })
+    snapshot = {
+      runs: [
+        runRecord({
+          exitCode: 127,
+          output: [
+            ' Failed Tests 1 ',
+            ' FAIL  tests/fuzzy.test.ts > workspace runtime boundaries > applies a fuzzy patch',
+            'Error: spawn patch ENOENT',
+          ].join('\n'),
+        }),
+      ],
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const outcome = await verify()
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'environment_error',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('恢复')
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0]?.failureKind).toBe('environment_error')
+    expect(failureRounds).toHaveLength(1)
+    expect(failureRounds[0]).toMatchObject({ roundId: 'earlier-round' })
+  })
+
+  it('still routes a real business assertion to code repair and counts it as a failure round', async () => {
+    snapshot = {
+      runs: [
+        runRecord({
+          exitCode: 1,
+          output: [
+            ' Failed Tests 1 ',
+            ' FAIL  tests/coordinator-stall.test.ts > stall closeout > identifies stalled requests',
+            'AssertionError: expected 1 to be 2',
+          ].join('\n'),
+        }),
+      ],
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const outcome = await verify()
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'implementation_defect',
+      repairRecommended: true,
+    })
+    expect(recorded[0]?.failureKind).toBe('implementation_defect')
+    expect(failureRounds).toHaveLength(1)
+  })
+
+  it('lets the same candidate pass when the environment recovers', async () => {
+    snapshot = {
+      runs: [runRecord({ exitCode: 127, output: 'sh: 1: patch: not found' })],
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const first = await verify()
+    expect(first).toMatchObject({
+      state: 'block',
+      failureKind: 'environment_error',
+      repairRecommended: false,
+    })
+    expect(failureRounds).toEqual([])
+
+    snapshot = {
+      runs: [runRecord()],
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const second = await verify()
+    expect(second.verification?.attemptNumber).toBe(2)
+    expect(second.verification?.failureKind).toBe('')
+    expect(recorded.map((item) => item.verdict)).toEqual(['block', 'pass'])
+  })
+})
