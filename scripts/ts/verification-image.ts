@@ -300,6 +300,13 @@ function archiveDigest(path: string): string {
   }
 }
 
+export function verifyArchiveDigest(archive: string, digestFile: string): void {
+  if (!existsSync(digestFile)) throw new Error(`离线工件缺少摘要文件：${digestFile}`)
+  const expected = readFileSync(digestFile, 'utf8').trim()
+  const actual = archiveDigest(archive)
+  if (expected !== actual) throw new Error('离线 base 工件摘要与摘要文件不一致')
+}
+
 function save(): void {
   const pin = loadImagePin()
   verify()
@@ -314,10 +321,7 @@ function save(): void {
 function load(archive: string): void {
   const pin = loadImagePin()
   const digestFile = `${archive}.sha256`
-  if (!existsSync(digestFile)) throw new Error(`离线工件缺少摘要文件：${digestFile}`)
-  const expected = readFileSync(digestFile, 'utf8').trim()
-  const actual = archiveDigest(archive)
-  if (expected !== actual) throw new Error('离线 base 工件摘要与摘要文件不一致')
+  verifyArchiveDigest(archive, digestFile)
   dockerText(['load', '--input', archive])
   const observed = observedImageId(pin.tag)
   assertImagePin(pin, {

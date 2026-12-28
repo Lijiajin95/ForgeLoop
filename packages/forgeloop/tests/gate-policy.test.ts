@@ -121,6 +121,31 @@ describe('每日重型验证', () => {
     expect(workflow).not.toMatch(/gh pr merge/)
     expect(workflow).toContain('git push "https://x-access-token:${GH_TOKEN}')
   })
+
+  it('在中断演练前准备并加载受控验证基础镜像', () => {
+    const [producer, rest] = workflow.split('  heavy:\n')
+    const base = producer?.split('  verification-base:\n')[1] ?? ''
+    const heavy = rest?.split('  triage:\n')[0] ?? ''
+    expect(base).toContain('runs-on: ubuntu-24.04')
+    expect(base.match(/just verify-image-build/g)).toHaveLength(1)
+    expect(base).toContain('just verify-image-save')
+    expect(base).toContain(
+      'cp scripts/docker/verification/base-pin.json reports/verification-base/',
+    )
+    expect(base).toContain('verification-base-${{ github.run_attempt }}')
+    expect(base).toContain('actions/upload-artifact@')
+    expect(base).not.toContain('secrets.')
+    expect(heavy).toContain('needs: verification-base')
+    expect(heavy).toContain('verification-base-${{ needs.verification-base.outputs.attempt }}')
+    expect(heavy).toContain(
+      'cp reports/verification-base/base-pin.json scripts/docker/verification/base-pin.json',
+    )
+    expect(heavy).toContain('just verify-image-load reports/verification-base/*.tar')
+    expect(heavy.indexOf('just verify-image-load')).toBeLessThan(
+      heavy.indexOf('just real-deploy-interrupt'),
+    )
+    expect(heavy).not.toContain('just verify-image-build')
+  })
 })
 
 it('shares one pinned image between offline and interruption jobs', () => {

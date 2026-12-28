@@ -15,6 +15,7 @@ import {
   lockfileSha256,
   parseImagePin,
   staticPinIssues,
+  verifyArchiveDigest,
   type VerificationImagePin,
 } from '../../../scripts/ts/verification-image.ts'
 
@@ -223,6 +224,28 @@ describe('lockfileSha256', () => {
     } finally {
       rmSync(lf, { recursive: true, force: true })
       rmSync(crlf, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('verification base archive digest', () => {
+  it('accepts a matching archive digest and rejects missing or mismatched digests', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-base-archive-'))
+    try {
+      const archive = join(dir, 'base.tar')
+      const digestFile = join(dir, 'base.tar.sha256')
+      writeFileSync(archive, 'base image archive')
+      const digest = createHash('sha256').update('base image archive').digest('hex')
+      writeFileSync(digestFile, `${digest}\n`)
+      expect(() => verifyArchiveDigest(archive, digestFile)).not.toThrow()
+      writeFileSync(digestFile, `${'0'.repeat(64)}\n`)
+      expect(() => verifyArchiveDigest(archive, digestFile)).toThrow(
+        '离线 base 工件摘要与摘要文件不一致',
+      )
+      rmSync(digestFile)
+      expect(() => verifyArchiveDigest(archive, digestFile)).toThrow('离线工件缺少摘要文件')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

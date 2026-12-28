@@ -10,6 +10,7 @@ import {
   VERIFICATION_TARGETS,
 } from '../../../scripts/ts/verification-container.ts'
 import {
+  baseImageReadinessIssue,
   proxyAddress,
   verificationRunName,
   pinnedUpstreams,
@@ -32,6 +33,13 @@ it('accepts an explicit local Docker socket instead of a Colima profile', () => 
   for (const invalid of ['tcp://127.0.0.1:2375', 'unix:///tmp/x y.sock', 'docker.sock']) {
     expect(() => explicitDockerSocket(invalid), invalid).toThrow('FORGELOOP_VERIFY_DOCKER_SOCKET')
   }
+})
+
+it('rejects an unprepared pinned base image and accepts an observed image identity', () => {
+  const tag = 'forgeloop-verification-base:0.3.0-rc.2'
+  expect(baseImageReadinessIssue(tag, '')).toContain(`验证镜像 base 未就绪：${tag}`)
+  expect(baseImageReadinessIssue(tag, '   ')).toContain('验证镜像 base 未就绪')
+  expect(baseImageReadinessIssue(tag, `sha256:${'a'.repeat(64)}`)).toBeNull()
 })
 
 it('names each run with an explicit prefix so operators can tell runs apart', () => {

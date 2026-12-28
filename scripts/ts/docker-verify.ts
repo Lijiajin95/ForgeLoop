@@ -409,11 +409,8 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
     const sourceSha256 = snapshot(context)
     const pin = loadImagePin(ROOT, context)
     const observedBase = docker.sync(['image', 'inspect', '--format', '{{.Id}}', pin.tag], {}, true)
-    if (observedBase === '') {
-      throw new Error(
-        `验证镜像 base 未就绪：${pin.tag}；先运行 just verify-image-build（离线机器用 just verify-image-load <tar>）`,
-      )
-    }
+    const readiness = baseImageReadinessIssue(pin.tag, observedBase)
+    if (readiness !== null) throw new Error(readiness)
     assertImagePin(pin, {
       lockfileSha256: lockfileSha256(context),
       dshVersion: BASE_DSH_VERSION,
@@ -442,6 +439,11 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
   } finally {
     rmSync(context, { recursive: true, force: true })
   }
+}
+
+export function baseImageReadinessIssue(tag: string, observed: string): string | null {
+  if (observed.trim() !== '') return null
+  return `验证镜像 base 未就绪：${tag}；先运行 just verify-image-build（离线机器用 just verify-image-load <tar>）`
 }
 
 interface VerificationInputsRequest {
