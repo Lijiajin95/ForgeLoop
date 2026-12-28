@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
-import { resolveConfig } from '../src/config.js'
+import { resolveConfig, workspaceDir } from '../src/config.js'
 import { stringFieldOf } from './support/runtime.js'
 
 let dir = ''
@@ -373,6 +373,48 @@ describe('runtime service recovery and admission boundaries', () => {
     expect(result.discardedWorkspaces).toEqual([])
     expect(runtime.repo.getRequirement('no-workspace')?.status).toBe('blocked')
     expect(runtime.repo.activeRequests(runtime.config.project)).toEqual([])
+  })
+
+  it('preserves workspaces for revised, stopped, and terminal requirements during interruption recovery', () => {
+    const now = runtime.now()
+    const reqIds = ['revised', 'stopped', 'terminal']
+    const paths = new Map<string, string>()
+    for (const reqId of reqIds) {
+      seedTask(reqId)
+      const path = workspaceDir(runtime.config, reqId, 1, 'query')
+      paths.set(reqId, path)
+      mkdirSync(path, { recursive: true })
+      writeFileSync(join(path, 'partial'), 'pending work')
+      seedRequest(reqId, 'advance')
+      expect(runtime.repo.claimNextRequest('coordinator', now)?.reqId).toBe(reqId)
+    }
+    runtime.repo.appendVersion({
+      reqId: 'revised',
+      text: '新目标',
+      revisedBy: 'owner',
+      source: 'test',
+      now,
+    })
+    runtime.repo.recordStop({
+      requirementId: 'stopped',
+      requestedBy: 'owner',
+      reason: 'pause',
+      requestedAt: now,
+    })
+    runtime.repo.setStatus('terminal', 'committed')
+    const before = Object.fromEntries(
+      reqIds.map((reqId) => [reqId, runtime.repo.getRequirement(reqId)?.status]),
+    )
+    const result = runtime.recoverInterrupted()
+    expect(result.interruptedRequests.sort()).toEqual(
+      reqIds.map((reqId) => 'request-' + reqId).sort(),
+    )
+    expect(result.discardedWorkspaces).toEqual([])
+    for (const reqId of reqIds) {
+      expect(readFileSync(join(paths.get(reqId) ?? '', 'partial'), 'utf8')).toBe('pending work')
+      expect(runtime.repo.getRequirement(reqId)?.status).toBe(before[reqId])
+    }
+    expect(existsSync(paths.get('revised') ?? '')).toBe(true)
   })
 
   it.each([false, true])(

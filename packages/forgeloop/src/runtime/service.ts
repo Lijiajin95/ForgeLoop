@@ -1381,26 +1381,27 @@ ${answer}`
     const requests = this.repo.failClaimedOnRestart(now)
     const discarded: string[] = []
     for (const request of requests) {
+      const requirement = this.repo.getRequirement(request.reqId)
+      if (!requirement || isTerminal(requirement.status) || this.repo.activeStop(request.reqId))
+        continue
       if (request.action === 'analyze') {
-        const requirement = this.repo.getRequirement(request.reqId)
-        if (requirement && !isTerminal(requirement.status)) {
-          this.repo.setStatus(
-            request.reqId,
-            ANALYSIS_FAILED,
-            `宿主中断：分析子 Agent 结果待核对（${now}）`,
-          )
-          this.requestOperation({
-            reqId: request.reqId,
-            action: 'analyze',
-            by: 'system:recovery',
-            source: 'system:analysis-recovery',
-            reason: '宿主中断后核对已接受的子 Agent 结果',
-          })
-        }
+        this.repo.setStatus(
+          request.reqId,
+          ANALYSIS_FAILED,
+          `宿主中断：分析子 Agent 结果待核对（${now}）`,
+        )
+        this.requestOperation({
+          reqId: request.reqId,
+          action: 'analyze',
+          by: 'system:recovery',
+          source: 'system:analysis-recovery',
+          reason: '宿主中断后核对已接受的子 Agent 结果',
+        })
         continue
       }
       const plan = this.repo.latestTaskPlan(request.reqId)
-      if (!plan) continue
+      if (!plan || (request.planVersion > 0 && request.planVersion !== plan.planVersion)) continue
+      if (requirement.versions.length !== plan.requirementVersion) continue
       for (const task of plan.tasks) {
         const dir = workspaceDir(this.config, request.reqId, plan.planVersion, task.taskId)
         if (!existsSync(dir)) continue
