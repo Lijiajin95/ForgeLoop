@@ -484,6 +484,8 @@ it('preserves required and optional cases when preparing command evidence', () =
   })
   expect(prompt).toContain('1. 场景：基础查询\n验收标准：可检索\n方法/预期：离线查询\n必过：是')
   expect(prompt).toContain('2. 场景：高级排序\n验收标准：可检索\n方法/预期：离线查询\n必过：否')
+  expect(prompt).toContain('过滤测试文件时不要把文件放在 `--` 之后')
+  expect(prompt).toContain('pnpm --filter forgeloop-dsh run test tests/x.test.ts')
 })
 
 it('preserves review evidence for a legacy analysis without scenario or acceptance arrays', () => {

@@ -1064,6 +1064,8 @@ describe('completeVerification outcomes', () => {
     const candidate = built.identity()
     const firstAttempt = repo.verificationAttemptsForCandidate(REQ_ID, 1, candidate)[0]
     expect(firstAttempt?.failureKind).toBe('environment_error')
+    // 环境故障不消耗实现失败额度；既有计数保持不变。
+    expect(repo.failureRounds(REQ_ID)).toEqual([])
 
     const second = await built.pipeline.executeVerification(REQ_ID, signal)
     expect(second.state, second.detail).toBe('done')

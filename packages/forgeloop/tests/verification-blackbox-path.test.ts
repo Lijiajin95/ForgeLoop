@@ -99,7 +99,7 @@ interface Harness {
 
 function harness(
   outcome:
-    | { ok: true; state?: 'pass' | 'block'; repairRecommended?: boolean }
+    | { ok: true; state?: 'pass' | 'block'; repairRecommended?: boolean; detail?: string }
     | { ok: false; detail: string },
 ): Harness {
   const opened: LegacyVerificationSession[] = []
@@ -175,7 +175,7 @@ function harness(
         const repairRecommended = outcome.ok ? outcome.repairRecommended : undefined
         return {
           state: outcome.ok && outcome.state === 'block' ? 'block' : 'pass',
-          detail: '黑盒验证结论',
+          detail: outcome.ok && outcome.detail !== undefined ? outcome.detail : '黑盒验证结论',
           blocking: outcome.ok && outcome.state === 'block' ? ['候选未满足需求'] : [],
           ...(repairRecommended === undefined ? {} : { repairRecommended }),
         }
@@ -242,6 +242,22 @@ describe('black box verification path', () => {
         new AbortController().signal,
       ),
     ).toMatchObject({ state: 'failed' })
+  })
+
+  it('reports an environment_error block as failure without asking development to repair', async () => {
+    const detail = '独立测试阻断（environment_error）：sh: 1: patch: not found'
+    const environment = harness({
+      ok: true,
+      state: 'block',
+      repairRecommended: false,
+      detail,
+    })
+    const outcome = await environment.pipeline.executeVerificationBlackBox(
+      'req-blackbox',
+      new AbortController().signal,
+    )
+    expect(outcome).toEqual({ state: 'failed', detail })
+    expect(environment.received).toHaveLength(1)
   })
 
   it('fails closed when the restricted session cannot be opened', async () => {
