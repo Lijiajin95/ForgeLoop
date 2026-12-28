@@ -220,6 +220,7 @@ if (!existsSync(link)) {
 let code = 0
 try {
   execFileSync(process.execPath, [tsc, '-p', 'packages/forgeloop/tsconfig.json', '--noEmit'], { cwd, stdio: 'inherit' })
+  execFileSync(process.execPath, ['--experimental-strip-types', join(cwd, 'packages', 'forgeloop', 'scripts', 'build-client.ts')], { cwd: join(cwd, 'packages', 'forgeloop'), stdio: 'inherit' })
   const tests = selfCheckTargets(cwd, dirname(deps))
   console.log('[m1-check] ' + JSON.stringify(tests))
   execFileSync(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run', ...tests, '--reporter=default'], {
