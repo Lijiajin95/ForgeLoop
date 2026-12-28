@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MAX_VERIFICATION_COMMANDS,
   validateRequirementVerificationPlan,
+  verificationArgFilterIssues,
   verificationPlanBudgetIssues,
   type VerificationPlan,
 } from '../src/domain/verification.js'
@@ -44,5 +45,187 @@ describe('verification plan command budget', () => {
   it('is part of the plan validation so design feedback can fix the budget before execution', () => {
     const issues = validateRequirementVerificationPlan(ANALYSIS, planWithRequired(16))
     expect(issues.some((issue) => issue.includes('必过场景 16 个'))).toBe(true)
+  })
+})
+
+describe('verification command argument filters', () => {
+  it('flags the dogfood command that placed a test file filter after --', () => {
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: '执行定向测试',
+          required: true,
+          checks: [
+            {
+              label: 'targeted',
+              argv: [
+                'pnpm',
+                '--filter',
+                'forgeloop-dsh',
+                'run',
+                'test',
+                '--',
+                'tests/coordinator-stall.test.ts',
+              ],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+          ],
+        },
+      ],
+    }
+    const issues = verificationArgFilterIssues(plan)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toContain('targeted')
+    expect(issues[0]).toContain('--')
+  })
+
+  it('flags a test directory filter left after -- and a test:unit script invocation', () => {
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: '执行定向测试',
+          required: true,
+          checks: [
+            {
+              label: 'directory',
+              argv: ['pnpm', '--filter', 'forgeloop-dsh', 'run', 'test', '--', 'tests/unit/'],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+            {
+              label: 'unit-script',
+              argv: [
+                'pnpm',
+                '--filter',
+                'forgeloop-dsh',
+                'run',
+                'test:unit',
+                '--',
+                'tests/a.test.ts',
+              ],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+          ],
+        },
+      ],
+    }
+    const issues = verificationArgFilterIssues(plan)
+    expect(issues).toHaveLength(2)
+    expect(issues[0]).toContain('directory')
+    expect(issues[1]).toContain('unit-script')
+  })
+
+  it('accepts targeted file and directory filters written directly after the test script', () => {
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: '执行定向测试',
+          required: true,
+          checks: [
+            {
+              label: 'file',
+              argv: [
+                'pnpm',
+                '--filter',
+                'forgeloop-dsh',
+                'run',
+                'test',
+                'tests/coordinator-stall.test.ts',
+              ],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+            {
+              label: 'dir',
+              argv: ['pnpm', '--filter', 'forgeloop-dsh', 'run', 'test', 'tests/unit/'],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+            {
+              label: 'vitest',
+              argv: [
+                'pnpm',
+                '--filter',
+                'forgeloop-dsh',
+                'exec',
+                'vitest',
+                'run',
+                'tests/coordinator-stall.test.ts',
+              ],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+          ],
+        },
+      ],
+    }
+    expect(verificationArgFilterIssues(plan)).toEqual([])
+  })
+
+  it('accepts non-Vitest commands that use -- with a test-looking data file', () => {
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: '执行脚本',
+          required: true,
+          checks: [
+            {
+              label: 'verbose',
+              argv: ['node', 'script.js', '--verbose'],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+            {
+              label: 'data-file',
+              argv: ['node', 'script.js', '--', 'fixture.test.ts'],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+          ],
+        },
+      ],
+    }
+    expect(verificationArgFilterIssues(plan)).toEqual([])
+  })
+
+  it('surfaces the filter issue through the full plan validator', () => {
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: '执行定向测试',
+          required: true,
+          checks: [
+            {
+              label: 'targeted',
+              argv: [
+                'pnpm',
+                '--filter',
+                'forgeloop-dsh',
+                'run',
+                'test',
+                '--',
+                'tests/coordinator-stall.test.ts',
+              ],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+          ],
+        },
+      ],
+    }
+    const issues = validateRequirementVerificationPlan(ANALYSIS, plan)
+    expect(issues.some((issue) => issue.includes('targeted') && issue.includes('--'))).toBe(true)
   })
 })
