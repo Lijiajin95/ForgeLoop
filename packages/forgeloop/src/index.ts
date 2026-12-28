@@ -95,6 +95,21 @@ export async function waitForWorkspaceMode(
   }
 }
 
+function workspacePathOf(registry: AnyRecord, value: AnyRecord): string {
+  const direct = value['path']
+  if (typeof direct === 'string' && direct !== '') return direct
+  const environments = asRecord(registry['environments'])
+  const mainDirectory = environments?.['mainDirectory']
+  const id = value['defaultEnvironmentId']
+  if (typeof mainDirectory !== 'function' || typeof id !== 'string' || id === '') return ''
+  try {
+    const path: unknown = Reflect.apply(mainDirectory, environments, [id])
+    return typeof path === 'string' ? path : ''
+  } catch {
+    return ''
+  }
+}
+
 function workspaceSourceOf(registry: AnyRecord) {
   return {
     list: (): Promise<readonly WorkspaceIdentity[]> => {
@@ -103,7 +118,12 @@ function workspaceSourceOf(registry: AnyRecord) {
       if (!Array.isArray(items)) return Promise.resolve([])
       return Promise.resolve(
         items
-          .map((item) => workspaceIdentityOf(asRecord(item)))
+          .map((item) => {
+            const record = asRecord(item)
+            return record === undefined
+              ? undefined
+              : workspaceIdentityOf(record, workspacePathOf(registry, record))
+          })
           .filter((item): item is WorkspaceIdentity => item !== undefined),
       )
     },
@@ -111,7 +131,9 @@ function workspaceSourceOf(registry: AnyRecord) {
       const byPath = registry['resolveByPath']
       if (typeof byPath !== 'function') return undefined
       try {
-        return workspaceIdentityOf(asRecord(await Reflect.apply(byPath, registry, [path])))
+        const record = asRecord(await Reflect.apply(byPath, registry, [path]))
+        if (record === undefined) return undefined
+        return workspaceIdentityOf(record, workspacePathOf(registry, record) || path)
       } catch {
         return undefined
       }
@@ -159,10 +181,18 @@ function registerBoardRoute(
   })
 }
 
-function workspaceIdentityOf(value: AnyRecord | undefined): WorkspaceIdentity | undefined {
+function workspaceIdentityOf(
+  value: AnyRecord | undefined,
+  resolvedPath?: string,
+): WorkspaceIdentity | undefined {
   if (!value) return undefined
   const id = typeof value['id'] === 'string' ? value['id'] : ''
-  const path = typeof value['path'] === 'string' ? value['path'] : ''
+  const path =
+    typeof resolvedPath === 'string' && resolvedPath !== ''
+      ? resolvedPath
+      : typeof value['path'] === 'string'
+        ? value['path']
+        : ''
   if (!id || !path) return undefined
   return { id, path, title: typeof value['title'] === 'string' ? value['title'] : path }
 }

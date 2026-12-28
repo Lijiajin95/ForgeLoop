@@ -46,7 +46,7 @@ describe('library rebuild prompt', () => {
     expect(text).not.toContain('"locator":')
     expect(text).not.toContain('"ref":')
     expect(text).not.toContain('"digest":')
-    expect(LIBRARY_REBUILD_PROMPT_VERSION).toBe('library-rebuild-v4')
+    expect(LIBRARY_REBUILD_PROMPT_VERSION).toBe('library-rebuild-v6')
   })
 
   it('renders placeholders when there are no materials or library entries', () => {

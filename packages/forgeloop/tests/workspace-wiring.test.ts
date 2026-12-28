@@ -778,6 +778,30 @@ it('reads a persisted session without a live registry and binds a workspace whos
   expect(boardProject(board.payload)).toBe('ws-untitled')
 })
 
+it('resolves DSH 0.4 workspaces from the default environment directory', async () => {
+  const path = join(dir, 'dsh4-workspace')
+  const hosted = host()
+  const workspace = { id: 'v4', title: 'ForgeLoop', defaultEnvironmentId: 'env-4' }
+  const registry = {
+    list: () => [workspace],
+    environments: { mainDirectory: (id: string) => (id === 'env-4' ? path : '') },
+    resolveByPath: (candidate: string) =>
+      Promise.resolve(candidate === path ? workspace : undefined),
+  }
+  hosted.ctx['get'] = (name: string): unknown => {
+    if (name === 'workspaceRegistry') return registry
+    if (name === 'sessions') return { get: () => ({ header: { cwd: path } }) }
+    return undefined
+  }
+  apply(hosted.ctx, rawConfig())
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'dsh4',
+  })
+  expect(board.status).toBe(200)
+  expect(boardProject(board.payload)).toBe('ws-v4')
+})
+
 it('rejects a tool request when the workspace registry disappears after discovery', async () => {
   const hosted = host()
   let registry: Record<string, unknown> | undefined = { list: () => [] }

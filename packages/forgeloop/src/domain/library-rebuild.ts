@@ -937,6 +937,186 @@ export function parseRebuildOutput(
   return { candidates: parsed.candidates, nodes: parsed.nodes, rejected: parsed.rejected }
 }
 
+interface ExcerptRepair {
+  index: number
+  excerpt: string
+  evidenceId: string
+  kind: 'oversized' | 'mismatch'
+}
+
+interface CandidateRepair {
+  index: number
+  id: string
+  title: string
+  summary: string
+  needsTopics: boolean
+  excerpts: ExcerptRepair[]
+}
+
+export interface CorrectionMaterial {
+  readonly evidenceId: string
+  readonly kind: string
+  readonly ref: string
+  readonly locator: string
+  readonly time: string
+  readonly digest: string
+  readonly text: string
+}
+
+function excerptRepairs(value: unknown, materials: readonly EvidenceMaterial[]): ExcerptRepair[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item: unknown, index): ExcerptRepair[] => {
+    const row = asRecord(item)
+    const excerpt = row?.['excerpt']
+    if (typeof excerpt !== 'string') return []
+    const evidenceId = typeof row?.['evidence_id'] === 'string' ? row['evidence_id'] : ''
+    const material = materials.find((m) => evidenceIdOf(m) === evidenceId)
+    const inMaterial =
+      material !== undefined && normalizeExcerpt(material.text).includes(normalizeExcerpt(excerpt))
+    if (!inMaterial) {
+      return [
+        {
+          index,
+          excerpt: excerpt.slice(0, 2000),
+          evidenceId,
+          kind: 'mismatch',
+        },
+      ]
+    }
+    if (excerpt.trim().length <= 400) return []
+    return [
+      {
+        index,
+        excerpt: excerpt.slice(0, 2000),
+        evidenceId,
+        kind: 'oversized',
+      },
+    ]
+  })
+}
+
+function repairFor(
+  value: unknown,
+  index: number,
+  materials: readonly EvidenceMaterial[],
+): CandidateRepair[] {
+  const row = asRecord(value)
+  if (!row) return []
+  const id = row['id'],
+    title = row['title'],
+    summary = row['summary']
+  if (
+    typeof id !== 'string' ||
+    !ID_PATTERN.test(id) ||
+    typeof title !== 'string' ||
+    typeof summary !== 'string'
+  )
+    return []
+  const topics = row['topics']
+  const needsTopics = topics === undefined || (Array.isArray(topics) && topics.length === 0)
+  const excerpts = excerptRepairs(row['evidence'], materials)
+  return needsTopics || excerpts.length
+    ? [{ index, id, title, summary, needsTopics, excerpts }]
+    : []
+}
+
+function singleRepair(items: unknown, index: number) {
+  if (!Array.isArray(items)) return undefined
+  const matches = items.map(asRecord).filter((row) => row?.['index'] === index)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+function excerptFits(
+  item: ExcerptRepair,
+  excerpt: string,
+  materials: readonly EvidenceMaterial[],
+): boolean {
+  if (excerpt.trim().length < 8 || excerpt.length > 400) return false
+  if (item.kind === 'oversized') return item.excerpt.includes(excerpt)
+  const material = materials.find((m) => evidenceIdOf(m) === item.evidenceId)
+  return (
+    material !== undefined && normalizeExcerpt(material.text).includes(normalizeExcerpt(excerpt))
+  )
+}
+
+function applyFields(
+  original: Record<string, unknown>,
+  request: CandidateRepair,
+  patch: Record<string, unknown> | undefined,
+  materials: readonly EvidenceMaterial[],
+) {
+  if (!patch || patch['id'] !== request.id) return
+  if (request.needsTopics && Array.isArray(patch['topics'])) original['topics'] = patch['topics']
+  const evidence = original['evidence']
+  if (!Array.isArray(evidence)) return
+  for (const item of request.excerpts) {
+    const ev = asRecord(evidence[item.index])
+    const excerpt = singleRepair(patch['excerpts'], item.index)?.['excerpt']
+    if (ev && typeof excerpt === 'string' && excerptFits(item, excerpt, materials))
+      ev['excerpt'] = excerpt
+  }
+}
+
+function correctionMaterials(
+  requests: readonly CandidateRepair[],
+  materials: readonly EvidenceMaterial[],
+): CorrectionMaterial[] {
+  const ids = new Set<string>()
+  for (const request of requests) {
+    for (const item of request.excerpts) {
+      if (item.kind === 'mismatch' && item.evidenceId !== '') ids.add(item.evidenceId)
+    }
+  }
+  return [...ids].flatMap((evidenceId) => {
+    const material = materials.find((m) => evidenceIdOf(m) === evidenceId)
+    return material
+      ? [
+          {
+            evidenceId,
+            kind: material.kind,
+            ref: material.ref,
+            locator: material.locator,
+            time: material.time,
+            digest: material.digest,
+            text: material.text,
+          },
+        ]
+      : []
+  })
+}
+
+export function prepareRebuildCorrection(
+  text: string,
+  rejected: readonly RejectedCandidate[],
+  materials: readonly EvidenceMaterial[],
+) {
+  const original = asRecord(parseJsonPayload(text))
+  const candidates = original?.['candidates']
+  if (!Array.isArray(candidates)) throw new RebuildError('重建输出缺少 candidates 数组')
+  const requests = rejected.flatMap(({ index }) => repairFor(candidates[index], index, materials))
+  const promptMaterials = correctionMaterials(requests, materials)
+  return {
+    requests,
+    materials: promptMaterials,
+    apply(reply: string) {
+      const patches = asRecord(parseJsonPayload(reply))?.['corrections']
+      const dropped = new Set<number>()
+      for (const request of requests) {
+        const patch = singleRepair(patches, request.index)
+        if (patch && patch['id'] === request.id && patch['drop'] === true) {
+          dropped.add(request.index)
+          continue
+        }
+        const entry = asRecord(candidates[request.index])
+        if (entry) applyFields(entry, request, patch, materials)
+      }
+      const kept =
+        dropped.size === 0 ? candidates : candidates.filter((_, index) => !dropped.has(index))
+      return parseRebuildOutput(JSON.stringify({ ...original, candidates: kept }), materials)
+    },
+  }
+}
+
 export function parseRebuildCandidates(text: string): RebuildCandidate[] {
   const record = asRecord(parseJsonPayload(text))
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
