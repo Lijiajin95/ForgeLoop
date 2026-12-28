@@ -474,10 +474,10 @@ export interface ReliabilityCoverage extends CoveragePercentages {
 }
 
 export const KEY_COVERAGE_THRESHOLDS = {
-  'src/runtime/service.ts': { lines: 90, functions: 95, branches: 85 },
-  'src/runtime/coordinator.ts': { lines: 90, functions: 99, branches: 85 },
-  'src/records/repository.ts': { lines: 97, functions: 98, branches: 86 },
-  'src/domain/verification.ts': { lines: 94, functions: 99, branches: 88 },
+  'src/runtime/service.ts': { lines: 100, functions: 100, branches: 100 },
+  'src/runtime/coordinator.ts': { lines: 100, functions: 100, branches: 100 },
+  'src/records/repository.ts': { lines: 100, functions: 100, branches: 100 },
+  'src/domain/verification.ts': { lines: 100, functions: 100, branches: 100 },
   'src/domain/admission.ts': { lines: 100, functions: 100, branches: 100 },
   'src/domain/retry-policy.ts': { lines: 100, functions: 100, branches: 100 },
 } as const

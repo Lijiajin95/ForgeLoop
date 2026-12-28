@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, type Sta
 import { basename, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vitestConfig from '../../packages/forgeloop/vitest.config.ts'
+import { parseCoverageMetric } from './coverage-counts.ts'
 import { launch } from './platform.ts'
 import { errorOf, isRecord, recordOf } from './support/runtime.ts'
 
@@ -121,10 +122,10 @@ const TESTCASE_PATTERN = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g
 const FAILURE_PATTERN = /<(?:failure|error)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:failure|error)>)/
 const COVERAGE_METRICS: readonly CoverageMetric[] = ['lines', 'functions', 'branches', 'statements']
 const FALLBACK_COVERAGE_THRESHOLDS: Readonly<Record<CoverageMetric, number>> = {
-  lines: 90,
-  functions: 95,
-  branches: 85,
-  statements: 90,
+  lines: 100,
+  functions: 100,
+  branches: 100,
+  statements: 100,
 }
 const EMPTY_STABILITY: StabilityFinding = { status: null, failing: [], regression: null }
 const EMPTY_RELIABILITY: ReliabilityFinding = { overall: null, failing: [] }
@@ -272,14 +273,8 @@ function isExcludedCoverageFile(file: string): boolean {
   return basename(normalized).startsWith('__assertion_probe_')
 }
 
-function percentageOf(value: unknown): number | null {
-  if (!isRecord(value)) return null
-  const pct = value['pct']
-  return typeof pct === 'number' && Number.isFinite(pct) ? pct : null
-}
-
-function roundToCents(value: number): number {
-  return Math.round(value * 100) / 100
+function roundCoverage(value: number): number {
+  return Math.round(value * 10000) / 10000
 }
 
 export function coverageViolations(summary: unknown): readonly CoverageViolation[] {
@@ -293,17 +288,18 @@ export function coverageViolations(summary: unknown): readonly CoverageViolation
     if (!isRecord(value)) continue
     const thresholds = thresholdsFor(file, configured)
     for (const metric of COVERAGE_METRICS) {
-      const actual = percentageOf(value[metric])
-      if (actual === null) continue
+      const count = parseCoverageMetric(value[metric])
+      if (count === null) continue
+      const actual = count.total === 0 ? 100 : (count.covered / count.total) * 100
       const threshold = thresholds[metric]
       if (actual >= threshold) continue
-      const rounded = roundToCents(actual)
+      const rounded = roundCoverage(actual)
       violations.push({
         file,
         metric,
         actual: rounded,
         threshold,
-        deficit: roundToCents(threshold - rounded),
+        deficit: roundCoverage(threshold - actual),
       })
     }
   }

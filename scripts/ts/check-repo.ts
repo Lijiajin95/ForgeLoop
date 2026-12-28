@@ -6,7 +6,7 @@
  * - 默认 `pnpm run test`：全量行为测试，用于本地手工核对；
  * - `--fast`：快速用例（`pnpm run test:fast`，排除依赖真实 Git/构建/多进程的慢文件），
  *   本地提交与 Agent 自动提交使用；
- * - `--coverage`：全量行为测试 + 逐文件覆盖率门槛（lines 90 / functions 95 / branches 85），
+ * - `--coverage`：全量行为测试 + 逐文件四项 100% 原始计数覆盖率门槛与 Git 源码清单核对，
  *   GitHub Actions 的完整门禁使用，不能用一个跳过未覆盖源码的“报告生成成功”代替。
  *
  * `--fast` 与 `--coverage` 互斥：快速用例不带覆盖率统计，混用会得到虚假的覆盖率结论。
@@ -71,7 +71,13 @@ const testStep: Step = {
   ]),
 }
 
-const steps: readonly Step[] = staticOnly ? staticSteps : [...staticSteps, testStep]
+const coverageGateStep: Step = {
+  name: 'coverage-gate',
+  command: node('scripts/ts/coverage-gate.ts'),
+}
+
+const testSteps = withCoverage ? [testStep, coverageGateStep] : [testStep]
+const steps: readonly Step[] = staticOnly ? staticSteps : [...staticSteps, ...testSteps]
 
 let failed = false
 for (const step of steps) {

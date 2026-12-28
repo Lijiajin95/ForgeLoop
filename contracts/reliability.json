@@ -33,7 +33,7 @@
     },
     "coverage": {
       "command": "just coverage",
-      "description": "逐文件覆盖率 行>=90 / 函数>=95 / 分支>=85。"
+      "description": "逐文件覆盖率四项 100%（行、语句、函数、分支），按原始 covered/total 核对，0/0 单列。"
     },
     "check-static": {
       "command": "just check-static",

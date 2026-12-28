@@ -73,7 +73,7 @@ describe('quality report boundaries', () => {
     })
     expect(() => snapshot({ gates: {} })).toThrow('必须包含至少一项门禁')
     expect(coveragePolicyFrom({ 'src/legacy.ts': { lines: null } })).toEqual({
-      thresholds: { lines: 90, functions: 95, statements: 90, branches: 85 },
+      thresholds: { lines: 100, functions: 100, statements: 100, branches: 100 },
       overrides: {},
     })
   })

@@ -57,9 +57,9 @@ describe('reliability constants and windows', () => {
     expect(SNAPSHOT_MAX_GATES).toBe(32)
     expect(SNAPSHOT_MAX_FILES).toBe(200)
     expect(KEY_COVERAGE_THRESHOLDS['src/domain/verification.ts']).toEqual({
-      lines: 94,
-      functions: 99,
-      branches: 88,
+      lines: 100,
+      functions: 100,
+      branches: 100,
     })
   })
 

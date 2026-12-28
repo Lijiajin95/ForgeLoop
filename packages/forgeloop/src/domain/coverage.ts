@@ -60,10 +60,10 @@ function thresholdOf(value: unknown, fallback: number): number {
 /** 读取 vitest coverage.thresholds 配置；精确路径覆盖与全局门槛取较高者，结果与逐文件门禁一致。 */
 export function coveragePolicyFrom(configured: Readonly<Record<string, unknown>>): CoveragePolicy {
   const thresholds: CoverageThresholds = {
-    lines: thresholdOf(configured['lines'], 90),
-    statements: thresholdOf(configured['statements'], 90),
-    functions: thresholdOf(configured['functions'], 95),
-    branches: thresholdOf(configured['branches'], 85),
+    lines: thresholdOf(configured['lines'], 100),
+    statements: thresholdOf(configured['statements'], 100),
+    functions: thresholdOf(configured['functions'], 100),
+    branches: thresholdOf(configured['branches'], 100),
   }
   const overrides: Record<string, Partial<CoverageThresholds>> = {}
   for (const [key, value] of Object.entries(configured)) {

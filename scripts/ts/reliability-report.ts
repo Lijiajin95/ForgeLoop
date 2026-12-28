@@ -17,6 +17,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSy
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import config from '../../packages/forgeloop/vitest.config.ts'
+import { coveragePercentagesOf, parseCoverageCounts } from './coverage-counts.ts'
 import {
   assessCoverage,
   coverageGatePasses,
@@ -127,12 +128,6 @@ function num(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
-function pct(value: unknown): number | null {
-  const row = record(value)
-  if (!row) return null
-  return typeof row['pct'] === 'number' && Number.isFinite(row['pct']) ? row['pct'] : null
-}
-
 function run(command: string, args: readonly string[], cwd: string, timeoutMs: number): RunResult {
   const started = Date.now()
   const result = spawnSync(command, [...args], {
@@ -222,21 +217,18 @@ function parseTests(since: number): TestsSummary | null {
   }
 }
 
-function coverageFilesOf(row: Record<string, unknown>): CoverageFileRow[] {
+function coverageFilesOf(row: Record<string, unknown>): CoverageFileRow[] | null {
   const files: CoverageFileRow[] = []
   for (const [absolute, value] of Object.entries(row)) {
     if (absolute === 'total') continue
     const rel = relative(ROOT, absolute)
     if (rel.startsWith('..') || rel.includes(`..${sep}`)) continue
     if (!rel.startsWith(`packages${sep}forgeloop${sep}src${sep}`)) continue
-    const metrics = record(value)
-    if (!metrics) continue
+    const counts = parseCoverageCounts(value)
+    if (counts === null) return null
     files.push({
       path: rel.split(sep).join('/'),
-      lines: pct(metrics['lines']),
-      statements: pct(metrics['statements']),
-      functions: pct(metrics['functions']),
-      branches: pct(metrics['branches']),
+      ...coveragePercentagesOf(counts),
     })
   }
   files.sort((left, right) => left.path.localeCompare(right.path))
@@ -249,15 +241,14 @@ function parseCoverage(since: number): CoverageSummary | null {
     const raw: unknown = JSON.parse(readFileSync(COVERAGE_REPORT, 'utf8'))
     const row = record(raw)
     if (!row) return null
-    const total = record(row['total'])
+    const totalCounts = parseCoverageCounts(row['total'])
+    if (totalCounts === null) return null
     const thresholdsRow = record(config.test?.coverage?.thresholds) ?? {}
     const policy = coveragePolicyFrom(thresholdsRow)
     const files = coverageFilesOf(row)
+    if (files === null) return null
     return {
-      lines: pct(total?.['lines']),
-      statements: pct(total?.['statements']),
-      functions: pct(total?.['functions']),
-      branches: pct(total?.['branches']),
+      ...coveragePercentagesOf(totalCounts),
       thresholds: policy.thresholds,
       scopeSha256: coverageScopeDigest(files, policy),
       files: files.slice(0, 200),
@@ -592,7 +583,7 @@ function testGates(): TestGates {
       command: 'vitest run --coverage',
       measured: coverage?.lines ?? null,
       unit: '% lines',
-      threshold: coverage?.thresholds.lines ?? 90,
+      threshold: coverage?.thresholds.lines ?? 100,
       status: coveragePasses(coverage) ? 'pass' : 'fail',
     }),
   ]

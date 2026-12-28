@@ -48,14 +48,14 @@ const ADVANCED = {
 
 const COVERAGE = {
   total: {
-    lines: { total: 100, covered: 98.5, skipped: 0, pct: 98.5 },
-    statements: { total: 100, covered: 98.5, skipped: 0, pct: 98.5 },
-    functions: { total: 100, covered: 99.6, skipped: 0, pct: 99.6 },
-    branches: { total: 100, covered: 93.2, skipped: 0, pct: 93.2 },
+    lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
+    statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
+    functions: { total: 2, covered: 2, skipped: 0, pct: 100 },
+    branches: { total: 4, covered: 4, skipped: 0, pct: 100 },
   },
   '/home/runner/work/ForgeLoop/ForgeLoop/packages/forgeloop/src/domain/work.ts': {
-    lines: { total: 10, covered: 9, skipped: 0, pct: 90 },
-    statements: { total: 10, covered: 9, skipped: 0, pct: 90 },
+    lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
+    statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
     functions: { total: 2, covered: 2, skipped: 0, pct: 100 },
     branches: { total: 4, covered: 4, skipped: 0, pct: 100 },
   },
@@ -146,11 +146,11 @@ describe('CI artifact ingestion', () => {
     }
     // 没有 vitest.json 时，行为测试由 coverage 段推断（job 的 just coverage 包含全量测试）。
     expect(byId.get('tests')).toMatchObject({ status: 'pass', measured: 0 })
-    expect(byId.get('coverage')).toMatchObject({ status: 'pass', measured: 98.5 })
+    expect(byId.get('coverage')).toMatchObject({ status: 'pass', measured: 100 })
     expect(byId.get('mutation')).toMatchObject({ status: 'pass', measured: 95.1 })
 
     const coverage = recordFieldOf(snapshot, 'coverage')
-    expect(numberFieldOf(coverage, 'lines')).toBe(98.5)
+    expect(numberFieldOf(coverage, 'lines')).toBe(100)
     // CI 绝对路径归一成仓库相对路径，测试目录被排除。
     expect(arrayFieldOf(coverage, 'files').map((file) => stringFieldOf(file, 'path'))).toEqual([
       'packages/forgeloop/src/domain/work.ts',
@@ -239,7 +239,7 @@ describe('CI artifact ingestion', () => {
     expect(arrayFieldOf(recordFieldOf(coverage, 'perFile'), 'failures')).toMatchObject([
       {
         path: 'packages/forgeloop/src/domain/work.ts',
-        gaps: [{ metric: 'branches', actual: 75, target: 85 }],
+        gaps: [{ metric: 'branches', actual: 75, target: 100 }],
       },
     ])
   })
@@ -377,13 +377,13 @@ describe('CI artifact ingestion', () => {
 
 describe('advanced report coverage gate', () => {
   const good = {
-    lines: { pct: 100 },
-    statements: { pct: 90 },
-    functions: { pct: 100 },
-    branches: { pct: 100 },
+    lines: { total: 100, covered: 100, skipped: 0, pct: 100 },
+    statements: { total: 100, covered: 100, skipped: 0, pct: 100 },
+    functions: { total: 100, covered: 100, skipped: 0, pct: 100 },
+    branches: { total: 100, covered: 100, skipped: 0, pct: 100 },
   }
   const source = 'packages/forgeloop/src/domain/work.ts'
-  it('accepts the statement threshold and excludes files outside the workspace', () => {
+  it('accepts full coverage and excludes files outside the workspace', () => {
     const gate = localCoverageGate(
       {
         total: good,
@@ -394,45 +394,82 @@ describe('advanced report coverage gate', () => {
       root,
     )
     expect(gate).toMatchObject({ status: 'PASS', numerator: 1, denominator: 1 })
-    expect(gate.scope).toContain('statements>=90')
+    expect(gate.scope).toContain('statements>=100')
   })
 
-  it.each([89, undefined])('fails on statements %s even if all other metrics pass', (pct) => {
+  it('fails on statements below 100 even if all other metrics pass', () => {
     const gate = localCoverageGate(
       {
         total: good,
-        [source]: { ...good, statements: pct === undefined ? undefined : { pct } },
+        [source]: {
+          ...good,
+          statements: { total: 100, covered: 99, skipped: 0, pct: 99 },
+        },
       },
       root,
     )
     expect(gate).toMatchObject({ status: 'FAIL', numerator: 0, denominator: 1 })
     expect(gate.detail).toContain(source)
     expect(gate.detail).toContain('statements')
+    const missing = localCoverageGate(
+      { total: good, [source]: { ...good, statements: undefined } },
+      root,
+    )
+    expect(missing.status).toBe('ERROR')
   })
 
   it('reports global gaps even when every file passes', () => {
     const gate = localCoverageGate(
-      { total: { ...good, statements: { pct: 88 } }, [source]: good },
+      {
+        total: {
+          ...good,
+          statements: { total: 100, covered: 99, skipped: 0, pct: 99 },
+        },
+        [source]: good,
+      },
       root,
     )
     expect(gate).toMatchObject({ status: 'FAIL', numerator: 1, denominator: 1 })
     expect(gate.detail).toContain('statements')
   })
 
-  it('uses stricter file targets and fails on missing or ambiguous evidence', () => {
-    const strict = localCoverageGate(
+  it('uses raw counts for every file and fails on missing or ambiguous evidence', () => {
+    const raw = localCoverageGate(
       {
         total: good,
-        'packages/forgeloop/src/domain/admission.ts': { ...good, lines: { pct: 99 } },
+        'packages/forgeloop/src/domain/admission.ts': {
+          ...good,
+          lines: { total: 100, covered: 99, skipped: 0, pct: 99 },
+        },
       },
       root,
     )
-    expect(strict.status).toBe('FAIL')
-    expect(strict.detail).toContain('lines')
+    expect(raw.status).toBe('FAIL')
+    expect(raw.detail).toContain('lines')
     expect(localCoverageGate({ total: good }, root).status).toBe('ERROR')
     expect(localCoverageGate({ [source]: good }, root).status).toBe('ERROR')
     expect(
       localCoverageGate({ total: good, [source]: good, [join(root, source)]: good }, root).status,
     ).toBe('ERROR')
+  })
+
+  it('rejects a file whose raw counts round up to 100 percent', () => {
+    const roundedSource = 'packages/forgeloop/src/domain/almost.ts'
+    const rounded = {
+      ...good,
+      lines: { total: 100_000, covered: 99_999, skipped: 0, pct: 100 },
+    }
+    const summary = coverageSummaryOf({ total: good, [join(root, roundedSource)]: rounded }, root)
+    expect(summary?.perFile?.passed).toBe(0)
+    expect(summary?.perFile?.failures).toMatchObject([
+      {
+        path: roundedSource,
+        gaps: [{ metric: 'lines', target: 100 }],
+      },
+    ])
+    expect(summary?.perFile?.failures[0]?.gaps[0]?.actual).toBeCloseTo(99.999, 6)
+    const gate = localCoverageGate({ total: good, [join(root, roundedSource)]: rounded }, root)
+    expect(gate.status).toBe('FAIL')
+    expect(gate.detail).toContain('lines')
   })
 })

@@ -56,7 +56,7 @@ test-fast:
 test-slow:
     {{ pnpm }} --filter forgeloop-dsh run test:slow
 
-# 提交前门禁：静态检查 + 全量行为测试 + 逐文件覆盖率门槛
+# 提交前门禁：静态检查 + 全量行为测试 + 原始计数逐文件四项 100% 覆盖率门槛
 commit-check:
     {{ node }} scripts/ts/check-repo.ts --coverage
 
@@ -215,9 +215,10 @@ web-smoke: web-auth
 isolated-session-e2e:
     {{ node }} scripts/ts/isolated-session-e2e.ts
 
-# vitest 覆盖率（阈值在 vitest.config.ts，逐文件检查）
+# vitest 覆盖率 + 原始 covered/total 与 Git 应计源码核对（逐文件四项 100%，0/0 单列）
 coverage:
     {{ pnpm }} --filter forgeloop-dsh run coverage
+    {{ node }} scripts/ts/coverage-gate.ts
 
 # 运行全部门禁并生成代码可靠性快照（含变异，慢）
 reliability-report:

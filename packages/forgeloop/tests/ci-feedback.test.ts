@@ -48,11 +48,19 @@ function coverageMetrics(pct: {
   readonly branches: number
   readonly statements: number
 }): Record<string, unknown> {
+  const covered = (
+    value: number,
+  ): { total: number; covered: number; skipped: number; pct: number } => ({
+    total: 1000,
+    covered: Math.round(value * 10),
+    skipped: 0,
+    pct: value,
+  })
   return {
-    lines: { total: 10, covered: 1, skipped: 0, pct: pct.lines },
-    functions: { total: 4, covered: 1, skipped: 0, pct: pct.functions },
-    branches: { total: 4, covered: 1, skipped: 0, pct: pct.branches },
-    statements: { total: 10, covered: 1, skipped: 0, pct: pct.statements },
+    lines: covered(pct.lines),
+    functions: covered(pct.functions),
+    branches: covered(pct.branches),
+    statements: covered(pct.statements),
   }
 }
 
@@ -114,37 +122,37 @@ describe('JUnit 解析', () => {
 })
 
 describe('逐文件覆盖率越界', () => {
-  it('按默认门槛与单文件更高门槛报告越界，忽略 total 与排除路径', () => {
+  it('按原始计数与四项 100% 门槛报告越界，忽略 total 与排除路径', () => {
     const summary: Record<string, unknown> = {
       total: {
-        lines: { pct: 99 },
-        functions: { pct: 99 },
-        branches: { pct: 99 },
-        statements: { pct: 99 },
+        lines: { total: 1000, covered: 1000, skipped: 0, pct: 100 },
+        functions: { total: 1000, covered: 1000, skipped: 0, pct: 100 },
+        branches: { total: 1000, covered: 1000, skipped: 0, pct: 100 },
+        statements: { total: 1000, covered: 1000, skipped: 0, pct: 100 },
       },
       [`${WORK}/domain/at-threshold.ts`]: coverageMetrics({
-        lines: 90,
-        functions: 95,
-        branches: 85,
-        statements: 90,
+        lines: 100,
+        functions: 100,
+        branches: 100,
+        statements: 100,
       }),
       [`${WORK}/domain/short.ts`]: coverageMetrics({
-        lines: 89.5,
-        functions: 95,
-        branches: 85,
-        statements: 90,
+        lines: 99.5,
+        functions: 100,
+        branches: 100,
+        statements: 100,
       }),
       [`${WORK}/records/repository.ts`]: coverageMetrics({
-        lines: 96,
-        functions: 98,
-        branches: 86,
-        statements: 90,
+        lines: 100,
+        functions: 100,
+        branches: 100,
+        statements: 100,
       }),
       [`${WORK}/domain/verification.ts`]: coverageMetrics({
-        lines: 94,
-        functions: 99,
-        branches: 88,
-        statements: 90,
+        lines: 100,
+        functions: 100,
+        branches: 100,
+        statements: 100,
       }),
       [`${WORK}/domain/partial.ts`]: { lines: { total: 4, covered: 2, skipped: 0, pct: 50 } },
       [`${WORK}/node_modules/dep/index.ts`]: coverageMetrics({
@@ -183,34 +191,46 @@ describe('逐文件覆盖率越界', () => {
         file: 'packages/forgeloop/src/domain/partial.ts',
         metric: 'lines',
         actual: 50,
-        threshold: 90,
-        deficit: 40,
+        threshold: 100,
+        deficit: 50,
       },
       {
         file: 'packages/forgeloop/src/domain/short.ts',
         metric: 'lines',
-        actual: 89.5,
-        threshold: 90,
+        actual: 99.5,
+        threshold: 100,
         deficit: 0.5,
-      },
-      {
-        file: 'packages/forgeloop/src/records/repository.ts',
-        metric: 'lines',
-        actual: 96,
-        threshold: 97,
-        deficit: 1,
       },
     ])
   })
 
-  it('逐文件覆盖值刚好达到更高门槛时不报告', () => {
+  it('报告 pct 被四舍五入成 100 但原始计数未满的文件', () => {
     const summary: Record<string, unknown> = {
-      total: { lines: { pct: 99 } },
+      total: { lines: { total: 1000, covered: 1000, skipped: 0, pct: 100 } },
+      [`${WORK}/domain/almost.ts`]: {
+        ...coverageMetrics({ lines: 100, functions: 100, branches: 100, statements: 100 }),
+        lines: { total: 100_000, covered: 99_999, skipped: 0, pct: 100 },
+      },
+    }
+    expect(coverageViolations(summary)).toEqual([
+      {
+        file: 'packages/forgeloop/src/domain/almost.ts',
+        metric: 'lines',
+        actual: 99.999,
+        threshold: 100,
+        deficit: 0.001,
+      },
+    ])
+  })
+
+  it('四项原始计数全满时不报告', () => {
+    const summary: Record<string, unknown> = {
+      total: { lines: { total: 1000, covered: 1000, skipped: 0, pct: 100 } },
       [`${WORK}/records/repository.ts`]: coverageMetrics({
-        lines: 97,
-        functions: 98,
-        branches: 86,
-        statements: 90,
+        lines: 100,
+        functions: 100,
+        branches: 100,
+        statements: 100,
       }),
     }
     expect(coverageViolations(summary)).toEqual([])

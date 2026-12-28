@@ -11,7 +11,7 @@
   插件或安装相关改动按影响补充 `just verify-plugin` / `just package`。检查未通过不提交。
 - 自动提交（研发 Agent 应用候选后）使用 `autonomy.commitCheckCommand`，当前指向 `just commit-check-light`
   （跨平台等价 `pnpm run check:commit:light`）：静态检查 + 快速用例。全量行为测试与逐文件覆盖率
-  （lines 90 / functions 95 / branches 85）由 GitHub Actions 执行，本地不重复运行。
+  （逐文件行、语句、函数、分支四项 100%，按原始 covered/total 核对）由 GitHub Actions 执行，本地不重复运行。
   该键**默认为空**，未配置时受控提交直接拒绝；只在 profile 的 `autonomy` 下生效，
   项目级 `.forgeloop.json` 不支持覆盖。
 - 采用小型多次提交（small diff smart）：一次提交只解决一个目标，按实现、测试、契约/文档、安装记录

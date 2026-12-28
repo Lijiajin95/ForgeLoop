@@ -21,6 +21,7 @@ import {
 import type { ReliabilityCoverage } from '../../packages/forgeloop/src/domain/reliability.ts'
 import { summarizeStability } from '../../packages/forgeloop/src/domain/stability.ts'
 import config from '../../packages/forgeloop/vitest.config.ts'
+import { coveragePercentagesOf, parseCoverageCounts } from './coverage-counts.ts'
 import { isRecord, requireValue } from './support/runtime.ts'
 
 export interface CiSnapshotInput {
@@ -79,17 +80,6 @@ function num(value: unknown, fallback = 0): number {
 
 function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback
-}
-
-function pct(value: unknown): number | null {
-  const row = record(value)
-  const valueNum = row ? row['pct'] : undefined
-  return typeof valueNum === 'number' &&
-    Number.isFinite(valueNum) &&
-    valueNum >= 0 &&
-    valueNum <= 100
-    ? valueNum
-    : null
 }
 
 /** 在 artifact 目录里按文件名找（最多三层，容忍 nightly-* / 直接平铺两种结构）。 */
@@ -168,8 +158,8 @@ export function coverageSummaryOf(
   raw: Record<string, unknown>,
   localRoot?: string,
 ): ReliabilityCoverage | null {
-  const total = record(raw['total'])
-  if (!total) return null
+  const totalCounts = parseCoverageCounts(raw['total'])
+  if (totalCounts === null) return null
   const records = new Map<string, Record<string, unknown>>()
   for (const [path, value] of Object.entries(raw)) {
     if (path === 'total') continue
@@ -184,19 +174,15 @@ export function coverageSummaryOf(
   }
   const policy = coveragePolicyFrom(record(config.test?.coverage?.thresholds) ?? {})
   const files = [...records]
-    .map(([path, stats]) => ({
-      path,
-      lines: pct(stats['lines']),
-      statements: pct(stats['statements']),
-      functions: pct(stats['functions']),
-      branches: pct(stats['branches']),
-    }))
+    .map(([path, stats]) => {
+      const counts = parseCoverageCounts(stats)
+      return counts === null ? null : { path, ...coveragePercentagesOf(counts) }
+    })
+    .filter((file): file is NonNullable<typeof file> => file !== null)
     .sort((left, right) => left.path.localeCompare(right.path))
+  if (files.length !== records.size) return null
   return {
-    lines: pct(total['lines']),
-    statements: pct(total['statements']),
-    functions: pct(total['functions']),
-    branches: pct(total['branches']),
+    ...coveragePercentagesOf(totalCounts),
     thresholds: policy.thresholds,
     scopeSha256: coverageScopeDigest(files, policy),
     files: files.slice(0, DISPLAYED_COVERAGE_FILES),
@@ -522,7 +508,7 @@ function coverageGateOf(
     command: 'CI: just coverage',
     measured: typeof coverage['lines'] === 'number' ? coverage['lines'] : null,
     unit: '% lines',
-    threshold: num(record(coverage['thresholds'])?.['lines'], 90),
+    threshold: num(record(coverage['thresholds'])?.['lines'], 100),
     durationMs: null,
     at: generatedAt,
   })
