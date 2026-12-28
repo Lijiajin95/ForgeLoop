@@ -238,6 +238,40 @@ describe('verification traceability', () => {
     expect(first.analysisVersion).toBe(5)
   })
 
+  it('does not mark acceptance verified when passing exit codes lack the required evidence', () => {
+    const acceptanceItems = [{ id: 'AC-1', given: '订单存在', when: '更新状态', then: '状态变化' }]
+    const base = evidenceOf()
+    const unrelatedPass: VerificationEvidence = {
+      ...base,
+      runs: base.runs.map((run, index) =>
+        index === 0 ? { ...run, output: 'unrelated test passed' } : run,
+      ),
+    }
+    const positiveRows = verificationTraceability({
+      acceptanceItems,
+      plan,
+      evidence: unrelatedPass,
+      current,
+    })
+    expect(positiveRows[0]?.checks[0]?.status).toBe('fail')
+    expect(positiveRows[0]?.status).toBe('failed')
+
+    const unrelatedFailure: VerificationEvidence = {
+      ...base,
+      runs: base.runs.map((run, index) =>
+        index === 1 ? { ...run, output: 'Cannot find module verification/counter.mjs' } : run,
+      ),
+    }
+    const controlRows = verificationTraceability({
+      acceptanceItems,
+      plan,
+      evidence: unrelatedFailure,
+      current,
+    })
+    expect(controlRows[0]?.checks[1]?.status).toBe('fail')
+    expect(controlRows[0]?.status).toBe('failed')
+  })
+
   it('keeps acceptance items pending when no execution evidence exists', () => {
     const rows = verificationTraceability({
       acceptanceItems: [{ id: 'AC-1', given: '订单存在', when: '更新状态', then: '状态变化' }],

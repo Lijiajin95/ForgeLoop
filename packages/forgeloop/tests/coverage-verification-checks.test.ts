@@ -471,11 +471,44 @@ describe('missing verification materials', () => {
   it('fails the command with an actionable message instead of a module resolution error', async () => {
     const plan = planWith('needs-script', { argv: ['node', 'verification/not-written.js'] })
     const built = await harness({ plan })
-    await built.registry.run(built.reqId, 'needs-script')
+    const outcome = await built.registry.run(built.reqId, 'needs-script')
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('验证脚本未创建')
+    expect(outcome.text).toContain('verification/not-written.js')
+    expect(outcome.data).toMatchObject({ executed: false, exitCode: null })
     const runs = built.registry.snapshot(built.reqId, built.handle.token)?.runs ?? []
-    expect(runs[0]?.output).toContain('验证脚本未创建')
-    expect(runs[0]?.output).toContain('verification/not-written.js')
-    expect(runs[0]?.exitCode).toBe(1)
+    expect(runs).toEqual([])
+  })
+
+  it('refuses a missing negative-control script without recording an executed failure', async () => {
+    const plan = planWith('missing-control', {
+      argv: ['node', 'verification/counter.mjs'],
+      expectFailure: true,
+    })
+    const built = await harness({ plan })
+    const outcome = await built.registry.run(built.reqId, 'missing-control')
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('验证脚本未创建')
+    expect(outcome.text).not.toContain('命令已执行')
+    expect(outcome.data).toMatchObject({ executed: false, exitCode: null })
+    expect(built.registry.snapshot(built.reqId, built.handle.token)?.runs).toEqual([])
+  })
+
+  it('resolves missing material paths in multiple arguments and ignores paths outside verification', async () => {
+    const plan = planWith('multiple-missing', {
+      argv: [
+        'node',
+        './verification/first.js',
+        'verification/../README.md',
+        'verification/second.js',
+      ],
+    })
+    const built = await harness({ plan })
+    const outcome = await built.registry.run(built.reqId, 'multiple-missing')
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('verification/first.js')
+    expect(outcome.text).toContain('verification/second.js')
+    expect(outcome.text).not.toContain('README.md')
   })
 })
 
@@ -1282,9 +1315,8 @@ describe('formal material boundaries', () => {
     })
     const outcome = await registry.run(reqId, 'smoke')
     expect(outcome.text).toContain('验证脚本未创建：verification/missing.js')
-    expect(registry.snapshot(reqId, handle.token)?.runs).toMatchObject([
-      { category: 'regression', exitCode: 1, logPath: '' },
-    ])
+    expect(outcome.data).toMatchObject({ category: 'regression', executed: false, exitCode: null })
+    expect(registry.snapshot(reqId, handle.token)?.runs).toEqual([])
   })
 })
 
