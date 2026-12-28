@@ -144,6 +144,27 @@ describe('as-of library version evidence', () => {
     })
   })
 
+  it('keeps the newer draft when an older confirmation cannot be verified', () => {
+    publish('rules.unverified-older', 10, {
+      status: 'confirmed',
+      source: 'code:legacy',
+      text: 'older',
+    })
+    publish('rules.unverified-older', 12, {
+      status: 'draft',
+      source: 'code:proposal',
+      text: 'newer draft',
+    })
+    db.handle.exec(
+      'DROP TRIGGER IF EXISTS architecture_preserve_confirmation; DROP TABLE architecture_confirmation_history;',
+    )
+
+    expect(entryAt('rules.unverified-older', 13)).toMatchObject({
+      status: 'draft',
+      versions: [{ version: 2, status: 'draft' }],
+    })
+  })
+
   it('reports a damaged older revision instead of returning the newer draft', () => {
     const confirmed = publish('rules.damaged-older', 10, {
       status: 'confirmed',
