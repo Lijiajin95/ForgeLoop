@@ -755,9 +755,10 @@ export const workbenchEn = {
   'reliability.coverage.file': 'File',
   'reliability.coverage.recorded': 'Recorded',
   'reliability.coverage.absent': 'Missing record',
-  'reliability.coverage.perFilePass': 'Per-file thresholds {passed}/{total} passing',
+  'reliability.coverage.perFilePass': 'Per-file 100% (all four) {passed}/{total} passing',
   'reliability.coverage.perFileFailures': '{count} file(s) below threshold',
-  'reliability.coverage.perFileMissing': 'Per-file compliance was not collected (older snapshot).',
+  'reliability.coverage.perFileMissing':
+    'Per-file 100% compliance was not collected (older snapshot).',
   'reliability.coverage.perFileLegacy':
     'This older snapshot only lists failing file names without metric detail.',
   'reliability.coverage.perFileLegacyGap': 'Metric gap not recorded',

@@ -39,7 +39,7 @@ const coverage: ReliabilityContract.ReliabilityCoverage = {
   lines: 99,
   branches: 89,
   functions: 96,
-  thresholds: { statements: 90, lines: 90, branches: 85, functions: 95 },
+  thresholds: { statements: 100, lines: 100, branches: 100, functions: 100 },
   files: [],
 }
 const mutation: ReliabilityContract.ReliabilityMutation = {
@@ -156,8 +156,8 @@ describe('Quality snapshot and test scope', () => {
             {
               path: 'src/actions.ts',
               gaps: [
-                { metric: 'functions', actual: 90, target: 95 },
-                { metric: 'branches', actual: 75, target: 85 },
+                { metric: 'functions', actual: 90, target: 100 },
+                { metric: 'branches', actual: 75, target: 100 },
               ],
             },
           ],
@@ -173,6 +173,8 @@ describe('Quality snapshot and test scope', () => {
         conclusion: 'failure',
         event: 'push',
         runUrl: 'https://example.org/run/12346',
+        runAttempt: 2,
+        branch: 'main',
       },
       environment: {
         nodeVersion: '26.14.0',
@@ -187,14 +189,14 @@ describe('Quality snapshot and test scope', () => {
     })
     expect(view.tone('1/2 门禁通过 通过 1 · 失败 1 · 跳过 1 · 未运行 1')).toBe('error')
     expect(view.tone('87.5% 测试通过率 n=12')).toBe('brand')
-    expect(view.tone('66.7% 逐文件覆盖达标 2/3')).toBe('error')
+    expect(view.tone('66.7% 逐文件四项 100% 达标 2/3')).toBe('error')
     expect(view.tone('70% 变异得分 break 80')).toBe('warn')
     expect(view.tone('3 存活')).toBe('warn')
     expect(view.section('测试验证总览')).toContain(
-      '快照过期 coverage · 失败 1 个源码文件未达覆盖门槛 包含未提交改动',
+      '快照过期 coverage · 失败 1 个源码文件未达逐文件四项 100% 包含未提交改动',
     )
     expect(view.section('代码覆盖率')).toContain(
-      'src/actions.ts · 函数 90% < 95% src/actions.ts · 分支 75% < 85%',
+      'src/actions.ts · 函数 90% < 100% src/actions.ts · 分支 75% < 100%',
     )
     expect(view.rows).toEqual(
       expect.arrayContaining([
@@ -202,6 +204,11 @@ describe('Quality snapshot and test scope', () => {
         'coverage 失败 75 85',
         '工作树有未提交改动 是',
         'CI run 12346',
+        '验证运行类型 main push 工程门禁',
+        '运行提交 SHA ' + commit,
+        '运行 attempt 2',
+        '重试次数 1',
+        '跳过原因 未采集（仅有跳过数量）',
         'Node 版本 26.14.0',
         'base 镜像摘要 base-digest',
         '属性测试 seed retry-42',
@@ -231,7 +238,7 @@ describe('Quality snapshot and test scope', () => {
     )
     expect(view.section('测试验证总览')).toContain('当前质量快照没有已报告的阻断风险')
     expect(view.tone('2/2 门禁通过')).toBe('success')
-    expect(view.tone('100% 逐文件覆盖达标 2/2')).toBe('success')
+    expect(view.tone('100% 逐文件四项 100% 达标 2/2')).toBe('success')
     expect(view.tone('80% 变异得分 break 80')).toBe('success')
     expect(view.section('测试项与范围')).toContain('逐文件覆盖率')
     expect(view.section('测试项与范围')).not.toContain('行为与集成测试')
@@ -242,7 +249,7 @@ describe('Quality snapshot and test scope', () => {
   it('keeps missing data and zero denominators distinct from a measured zero', () => {
     const view = panel({
       gates: [gate('tests', 'skipped')],
-      tests: { files: null, total: null, passed: 0, failed: 0, skipped: 0, durationMs: null },
+      tests: { files: null, total: null, passed: 0, failed: 0, skipped: null, durationMs: null },
       coverage: { ...coverage, perFile: { passed: 0, total: 0, omittedFailures: 0, failures: [] } },
       mutation: { ...mutation, score: null, survived: 0, killed: 0 },
       stability: {
@@ -259,12 +266,15 @@ describe('Quality snapshot and test scope', () => {
     })
     expect(view.tone('— 门禁通过')).toBe('idle')
     expect(view.tone('— 测试通过率 n=0')).toBe('idle')
-    expect(view.tone('— 逐文件覆盖达标 0/0')).toBe('idle')
+    expect(view.tone('— 逐文件四项 100% 达标 0/0')).toBe('idle')
     expect(view.tone('— 变异得分')).toBe('idle')
     expect(view.tone('0 存活')).toBe('success')
     expect(view.tone('— Flaky 文件率 0/0')).toBe('idle')
     expect(view.tone('— 重复执行一致率 0/0')).toBe('idle')
     expect(view.rows).toContain('用例总数 —')
+    expect(view.rows).toContain('跳过原因 —')
+    expect(view.rows).not.toContain('验证运行类型 未记录/无法判定')
+    expect(view.section('验证版本与证据状态')).toContain('运行来源未采集')
     const legacy = panel({
       coverage,
       tests: { files: 2, total: 7, passed: null, failed: 1, skipped: 0, durationMs: 200 },
@@ -560,5 +570,145 @@ describe('Verification evidence and delivery', () => {
     expect(text).toContain('全部 run 总耗时 1h3m')
     expect(text).toContain('invalid · wrong SHA · invalid.json')
     expect(text).not.toMatch(/NaN|Infinity/)
+  })
+})
+
+describe('Metrics labels and stale states', () => {
+  it('labels run kinds, run SHAs, attempts and retries from provenance', () => {
+    const provenance = (
+      workflow: string,
+      event: string,
+      overrides: Record<string, unknown> = {},
+    ) => ({
+      source: 'ci',
+      runId: '12346',
+      workflow,
+      head: commit,
+      conclusion: 'success',
+      event,
+      runUrl: 'https://example.org/run/12346',
+      ...overrides,
+    })
+    const cases: readonly (readonly [string, string, Record<string, unknown>, string])[] = [
+      ['Engineering quality', 'push', { runAttempt: 2 }, 'main push 工程门禁'],
+      [
+        'Engineering quality',
+        'workflow_dispatch',
+        { runAttempt: 1, branch: 'feat/topic' },
+        '分支验证',
+      ],
+      ['Other workflow', 'schedule', {}, '每日重验'],
+      ['Daily heavy verification', 'workflow_dispatch', { branch: 'main' }, '每日重验'],
+      ['Release candidate', 'workflow_dispatch', { branch: 'main' }, '候选包验证'],
+      ['Engineering quality', 'pull_request', { branch: '' }, '未记录/无法判定'],
+      ['Engineering quality', '', { branch: 'main' }, '未记录/无法判定'],
+      ['Engineering quality', 'push', { runAttempt: 2, branch: 'main' }, 'main push 工程门禁'],
+    ]
+    for (const [workflow, event, overrides, kind] of cases) {
+      const view = panel({ provenance: provenance(workflow, event, overrides) })
+      expect(view.rows).toContain(`验证运行类型 ${kind}`)
+    }
+    const main = panel({
+      provenance: provenance('Engineering quality', 'push', { runAttempt: 2 }),
+    })
+    expect(main.rows).toEqual(
+      expect.arrayContaining([`运行提交 SHA ${commit}`, '运行 attempt 2', '重试次数 1']),
+    )
+    const scheduled = panel({ provenance: provenance('Other workflow', 'schedule') })
+    expect(scheduled.rows).toEqual(
+      expect.arrayContaining(['运行 attempt 未采集', '重试次数 未采集']),
+    )
+    expect(panel({ provenance: null }).section('验证版本与证据状态')).toContain('运行来源未采集')
+  })
+
+  it('never shows stale or failed snapshots with green pass tones', () => {
+    const fullCoverage = {
+      ...coverage,
+      perFile: { passed: 1, total: 1, failures: [], omittedFailures: 0 },
+    }
+    const fullTests = { files: 1, total: 2, passed: 2, failed: 0, skipped: 0, durationMs: 20 }
+    const stale = panel({
+      availability: 'stale',
+      gates: [gate('tests', 'pass')],
+      tests: fullTests,
+      coverage: fullCoverage,
+      mutation: {
+        ...mutation,
+        score: 90,
+        status: 'PASS',
+        survived: 0,
+        liveSurvivors: 0,
+        exemptedSurvivors: 0,
+      },
+    })
+    expect(stale.tone('1/1 门禁通过')).toBe('warn')
+    expect(stale.tone('100% 逐文件四项 100% 达标 1/1')).toBe('warn')
+    expect(stale.tone('90% 变异得分 break 80')).toBe('warn')
+    expect(stale.tone('0 有效存活 等价豁免 0')).toBe('warn')
+    expect(stale.section('测试验证总览')).toContain('快照过期')
+    const failed = panel({
+      availability: 'fresh',
+      gates: [gate('tests', 'pass')],
+      tests: fullTests,
+      coverage: fullCoverage,
+      mutation: { ...mutation, score: 90, status: 'FAIL' },
+    })
+    expect(failed.tone('1/1 门禁通过')).toBe('success')
+    expect(failed.tone('100% 逐文件四项 100% 达标 1/1')).toBe('success')
+    expect(failed.tone('90% 变异得分 break 80')).toBe('error')
+  })
+
+  it('separates mutation scope, effective survivors, exemptions and mutant timeouts', () => {
+    const controlled = {
+      ...mutation,
+      score: 97.36,
+      killed: 914,
+      survived: 25,
+      timeout: 7,
+      noCoverage: 0,
+      scope: 'controlled',
+      status: 'PASS',
+      reason: '受控范围有效变异得分达到 break，关键不变量无存活变异。',
+      denominator: 946,
+      timeoutMinutes: 140,
+      liveSurvivors: 0,
+      exemptedSurvivors: 25,
+      criticalSurvivors: 0,
+    }
+    const view = panel({ mutation: controlled })
+    const section = view.section('变异测试与测试有效性')
+    expect(section).toContain('变异范围 受控范围')
+    expect(section).toContain('整体运行状态 PASS')
+    expect(section).toContain('整体运行预算 140 min')
+    expect(section).toContain('关键存活 0')
+    expect(section).toContain('运行原因：受控范围有效变异得分达到 break')
+    expect(section).toContain('7 单变异体超时')
+    expect(section).toContain('等价豁免 25')
+    expect(section).toContain('单变异体超时只计入超时数量')
+    expect(view.tone('0 有效存活 等价豁免 25')).toBe('success')
+    expect(view.tone('7 单变异体超时')).toBe('brand')
+
+    const full = panel({
+      mutation: {
+        ...mutation,
+        score: 97.36,
+        killed: 914,
+        survived: 25,
+        timeout: 7,
+        noCoverage: 0,
+        scope: 'full',
+        status: 'PASS',
+        denominator: 946,
+      },
+    })
+    expect(full.section('变异测试与测试有效性')).toContain('变异范围 全仓')
+    expect(full.section('变异测试与测试有效性')).toContain('整体运行预算 未采集')
+    expect(full.tone('25 存活 豁免未区分')).toBe('warn')
+    const custom = panel({ mutation: { ...controlled, scope: 'custom-scope' } })
+    expect(custom.section('变异测试与测试有效性')).toContain('变异范围 custom-scope')
+    const emptyReason = panel({ mutation: { ...controlled, reason: '' } })
+    expect(emptyReason.section('变异测试与测试有效性')).not.toContain('运行原因')
+    const below = panel({ mutation: { ...mutation, score: 70, status: 'PASS' } })
+    expect(below.tone('70% 变异得分 break 80')).toBe('warn')
   })
 })

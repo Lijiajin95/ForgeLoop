@@ -819,7 +819,10 @@ describe('reliability pane', () => {
           makeGate({ id: 'gate-lint', status: 'not_run', measured: 0, threshold: 10 }),
         ],
         tests: makeTests({ failed: 0, passed: 200, total: 200 }),
-        mutation: makeMutation({ score: 82 }),
+        mutation: makeMutation({ score: 82, status: 'PASS' }),
+        coverage: makeCoverage({
+          perFile: { total: 2, passed: 2, failures: [], omittedFailures: 0 },
+        }),
         suppressions: 2,
       }),
       history: makeHistory({
@@ -849,8 +852,8 @@ describe('reliability pane', () => {
     expect(matchingClass(node, 'flb-rel-kpi')).toHaveLength(4)
     expect(matchingClass(node, 'flb-rel-kpi').map((kpi) => propText(kpi, 'data-tone'))).toEqual([
       'warn',
-      'success',
-      'success',
+      'warn',
+      'warn',
       'warn',
     ])
     expect(chipTexts(node).filter((text) => text === 'reliability.gates.staleTag')).toHaveLength(4)
@@ -1132,14 +1135,13 @@ describe('reliability pane', () => {
       data: makeReport({
         snapshot: makeSnapshot({
           tests: makeTests({ failed: 0 }),
-          mutation: makeMutation({ score: 70 }),
+          mutation: makeMutation({ score: 70, status: 'FAIL' }),
         }),
       }),
     })
     expect(
       matchingClass(mutationBelow, 'flb-rel-kpi').map((kpi) => propText(kpi, 'data-tone')),
     ).toEqual(['success', 'success', 'success', 'error'])
-
     const budgetErrors = renderPane({
       data: makeReport({
         snapshot: makeSnapshot({

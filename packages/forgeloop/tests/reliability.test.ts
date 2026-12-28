@@ -439,6 +439,8 @@ describe('snapshot parsing', () => {
           conclusion: 'success',
           event: 'push',
           runUrl: 'https://github.com/example/actions/runs/48599950826',
+          runAttempt: 2,
+          branch: 'main',
         },
         environment: {
           nodeVersion: 'v26.14.0',
@@ -460,6 +462,8 @@ describe('snapshot parsing', () => {
       conclusion: 'success',
       event: 'push',
       runUrl: 'https://github.com/example/actions/runs/48599950826',
+      runAttempt: 2,
+      branch: 'main',
     })
     expect(parsed.environment).toMatchObject({
       nodeVersion: 'v26.14.0',
@@ -474,6 +478,60 @@ describe('snapshot parsing', () => {
     const parsed = parseReliabilitySnapshot(snapshot())
     expect(parsed.provenance).toBeNull()
     expect(parsed.environment).toBeNull()
+  })
+
+  it('omits non-positive run attempts and empty branches from provenance', () => {
+    const parsed = parseReliabilitySnapshot(
+      snapshot({
+        source: 'ci',
+        ci: {
+          runId: '48599950826',
+          workflow: 'Engineering quality',
+          runAttempt: 0,
+          branch: '',
+        },
+      }),
+    )
+    expect(parsed.provenance).not.toHaveProperty('runAttempt')
+    expect(parsed.provenance).not.toHaveProperty('branch')
+  })
+
+  it('keeps mutation scope, status and survivor classification when present', () => {
+    const parsed = parseReliabilitySnapshot(
+      snapshot({
+        mutation: {
+          score: 97.36,
+          killed: 914,
+          survived: 25,
+          timeout: 7,
+          noCoverage: 0,
+          thresholds: { break: 80, low: 85, high: 95 },
+          scope: 'controlled',
+          status: 'PASS',
+          reason: '受控范围有效变异得分达到 break，关键不变量无存活变异。',
+          denominator: null,
+          timeoutMinutes: 140,
+          liveSurvivors: 0,
+          exemptedSurvivors: 25,
+          criticalSurvivors: 0,
+        },
+      }),
+    )
+    expect(parsed.mutation).toEqual({
+      score: 97.36,
+      killed: 914,
+      survived: 25,
+      timeout: 7,
+      noCoverage: 0,
+      thresholds: { break: 80, low: 85, high: 95 },
+      scope: 'controlled',
+      status: 'PASS',
+      reason: '受控范围有效变异得分达到 break，关键不变量无存活变异。',
+      timeoutMinutes: 140,
+      liveSurvivors: 0,
+      exemptedSurvivors: 25,
+      criticalSurvivors: 0,
+    })
   })
 
   it('rejects empty strings and non-finite numbers in snapshot fields', () => {

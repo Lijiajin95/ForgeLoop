@@ -538,6 +538,14 @@ export interface ReliabilityMutation {
   readonly timeout: number
   readonly noCoverage: number
   readonly thresholds: { readonly break: number; readonly low: number; readonly high: number }
+  readonly scope?: string
+  readonly status?: string
+  readonly reason?: string
+  readonly denominator?: number
+  readonly timeoutMinutes?: number
+  readonly liveSurvivors?: number
+  readonly exemptedSurvivors?: number
+  readonly criticalSurvivors?: number
 }
 
 export interface ReliabilityBudgets {
@@ -577,6 +585,8 @@ export interface ReliabilitySnapshotProvenance {
   readonly conclusion: string
   readonly event: string
   readonly runUrl: string
+  readonly runAttempt?: number
+  readonly branch?: string
 }
 
 export interface ReliabilitySnapshotEnvironment {
@@ -607,6 +617,11 @@ function numberValue(value: unknown, field: string, fallback: number | null = nu
     throw new MalformedError(`可靠性快照字段 ${field} 必须是有限数字`)
   }
   return value
+}
+
+function optionalNumber(value: unknown, field: string): number | undefined {
+  if (value === undefined || value === null) return undefined
+  return numberValue(value, field) ?? undefined
 }
 
 function percentValue(value: unknown, field: string): number | null {
@@ -793,6 +808,34 @@ function parseMutation(value: unknown): ReliabilityMutation | null {
       low: numberValue(thresholds['low'], 'mutation.thresholds.low') ?? 0,
       high: numberValue(thresholds['high'], 'mutation.thresholds.high') ?? 0,
     },
+    ...optionalMutationFields(record),
+  }
+}
+
+function optionalMutationFields(record: Record<string, unknown>): Partial<ReliabilityMutation> {
+  const scope = stringValue(record['scope'])
+  const status = stringValue(record['status'])
+  const reason = stringValue(record['reason'])
+  const denominator = optionalNumber(record['denominator'], 'mutation.denominator')
+  const timeoutMinutes = optionalNumber(record['timeoutMinutes'], 'mutation.timeoutMinutes')
+  const liveSurvivors = optionalNumber(record['liveSurvivors'], 'mutation.liveSurvivors')
+  const exemptedSurvivors = optionalNumber(
+    record['exemptedSurvivors'],
+    'mutation.exemptedSurvivors',
+  )
+  const criticalSurvivors = optionalNumber(
+    record['criticalSurvivors'],
+    'mutation.criticalSurvivors',
+  )
+  return {
+    ...(scope === '' ? {} : { scope }),
+    ...(status === '' ? {} : { status }),
+    ...(reason === '' ? {} : { reason }),
+    ...(denominator === undefined ? {} : { denominator }),
+    ...(timeoutMinutes === undefined ? {} : { timeoutMinutes }),
+    ...(liveSurvivors === undefined ? {} : { liveSurvivors }),
+    ...(exemptedSurvivors === undefined ? {} : { exemptedSurvivors }),
+    ...(criticalSurvivors === undefined ? {} : { criticalSurvivors }),
   }
 }
 
@@ -936,6 +979,8 @@ function parseProvenance(record: Record<string, unknown>): ReliabilitySnapshotPr
   const ci = asRecord(record['ci'])
   const source = stringValue(record['source'])
   if (ci === undefined && source === '') return null
+  const runAttempt = optionalNumber(ci?.['runAttempt'], 'ci.runAttempt')
+  const branch = stringValue(ci?.['branch'])
   return {
     source,
     runId: stringValue(ci?.['runId']),
@@ -944,6 +989,8 @@ function parseProvenance(record: Record<string, unknown>): ReliabilitySnapshotPr
     conclusion: stringValue(ci?.['conclusion']),
     event: stringValue(ci?.['event']),
     runUrl: stringValue(ci?.['runUrl']),
+    ...(runAttempt !== undefined && runAttempt > 0 ? { runAttempt } : {}),
+    ...(branch === '' ? {} : { branch }),
   }
 }
 

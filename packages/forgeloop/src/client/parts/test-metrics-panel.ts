@@ -13,6 +13,20 @@ import {
 import { testMethodSection } from './test-metrics-method-section'
 
 type AttemptMetrics = ReliabilityContract.VerificationAttemptMetrics
+type RunKind = 'main-push' | 'branch' | 'daily' | 'candidate' | 'unknown'
+
+function runKindOf(
+  provenance: ReliabilityContract.ReliabilitySnapshotProvenance,
+  snapshotBranch: string,
+): RunKind {
+  const workflow = provenance.workflow.toLowerCase()
+  const branch = provenance.branch ?? snapshotBranch
+  if (provenance.event === 'schedule' || workflow.includes('daily')) return 'daily'
+  if (workflow.includes('release candidate')) return 'candidate'
+  if (provenance.event === 'push' && branch === 'main') return 'main-push'
+  if (provenance.event !== '' && branch !== '') return 'branch'
+  return 'unknown'
+}
 
 function ratePercent(rate: { readonly rate: number | null }): string {
   return rate.rate === null ? '—' : `${String(rate.rate)}%`
@@ -206,6 +220,7 @@ function versionRows(
     ['path', show(snapshot.path)],
   ]
   if (provenance !== null) {
+    const attempt = provenance.runAttempt
     rows.push(
       ['provenanceSource', show(provenance.source)],
       ['runId', show(provenance.runId)],
@@ -213,6 +228,13 @@ function versionRows(
       ['conclusion', show(provenance.conclusion)],
       ['event', show(provenance.event)],
       ['runUrl', show(provenance.runUrl)],
+      ['runKind', t(`reliability.version.runKind.${runKindOf(provenance, snapshot.branch)}`)],
+      ['runHead', show(provenance.head)],
+      ['runAttempt', attempt === undefined ? t('reliability.value.notCollected') : String(attempt)],
+      [
+        'runRetries',
+        attempt === undefined ? t('reliability.value.notCollected') : String(attempt - 1),
+      ],
     )
   }
   if (environment !== null) {
@@ -259,6 +281,9 @@ function versionSection(props: {
     ),
     snapshot.warnings.length > 0
       ? h('p', { className: 'flb-rel-note' }, snapshot.warnings.join('；'))
+      : null,
+    snapshot.provenance === null
+      ? h('p', { className: 'flb-rel-note' }, t('reliability.version.provenanceMissing'))
       : null,
     h('div', { className: 'flb-rel-footnote' }, t('reliability.version.footnote')),
   )

@@ -185,6 +185,66 @@ describe('CI artifact ingestion', () => {
     mkdirSync(dir, { recursive: true })
     expect(() => buildCiSnapshot({ dir })).toThrow(/没有可识别的报告/)
   })
+})
+
+describe('CI provenance and coverage inputs', () => {
+  it('records run metadata and separates effective survivors from exemptions', () => {
+    const dir = seedNightly()
+    writeArtifact('ci/43132824985/nightly-mutation-controlled/mutation-incremental.json', {
+      ...MUTATION,
+      survivors: [],
+      exemptedSurvivors: [{}, {}],
+      criticalSurvivors: [],
+      timeoutMinutes: 140,
+    })
+    const built = buildCiSnapshot({
+      dir,
+      runId: '43132824985',
+      runAttempt: 2,
+      workflow: 'Engineering quality',
+      event: 'push',
+      conclusion: 'success',
+      runUrl: 'https://example.org/run/43132824985',
+      branch: 'main',
+    })
+    expect(recordFieldOf(built.snapshot, 'ci')).toMatchObject({
+      runId: '43132824985',
+      runAttempt: 2,
+      workflow: 'Engineering quality',
+      event: 'push',
+      conclusion: 'success',
+      runUrl: 'https://example.org/run/43132824985',
+      branch: 'main',
+    })
+    expect(recordFieldOf(built.snapshot, 'mutation')).toMatchObject({
+      scope: 'controlled',
+      status: 'PASS',
+      denominator: 837,
+      liveSurvivors: 0,
+      exemptedSurvivors: 2,
+      criticalSurvivors: 0,
+      timeoutMinutes: 140,
+    })
+  })
+
+  it('keeps an ERROR mutation report visible when it has no counts', () => {
+    const dir = seedNightly()
+    writeArtifact('ci/43132824985/nightly-mutation-controlled/mutation-incremental.json', {
+      scope: 'controlled',
+      status: 'ERROR',
+      reason: 'Stryker 未生成变异报告；不能判定为通过。',
+      score: null,
+      break: 80,
+    })
+    const built = buildCiSnapshot({ dir })
+    expect(recordFieldOf(built.snapshot, 'mutation')).toMatchObject({
+      scope: 'controlled',
+      status: 'ERROR',
+      reason: 'Stryker 未生成变异报告；不能判定为通过。',
+      score: null,
+    })
+    expect(gatesOf(built.snapshot).find((item) => item.id === 'mutation')?.status).toBe('fail')
+  })
 
   it('fails the mutation gate when the controlled run did not pass', () => {
     const dir = seedNightly()
@@ -197,18 +257,54 @@ describe('CI artifact ingestion', () => {
     const built = buildCiSnapshot({ dir })
     const gates = gatesOf(built.snapshot)
     expect(gates.find((item) => item.id === 'mutation')?.status).toBe('fail')
+    expect(recordFieldOf(built.snapshot, 'mutation')).toMatchObject({
+      status: 'ERROR',
+      reason: 'Stryker 未生成变异报告',
+    })
   })
 
   it('writes the snapshot and its history through the CLI', () => {
     const dir = seedNightly()
     const out = join(root, 'project', 'reports', 'reliability', 'latest.json')
     const script = resolve(import.meta.dirname, '../../../scripts/ts/reliability-report.ts')
-    execFileSync(process.execPath, [script, '--from-ci', dir, '--out', out], {
-      cwd: resolve(import.meta.dirname, '../../..'),
-      encoding: 'utf8',
-    })
+    execFileSync(
+      process.execPath,
+      [
+        script,
+        '--from-ci',
+        dir,
+        '--out',
+        out,
+        '--run-id',
+        '43132824985',
+        '--run-attempt',
+        '2',
+        '--workflow',
+        'Engineering quality',
+        '--event',
+        'push',
+        '--conclusion',
+        'success',
+        '--run-url',
+        'https://example.org/run/43132824985',
+        '--branch',
+        'main',
+      ],
+      {
+        cwd: resolve(import.meta.dirname, '../../..'),
+        encoding: 'utf8',
+      },
+    )
     const snapshot = recordOf(JSON.parse(readFileSync(out, 'utf8')))
     expect(snapshot['source']).toBe('ci')
+    expect(recordFieldOf(snapshot, 'ci')).toMatchObject({
+      runId: '43132824985',
+      runAttempt: 2,
+      event: 'push',
+      conclusion: 'success',
+      runUrl: 'https://example.org/run/43132824985',
+      branch: 'main',
+    })
     const gates = arrayFieldOf(snapshot, 'gates')
     const mutationGate = requireValue(gates.find((item) => fieldOf(item, 'id') === 'mutation'))
     expect(fieldOf(mutationGate, 'status')).toBe('pass')

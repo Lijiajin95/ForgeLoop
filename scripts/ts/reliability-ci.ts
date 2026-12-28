@@ -29,6 +29,12 @@ export interface CiSnapshotInput {
   readonly now?: Date
   readonly runId?: string
   readonly workflow?: string
+  readonly runAttempt?: number
+  readonly event?: string
+  readonly conclusion?: string
+  readonly runUrl?: string
+  readonly branch?: string
+  readonly head?: string
 }
 
 export interface CiSnapshotResult {
@@ -231,7 +237,15 @@ export function localCoverageGate(raw: Record<string, unknown>, root: string) {
 export function mutationSummaryOf(raw: Record<string, unknown>): Record<string, unknown> | null {
   const totals = record(raw['totals'])
   const statuses = record(raw['statuses'])
-  if (!totals && !statuses) return null
+  const scope = optionalText(raw, 'scope')
+  const status = optionalText(raw, 'status')
+  const reason = optionalText(raw, 'reason')
+  if (!totals && !statuses && scope === undefined && status === undefined) return null
+  const denominator = optionalFiniteNumber(raw, 'denominator')
+  const timeoutMinutes = optionalFiniteNumber(raw, 'timeoutMinutes')
+  const liveSurvivors = arrayCount(raw, 'survivors')
+  const exemptedSurvivors = arrayCount(raw, 'exemptedSurvivors')
+  const criticalSurvivors = arrayCount(raw, 'criticalSurvivors')
   return {
     score: typeof raw['score'] === 'number' ? raw['score'] : null,
     killed: mutationCountOf(totals, statuses, 'killed', 'Killed'),
@@ -243,7 +257,30 @@ export function mutationSummaryOf(raw: Record<string, unknown>): Record<string, 
       low: num(raw['low'], 85),
       high: num(raw['high'], 95),
     },
+    ...(scope === undefined ? {} : { scope }),
+    ...(status === undefined ? {} : { status }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(denominator === undefined ? {} : { denominator }),
+    ...(timeoutMinutes === undefined ? {} : { timeoutMinutes }),
+    ...(liveSurvivors === undefined ? {} : { liveSurvivors }),
+    ...(exemptedSurvivors === undefined ? {} : { exemptedSurvivors }),
+    ...(criticalSurvivors === undefined ? {} : { criticalSurvivors }),
   }
+}
+
+function optionalText(raw: Record<string, unknown>, key: string): string | undefined {
+  const value = raw[key]
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function optionalFiniteNumber(raw: Record<string, unknown>, key: string): number | undefined {
+  const value = raw[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function arrayCount(raw: Record<string, unknown>, key: string): number | undefined {
+  const value = raw[key]
+  return Array.isArray(value) ? value.length : undefined
 }
 
 function mutationCountOf(
@@ -603,7 +640,8 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
   const raws = readCiArtifacts(paths)
   const warnings = artifactWarningsOf(paths, raws)
   const advanced = raws.advanced
-  const head = typeof advanced?.['head'] === 'string' ? advanced['head'] : ''
+  const head = ciHeadOf(advanced, input)
+  const branch = input.branch ?? ''
   if (head === '') warnings.push('artifact 里没有提交身份（head），快照会按过期处理')
 
   const gates: Record<string, unknown>[] = STATIC_GATES.map((item) =>
@@ -650,13 +688,8 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
     project: 'ForgeLoop',
     source: 'ci',
     generatedAt,
-    ci: {
-      runId,
-      workflow,
-      head,
-      artifactDir: input.dir,
-    },
-    git: { head, branch: '', dirty: false },
+    ci: ciMetadataOf(input, { runId, workflow, head, branch }),
+    git: { head, branch, dirty: false },
     package: { name: 'forgeloop-dsh', version: '' },
     gates,
     tests,
@@ -668,6 +701,26 @@ export function buildCiSnapshot(input: CiSnapshotInput): CiSnapshotResult {
     artifacts,
   }
   return { snapshot, warnings, sources: paths }
+}
+
+function ciHeadOf(advanced: Record<string, unknown> | null, input: CiSnapshotInput): string {
+  const advancedHead = advanced?.['head']
+  if (typeof advancedHead === 'string' && advancedHead !== '') return advancedHead
+  return input.head ?? ''
+}
+
+function ciMetadataOf(
+  input: CiSnapshotInput,
+  identity: { runId: string; workflow: string; head: string; branch: string },
+): Record<string, unknown> {
+  return {
+    ...identity,
+    artifactDir: input.dir,
+    ...(input.runAttempt === undefined ? {} : { runAttempt: input.runAttempt }),
+    ...(input.event === undefined ? {} : { event: input.event }),
+    ...(input.conclusion === undefined ? {} : { conclusion: input.conclusion }),
+    ...(input.runUrl === undefined ? {} : { runUrl: input.runUrl }),
+  }
 }
 
 /** 判断目录是否存在，供 CLI 提前给出明确错误。 */

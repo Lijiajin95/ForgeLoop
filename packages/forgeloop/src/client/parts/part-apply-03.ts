@@ -886,10 +886,12 @@ function reliabilityMutationKpi(t: Translator, mutation: ReliabilitySnapshot['mu
     return { value: notRun, tone: 'idle', note: notRun }
   }
   const score = mutation.score
+  const statusFailed = mutation.status !== undefined && mutation.status !== 'PASS'
   return {
     value: score === null ? t('reliability.value.none') : `${String(score)}%`,
-    tone:
-      score === null
+    tone: statusFailed
+      ? 'error'
+      : score === null
         ? 'idle'
         : score >= mutation.thresholds.break
           ? 'success'
@@ -903,13 +905,19 @@ function reliabilityMutationKpi(t: Translator, mutation: ReliabilitySnapshot['mu
 function reliabilityKpiSection({ t, report }: ReliabilitySectionProps) {
   const snapshot = report.snapshot
   if (!reliabilityQualityReady(snapshot)) return null
+  const fresh = snapshot.availability === 'fresh'
   const unavailableValue = t('reliability.value.notCollected')
   const gateKpi = reliabilityGateKpi(t, snapshot.gates)
   const testKpi = reliabilityTestKpi(t, snapshot.tests)
   const lineKpi = reliabilityCoverageKpi(snapshot.coverage)
   const mutationKpi = reliabilityMutationKpi(t, snapshot.mutation)
   const kpi = (label: string, value: string, note: string, tone: string) =>
-    h(ReliabilityKpi, { label: t(label), value, note, tone })
+    h(ReliabilityKpi, {
+      label: t(label),
+      value,
+      note,
+      tone: !fresh && tone === 'success' ? 'warn' : tone,
+    })
   return h(
     'div',
     { className: 'flb-rel-kpis' },
@@ -998,7 +1006,7 @@ function reliabilityGatesSection({ t, report }: ReliabilitySectionProps) {
   })
 }
 
-function reliabilityCoverageBars(t: Translator, coverage: ReliabilityCoverageView) {
+function reliabilityCoverageBars(t: Translator, coverage: ReliabilityCoverageView, stale: boolean) {
   const rows: readonly (readonly [string, number | null, number])[] = [
     ['lines', coverage.lines, coverage.thresholds.lines],
     ['statements', coverage.statements, coverage.thresholds.statements],
@@ -1026,7 +1034,8 @@ function reliabilityCoverageBars(t: Translator, coverage: ReliabilityCoverageVie
           label,
           value: value ?? null,
           threshold: threshold,
-          tone: value === null ? 'brand' : value >= threshold ? 'success' : 'warn',
+          tone:
+            value === null ? 'brand' : value >= threshold ? (stale ? 'warn' : 'success') : 'warn',
         }),
       )
     }),
@@ -1036,8 +1045,9 @@ function reliabilityCoverageBars(t: Translator, coverage: ReliabilityCoverageVie
 function reliabilityKeyCoverageTable(props: {
   t: Translator
   keyCoverage: ReliabilityContract.KeyCoverageSummary
+  stale: boolean
 }) {
-  const { t, keyCoverage } = props
+  const { t, keyCoverage, stale } = props
   return reliabilityDrilldown({
     className: 'flb-rel-key',
     summary: `${t('reliability.coverage.keyTitle')}：${t('reliability.coverage.key', {
@@ -1063,7 +1073,14 @@ function reliabilityKeyCoverageTable(props: {
             h(
               Chip,
               {
-                tone: file.passed === true ? 'success' : file.present === true ? 'error' : 'idle',
+                tone:
+                  file.passed === true
+                    ? stale
+                      ? 'warn'
+                      : 'success'
+                    : file.present === true
+                      ? 'error'
+                      : 'idle',
               },
               t(
                 file.present === true
@@ -1122,8 +1139,10 @@ function reliabilityBudgetChips(props: {
 function reliabilityPerFileCoverageTable(props: {
   t: Translator
   coverage: ReliabilityCoverageView
+  stale: boolean
 }) {
   const t = props.t
+  const stale = props.stale
   const perFile = props.coverage.perFile
   if (perFile === undefined) {
     return reliabilityNote(t('reliability.coverage.perFileMissing'), 'p')
@@ -1134,7 +1153,9 @@ function reliabilityPerFileCoverageTable(props: {
     { className: 'flb-rel-perfile' },
     h(
       Chip,
-      { tone: perFile.total > 0 && failed === 0 ? 'success' : 'error' },
+      {
+        tone: stale ? 'warn' : perFile.total > 0 && failed === 0 ? 'success' : 'error',
+      },
       t('reliability.coverage.perFilePass', { passed: perFile.passed, total: perFile.total }),
     ),
     failed === 0
@@ -1192,6 +1213,7 @@ function reliabilityCoverageSection({ t, report }: ReliabilitySectionProps) {
   const coverage = snapshot.coverage
   const keyCoverage = snapshot.keyCoverage
   const budgets = snapshot.budgets
+  const stale = snapshot.availability !== 'fresh'
   if (!reliabilityQualityReady(snapshot)) return null
   return reliabilitySection({
     title: t('reliability.coverage.title'),
@@ -1206,9 +1228,9 @@ function reliabilityCoverageSection({ t, report }: ReliabilitySectionProps) {
         ? h(
             'div',
             null,
-            reliabilityCoverageBars(t, coverage),
-            reliabilityPerFileCoverageTable({ t, coverage }),
-            keyCoverage ? reliabilityKeyCoverageTable({ t, keyCoverage }) : null,
+            reliabilityCoverageBars(t, coverage, stale),
+            reliabilityPerFileCoverageTable({ t, coverage, stale }),
+            keyCoverage ? reliabilityKeyCoverageTable({ t, keyCoverage, stale }) : null,
             budgets || snapshot.suppressions
               ? reliabilityBudgetChips({ t, budgets, suppressions: snapshot.suppressions })
               : null,

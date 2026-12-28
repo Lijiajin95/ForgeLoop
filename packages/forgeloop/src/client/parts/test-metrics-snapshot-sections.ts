@@ -30,19 +30,12 @@ interface SummaryStats {
   readonly perFileRate: number | null
   readonly mutationScore: number | null
   readonly mutationBreak: number | null
+  readonly mutationStatus: string | null
+  readonly availability: SnapshotView['availability']
 }
 
 function summaryStats(snapshot: SnapshotView): SummaryStats {
-  let gatePassed = 0
-  let gateFailed = 0
-  let gateSkipped = 0
-  let gateNotRun = 0
-  for (const gate of snapshot.gates) {
-    if (gate.status === 'pass') gatePassed += 1
-    else if (gate.status === 'fail') gateFailed += 1
-    else if (gate.status === 'skipped') gateSkipped += 1
-    else gateNotRun += 1
-  }
+  const gates = gateCounts(snapshot)
   const tests = snapshot.tests
   let testRate: number | null = null
   if (tests !== null && tests.passed !== null && tests.failed !== null) {
@@ -51,16 +44,37 @@ function summaryStats(snapshot: SnapshotView): SummaryStats {
   const perFile = snapshot.coverage?.perFile
   const perFileRate = perFile === undefined ? null : percentOrNull(perFile.passed, perFile.total)
   return {
-    gatePassed,
-    gateFailed,
-    gateSkipped,
-    gateNotRun,
-    gateTotal: gatePassed + gateFailed,
+    gatePassed: gates.passed,
+    gateFailed: gates.failed,
+    gateSkipped: gates.skipped,
+    gateNotRun: gates.notRun,
+    gateTotal: gates.passed + gates.failed,
     testRate,
     perFileRate,
     mutationScore: snapshot.mutation?.score ?? null,
     mutationBreak: snapshot.mutation?.thresholds.break ?? null,
+    mutationStatus: snapshot.mutation?.status ?? null,
+    availability: snapshot.availability,
   }
+}
+
+function gateCounts(snapshot: SnapshotView): {
+  readonly passed: number
+  readonly failed: number
+  readonly skipped: number
+  readonly notRun: number
+} {
+  let passed = 0
+  let failed = 0
+  let skipped = 0
+  let notRun = 0
+  for (const gate of snapshot.gates) {
+    if (gate.status === 'pass') passed += 1
+    else if (gate.status === 'fail') failed += 1
+    else if (gate.status === 'skipped') skipped += 1
+    else notRun += 1
+  }
+  return { passed, failed, skipped, notRun }
 }
 
 function summaryRisks(t: Translator, snapshot: SnapshotView): string[] {
@@ -81,15 +95,22 @@ function summaryRisks(t: Translator, snapshot: SnapshotView): string[] {
 }
 
 function summaryTones(stats: SummaryStats) {
-  const gate = stats.gateFailed > 0 ? 'error' : stats.gateTotal > 0 ? 'success' : 'idle'
-  const coverage =
-    stats.perFileRate === null ? 'idle' : stats.perFileRate === 100 ? 'success' : 'error'
-  const mutation =
-    stats.mutationScore === null || stats.mutationBreak === null
-      ? 'idle'
-      : stats.mutationScore >= stats.mutationBreak
-        ? 'success'
-        : 'warn'
+  const guard = (tone: string): string =>
+    tone === 'success' && stats.availability !== 'fresh' ? 'warn' : tone
+  const gate = guard(stats.gateFailed > 0 ? 'error' : stats.gateTotal > 0 ? 'success' : 'idle')
+  const coverage = guard(
+    stats.perFileRate === null ? 'idle' : stats.perFileRate === 100 ? 'success' : 'error',
+  )
+  const mutationFailed = stats.mutationStatus !== null && stats.mutationStatus !== 'PASS'
+  const mutation = guard(
+    mutationFailed
+      ? 'error'
+      : stats.mutationScore === null || stats.mutationBreak === null
+        ? 'idle'
+        : stats.mutationScore >= stats.mutationBreak
+          ? 'success'
+          : 'warn',
+  )
   return { gate, coverage, mutation }
 }
 
@@ -168,6 +189,10 @@ function testsTable(t: Translator, tests: TestsView) {
     ['passed', valueText(tests.passed)],
     ['failed', valueText(tests.failed)],
     ['skipped', valueText(tests.skipped)],
+    [
+      'skippedReasons',
+      (tests.skipped ?? 0) > 0 ? t('reliability.sections.skippedReasonsNotCollected') : '—',
+    ],
     ['duration', reliabilityDuration(tests.durationMs)],
   ]
   return h(
@@ -274,57 +299,128 @@ export function snapshotCoverageSection(props: {
   )
 }
 
+function mutationScopeText(t: Translator, scope: string | undefined): string {
+  if (scope === 'controlled') return t('reliability.sections.mutationScope.controlled')
+  if (scope === 'full') return t('reliability.sections.mutationScope.full')
+  return scope ?? t('reliability.sections.mutationScope.unknown')
+}
+
+function mutationScoreTone(mutation: MutationView, stale: boolean): string {
+  if (mutation.status !== undefined && mutation.status !== 'PASS') return 'error'
+  if (mutation.score === null) return 'idle'
+  if (stale) return 'warn'
+  return mutation.score >= mutation.thresholds.break ? 'success' : 'warn'
+}
+
+function mutationBudgetText(t: Translator, mutation: MutationView): string {
+  return mutation.timeoutMinutes === undefined
+    ? t('reliability.value.notCollected')
+    : `${String(mutation.timeoutMinutes)} min`
+}
+
+function mutationDetails(
+  t: Translator,
+  mutation: MutationView,
+  critical: number,
+): readonly (readonly [string, string])[] {
+  return [
+    ['mutationScope', mutationScopeText(t, mutation.scope)],
+    ['mutationStatus', mutation.status ?? t('reliability.value.notCollected')],
+    ['mutationBudget', mutationBudgetText(t, mutation)],
+    ['mutationCritical', String(critical)],
+  ]
+}
+
+function mutationReasonText(t: Translator, mutation: MutationView): string | null {
+  const reason = mutation.reason
+  if (reason === undefined || reason === '') return null
+  return `${t('reliability.sections.mutationReason')}：${reason}`
+}
+
 export function snapshotMutationSection(props: {
   readonly t: Translator
   readonly snapshot: SnapshotView
 }) {
   const t = props.t
   const mutation: MutationView | null = props.snapshot.mutation
+  if (mutation === null) {
+    return h(
+      'section',
+      { className: 'flb-rel-block flb-test-mutation' },
+      h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.mutation')),
+      h('div', { className: 'flb-rel-empty' }, t('reliability.sections.mutationNotCollected')),
+    )
+  }
+  const stale = props.snapshot.availability !== 'fresh'
+  const classify = mutation.liveSurvivors !== undefined || mutation.exemptedSurvivors !== undefined
+  const effectiveSurvivors = mutation.liveSurvivors ?? mutation.survived
+  const exempted = mutation.exemptedSurvivors ?? 0
+  const critical = mutation.criticalSurvivors ?? 0
+  const scoreTone = mutationScoreTone(mutation, stale)
+  const survivorTone = effectiveSurvivors > 0 || stale ? 'warn' : 'success'
+  const details = mutationDetails(t, mutation, critical)
+  const reason = mutationReasonText(t, mutation)
   return h(
     'section',
     { className: 'flb-rel-block flb-test-mutation' },
     h('div', { className: 'flb-rel-block-title' }, t('reliability.sections.mutation')),
-    mutation === null
-      ? h('div', { className: 'flb-rel-empty' }, t('reliability.sections.mutationNotCollected'))
-      : h(
-          'div',
+    h(
+      'div',
+      null,
+      h(
+        'div',
+        { className: 'flb-rel-kpis' },
+        h(ReliabilityKpi, {
+          label: t('reliability.sections.mutationScore'),
+          value: rateText(mutation.score),
+          note: `break ${String(mutation.thresholds.break)}`,
+          tone: scoreTone,
+        }),
+        h(ReliabilityKpi, {
+          label: t('reliability.sections.killed'),
+          value: String(mutation.killed),
+          tone: 'brand',
+        }),
+        h(ReliabilityKpi, {
+          label: classify
+            ? t('reliability.sections.effectiveSurvived')
+            : t('reliability.sections.survived'),
+          value: String(effectiveSurvivors),
+          note: classify
+            ? t('reliability.sections.exemptedCount', { count: exempted })
+            : t('reliability.sections.exemptedNotRecorded'),
+          tone: survivorTone,
+        }),
+        h(ReliabilityKpi, {
+          label: t('reliability.sections.mutantTimeout'),
+          value: String(mutation.timeout),
+          tone: 'brand',
+        }),
+      ),
+      h(
+        'table',
+        { className: 'flb-rel-table flb-test-mutation-table' },
+        h(
+          'tbody',
           null,
-          h(
-            'div',
-            { className: 'flb-rel-kpis' },
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.mutationScore'),
-              value: rateText(mutation.score),
-              note: `break ${String(mutation.thresholds.break)}`,
-              tone:
-                mutation.score === null
-                  ? 'idle'
-                  : mutation.score >= mutation.thresholds.break
-                    ? 'success'
-                    : 'warn',
-            }),
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.killed'),
-              value: String(mutation.killed),
-              tone: 'brand',
-            }),
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.survived'),
-              value: String(mutation.survived),
-              tone: mutation.survived > 0 ? 'warn' : 'success',
-            }),
-            h(ReliabilityKpi, {
-              label: t('reliability.sections.timeout'),
-              value: String(mutation.timeout),
-              tone: 'brand',
-            }),
-          ),
-          h(
-            'p',
-            { className: 'flb-rel-note' },
-            `${t('reliability.sections.noCoverage')} ${String(mutation.noCoverage)} · ${t('reliability.sections.oracleGap')}：${t('reliability.value.notCollected')}`,
+          details.map(([key, value]) =>
+            h(
+              'tr',
+              { key },
+              h('th', { scope: 'row' }, t(`reliability.sections.${key}`)),
+              h('td', null, value),
+            ),
           ),
         ),
+      ),
+      reason === null ? null : h('p', { className: 'flb-rel-note' }, reason),
+      h(
+        'p',
+        { className: 'flb-rel-note' },
+        `${t('reliability.sections.noCoverage')} ${String(mutation.noCoverage)} · ${t('reliability.sections.oracleGap')}：${t('reliability.value.notCollected')}`,
+      ),
+      h('div', { className: 'flb-rel-footnote' }, t('reliability.sections.mutationTimeoutNote')),
+    ),
   )
 }
 
@@ -508,6 +604,7 @@ const FORGELOOP_TESTS = [
   { key: 'regression', gates: ['regression'] },
   { key: 'candidatePackage', gates: ['ci-candidate-package'] },
   { key: 'selfDelivery', gates: [] },
+  { key: 'realHost', gates: [] },
 ]
 
 export function TestScopeCatalog(props: {

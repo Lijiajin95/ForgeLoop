@@ -25,7 +25,12 @@ import {
 } from '../../packages/forgeloop/src/domain/coverage.ts'
 import type { PerFileCoverage } from '../../packages/forgeloop/src/domain/coverage.ts'
 import { summarizeStability } from '../../packages/forgeloop/src/domain/stability.ts'
-import { assertArtifactDir, buildCiSnapshot, coverageScopeDigest } from './reliability-ci.ts'
+import {
+  assertArtifactDir,
+  buildCiSnapshot,
+  coverageScopeDigest,
+  type CiSnapshotInput,
+} from './reliability-ci.ts'
 import { recordOf } from './support/runtime.ts'
 
 const ROOT = process.cwd()
@@ -113,6 +118,7 @@ interface MutationSummary {
   readonly timeout: number
   readonly noCoverage: number
   readonly thresholds: { readonly break: number; readonly low: number; readonly high: number }
+  readonly scope?: string
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -311,6 +317,7 @@ function parseMutation(since: number): MutationSummary | null {
         low: num(thresholds['low'], 85),
         high: num(thresholds['high'], 95),
       },
+      scope: 'full',
     }
   } catch {
     return null
@@ -434,7 +441,7 @@ function gateListOf(snapshot: Record<string, unknown>): readonly GateRow[] {
 /** `--from-ci`：只映射已下载的 CI 工件，不执行任何命令。 */
 function reportFromCi(dir: string): void {
   assertArtifactDir(dir)
-  const built = buildCiSnapshot({ dir })
+  const built = buildCiSnapshot(ciInputFromArgs(dir))
   for (const warning of built.warnings) console.warn(`[reliability] 警告：${warning}`)
   const target = OUT ?? LATEST
   writeSnapshot(built.snapshot, target)
@@ -454,6 +461,36 @@ function reportFromCi(dir: string): void {
       (skipped.length > 0 ? `，未包含：${skipped.map((item) => item.label).join('、')}` : ''),
   )
   if (failed.length > 0) process.exitCode = 1
+}
+
+function ciInputFromArgs(dir: string): CiSnapshotInput {
+  const runAttempt = runAttemptFromArgs()
+  const runId = argValue('--run-id')
+  const workflow = argValue('--workflow')
+  const event = argValue('--event')
+  const conclusion = argValue('--conclusion')
+  const runUrl = argValue('--run-url')
+  const branch = argValue('--branch')
+  const head = argValue('--head')
+  return {
+    dir,
+    ...(runId === null ? {} : { runId }),
+    ...(workflow === null ? {} : { workflow }),
+    ...(runAttempt === undefined ? {} : { runAttempt }),
+    ...(event === null ? {} : { event }),
+    ...(conclusion === null ? {} : { conclusion }),
+    ...(runUrl === null ? {} : { runUrl }),
+    ...(branch === null ? {} : { branch }),
+    ...(head === null ? {} : { head }),
+  }
+}
+
+function runAttemptFromArgs(): number | undefined {
+  const raw = argValue('--run-attempt')
+  if (raw === null) return undefined
+  const attempt = Number(raw)
+  if (!Number.isInteger(attempt) || attempt <= 0) throw new Error('--run-attempt 需要正整数')
+  return attempt
 }
 
 interface StaticGates {

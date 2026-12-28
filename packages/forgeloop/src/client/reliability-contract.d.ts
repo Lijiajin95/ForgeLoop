@@ -188,6 +188,14 @@ declare namespace ReliabilityContract {
     readonly timeout: number
     readonly noCoverage: number
     readonly thresholds: { readonly break: number; readonly low: number; readonly high: number }
+    readonly scope?: string
+    readonly status?: string
+    readonly reason?: string
+    readonly denominator?: number
+    readonly timeoutMinutes?: number
+    readonly liveSurvivors?: number
+    readonly exemptedSurvivors?: number
+    readonly criticalSurvivors?: number
   }
 
   interface ReliabilityBudgets {
@@ -577,6 +585,8 @@ declare namespace ReliabilityContract {
     readonly conclusion: string
     readonly event: string
     readonly runUrl: string
+    readonly runAttempt?: number
+    readonly branch?: string
   }
 
   interface ReliabilitySnapshotEnvironment {
