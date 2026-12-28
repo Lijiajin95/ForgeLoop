@@ -366,4 +366,87 @@ describe('dogfood attribution regressions', () => {
     expect(result).toMatchObject({ kind: 'implementation_defect', requiresCodeChange: true })
     expect(result.evidence.join('；')).toContain('AssertionError: expected 2 to be 3')
   })
+
+  it('extracts a standalone FAIL region and truncates oversized failure evidence', () => {
+    const output = 'FAIL tests/long.test.ts > very long case\nAssertionError: ' + 'x'.repeat(600)
+    const result = classifyVerificationFailure({
+      blocking: [],
+      commandRuns: [run({ exitCode: 1, output })],
+    })
+    expect(result).toMatchObject({ kind: 'implementation_defect', requiresCodeChange: true })
+    expect(result.evidence[0]).toContain('FAIL tests/long.test.ts')
+    expect(result.evidence[0]?.length).toBeLessThan(430)
+  })
+
+  it('ignores a directory argument after a test flag and reads file filters separately', () => {
+    const skipped = classifyVerificationFailure({
+      blocking: [],
+      commandRuns: [
+        run({
+          argv: ['pnpm', 'run', 'test', '-t', 'tests/sub', 'tests/target.test.ts'],
+          exitCode: 1,
+          output: 'FAIL tests/other.test.ts > unrelated\nAssertionError: expected 1 to be 2',
+        }),
+      ],
+    })
+    expect(skipped).toMatchObject({ kind: 'test_error', requiresCodeChange: false })
+    expect(skipped.reasons.join('；')).toContain('tests/target.test.ts')
+  })
+
+  it('matches file filters inside directory targets with and without a trailing slash', () => {
+    for (const [target, file] of [
+      ['tests/sub', 'tests/sub/a.test.ts'],
+      ['tests/sub/', 'tests/sub/a.test.ts'],
+      ['tests/sub', 'packages/x/tests/sub/a.test.ts'],
+    ] as const) {
+      const result = classifyVerificationFailure({
+        blocking: [],
+        commandRuns: [
+          run({
+            argv: ['pnpm', 'run', 'test', target],
+            exitCode: 1,
+            output: `FAIL ${file} > case\nAssertionError: expected 1 to be 2`,
+          }),
+        ],
+      })
+      expect(result.kind, `${target} ${file}`).toBe('implementation_defect')
+    }
+    const unrelated = classifyVerificationFailure({
+      blocking: [],
+      commandRuns: [
+        run({
+          argv: ['pnpm', 'run', 'test', 'tests/sub'],
+          exitCode: 1,
+          output: 'FAIL tests/other.test.ts > case\nAssertionError: expected 1 to be 2',
+        }),
+      ],
+    })
+    expect(unrelated.kind).toBe('test_error')
+  })
+
+  it('treats a targeted run without listed failures as an ordinary failure', () => {
+    const result = classifyVerificationFailure({
+      blocking: [],
+      commandRuns: [
+        run({
+          argv: ['pnpm', 'run', 'test', 'tests/target.test.ts'],
+          exitCode: 1,
+          output: 'AssertionError: expected 1 to be 2',
+        }),
+      ],
+    })
+    expect(result.kind).toBe('implementation_defect')
+  })
+
+  it('stays undetermined when a no-exit command is mixed with an unexplained crash', () => {
+    const result = classifyVerificationFailure({
+      blocking: ['launch', 'crash'],
+      commandRuns: [
+        run({ label: 'launch', exitCode: null, output: 'spawn node ENOENT' }),
+        run({ label: 'crash', exitCode: 2, output: 'segment fault' }),
+      ],
+    })
+    expect(result).toMatchObject({ kind: 'undetermined', requiresCodeChange: false })
+    expect(result.evidence.join('；')).toContain('segment fault')
+  })
 })

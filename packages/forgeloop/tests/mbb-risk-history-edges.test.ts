@@ -228,3 +228,14 @@ it('does not infer a new or recurring incident from absent or incompatible histo
   expect(unknown.events.map((event) => event.state)).toEqual(['observed', 'unobserved'])
   expect(unknown.latest).toEqual({ new: 0, resolved: 0, reappeared: 0 })
 })
+
+it('ignores non-string expiry metadata and keeps the history readable', () => {
+  const frames = [
+    snapshot('a', null, [], { expiredCommit: 7 }),
+    snapshot('b', 'a', [], { productionChanged: 'invalid' }),
+  ]
+  expect(readRiskHistory(db.handle, 'legacy-metadata', frames)).toMatchObject({
+    counts: { observed: 0, incomparable: 0 },
+    events: [],
+  })
+})

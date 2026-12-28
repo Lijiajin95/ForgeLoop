@@ -220,8 +220,7 @@ function exitReason(
   )
 }
 
-function eventChanged(state: State, instance: Instance) {
-  if (state === 'persisting') return false
+function eventChanged(state: Exclude<State, 'persisting'>, instance: Instance) {
   if (state === 'resolved' || state === 'incomparable' || state === 'unobserved')
     return instance.state !== state
   return true

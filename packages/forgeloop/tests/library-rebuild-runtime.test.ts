@@ -28,7 +28,7 @@ import {
 import { parseLibraryEntry } from '../src/domain/library.js'
 import { loadTaxonomy, saveTaxonomy } from '../src/runtime/library-taxonomy.js'
 import type { RebuildMaterials } from '../src/runtime/library-extract.js'
-import { requireValue } from './support/runtime.js'
+import { recordOf, requireValue } from './support/runtime.js'
 import { asyncResult } from './support/runtime.js'
 
 const NOW = '2026-11-16T10:00:00.000Z'
@@ -1710,4 +1710,77 @@ it('finds both previous fingerprints from one run and leaves both unchanged on a
     unresolved: 0,
   })
   expect(texts()).toEqual(before)
+})
+
+it('drops ambiguous duplicate invalid candidates instead of guessing a repair index', async () => {
+  const good = candidateJson({ id: 'rules.ready' })
+  const bad = candidateJson({
+    id: 'rules.duplicate',
+    evidence: [
+      {
+        evidence_id: 'EV-67a46f1fd9b2',
+        kind: 'doc',
+        ref: 'docs/order.md',
+        locator: '取消规则',
+        time: '',
+        digest: 'sha256:8968cc9af11d9faf9c5cff57239cb184',
+        excerpt: '材料里不存在的摘录',
+      },
+    ],
+  })
+  const { service, calls, dir } = setup(() =>
+    asyncResult(() => completed(JSON.stringify({ candidates: [good, bad, { ...bad }] }))),
+  )
+  const { runId } = await service.start({ by: 'operator', source: 'test' })
+  await service.whenIdle()
+  expect(calls).toHaveLength(1)
+  expect(service.status(runId)).toMatchObject({ status: 'done', published: 1 })
+  expect(loadLibrary(dir).entries.map((entry) => entry.entry.id)).toEqual(['rules.ready'])
+})
+
+it('refuses to invent a cached correction receipt after resuming a batch that still needs correction', async () => {
+  const missing = candidateJson({ topics: undefined })
+  const { service, store, calls, dir } = setup(() => asyncResult(() => failed('offline')))
+  await service.start({ by: 'operator', source: 'test' })
+  await service.whenIdle()
+  const prompt = calls[0]?.prompt
+  if (prompt === undefined) throw new Error('missing rebuild prompt')
+  const key = createHash('sha256')
+    .update(JSON.stringify([dir, prompt, 1]))
+    .digest('hex')
+  store.save({
+    ...doneRun(),
+    runId: 'lrb-cached',
+    status: 'running',
+    stage: 'synthesize',
+    reportPath: '',
+    batchesDone: 0,
+    error: '',
+    finishedAt: '',
+  })
+  store.saveCheckpoint(
+    'p',
+    'lrb-cached',
+    JSON.stringify({
+      completedEvidence: [],
+      responses: { [key]: JSON.stringify({ candidates: [missing] }) },
+      pending: '',
+    }),
+  )
+  store.update('lrb-cached', { status: 'failed', error: 'interrupted' })
+  calls.length = 0
+  const next = await service.start({
+    by: 'test',
+    source: 'test',
+    resumeFrom: 'lrb-cached',
+  })
+  await service.whenIdle()
+  expect(calls).toEqual([])
+  const row = requireValue(service.status(next.runId))
+  expect(row.status).toBe('failed')
+  const report = recordOf(
+    JSON.parse(readFileSync(join(row.reportPath, 'run.json'), 'utf8')),
+    'run report',
+  )
+  expect(String(report['errors'])).toContain('缺少可核验的补正回执')
 })

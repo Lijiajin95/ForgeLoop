@@ -143,6 +143,36 @@ describe('P1 observed risk transitions', () => {
       activeCommits: 3,
     })
   })
+})
+
+describe('P1 risk history evidence', () => {
+  it('keeps unknown kinds, inactive first appearances and invalid status transitions incomparable', () => {
+    const unknownKind = riskHistory([
+      { ...point('a', null, sample('new')), evaluated: ['god-module', 'unknown-kind'] },
+      {
+        ...point('b', 'a', { ...sample('persisting'), kind: 'unknown-kind' }),
+        evaluated: ['god-module', 'unknown-kind'],
+      },
+    ])
+    expect(unknownKind.events.map((event) => event.state)).toEqual(['observed'])
+    expect(unknownKind.instances[0]).toMatchObject({ last: 'b', state: 'persisting' })
+    expect(riskHistory([point('a', null, sample('resolved'))]).events[0]?.state).toBe(
+      'incomparable',
+    )
+    for (const next of [
+      point('b', 'wrong-parent', sample('new')),
+      point('b', 'a', { ...sample('new'), identified: false }),
+      point('b', 'a', sample('persisting')),
+    ]) {
+      expect(riskHistory([point('a', null), next]).events.at(-1)?.state).toBe('incomparable')
+    }
+    expect(
+      riskHistory([
+        point('a', null, sample('new')),
+        point('b', 'a', sample('incomparable')),
+      ]).events.at(-1)?.state,
+    ).toBe('incomparable')
+  })
   it('reads only the selected first-parent line and rejects a disappearance after a file deletion', () => {
     const db = Database.open(':memory:')
     try {
@@ -244,6 +274,7 @@ describe('P1 observed risk transitions', () => {
             committedAt: timestamp,
             algorithmVersion: 'v1',
             riskAlgorithm: { id: 'risks', version: '1' },
+            riskNew: 0,
             riskSummary: {
               summary: { active: status === 'resolved' ? 0 : 1 },
               assessments: [{ kind: 'god-module', evaluated: true }],
@@ -267,6 +298,80 @@ describe('P1 observed risk transitions', () => {
       const view = architectureP1View(repo, 'p', 'b')
       expect(view?.riskHistory).toBeDefined()
       expect(view?.riskHistory?.events).toHaveLength(2)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('maps worsening history to persisting and counts multiple new risks per commit', () => {
+    const db = Database.open(':memory:')
+    try {
+      const repo = new Repository(db)
+      const store = repo.architectureP1
+      const timestamp = '2026-12-21T12:00:00.000Z'
+      const risks = [
+        { id: 'god-module::src/a.ts', object: 'src/a.ts', sloc: 800 },
+        { id: 'god-module::src/b.ts', object: 'src/b.ts', sloc: 1000 },
+      ]
+      for (const frame of [
+        { commit: 'a', parent: null, status: '', active: 0, offset: 0 },
+        { commit: 'b', parent: 'a', status: 'new', active: 2, offset: 0 },
+        { commit: 'c', parent: 'b', status: 'persisting', active: 2, offset: 100 },
+      ]) {
+        store.replaceSnapshot({
+          project: 'p',
+          commit: frame.commit,
+          algorithmVersion: 'v1',
+          generatedAt: timestamp,
+          payload: {
+            parent: frame.parent,
+            commit: frame.commit,
+            committedAt: timestamp,
+            algorithmVersion: 'v1',
+            riskAlgorithm: { id: 'risks', version: '1' },
+            riskNew: 0,
+            riskSummary: {
+              summary: { active: frame.active },
+              assessments: [{ kind: 'god-module', evaluated: true }],
+            },
+          },
+        })
+        if (frame.status === '') continue
+        for (const risk of risks) {
+          const value = {
+            id: risk.id,
+            kind: 'god-module',
+            object: risk.object,
+            status: frame.status,
+            thresholds: { sloc: 800 },
+            evidence: { sloc: risk.sloc + frame.offset },
+            files: [risk.object],
+          }
+          db.handle
+            .prepare(
+              `INSERT INTO architecture_risk_instances(project,commit_sha,finding_id,kind,detection_object,status,classification,observed_at,payload_json)
+               VALUES ('p',?,?,?,?,?,'candidate-risk',?,?)`,
+            )
+            .run(
+              frame.commit,
+              value.id,
+              value.kind,
+              value.object,
+              frame.status,
+              timestamp,
+              JSON.stringify(value),
+            )
+        }
+      }
+      const view = architectureP1View(repo, 'p', 'c')
+      expect(view?.riskHistory?.events.map((event) => event.state)).toEqual([
+        'new',
+        'new',
+        'worsening',
+        'worsening',
+      ])
+      expect(view?.risks.map((risk) => risk.status)).toEqual(['persisting', 'persisting'])
+      expect(view?.series.map((point) => point.riskNew)).toEqual([null, 2, 0])
     } finally {
       db.close()
     }

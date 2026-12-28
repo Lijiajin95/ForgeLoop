@@ -228,4 +228,58 @@ describe('verification command argument filters', () => {
     const issues = validateRequirementVerificationPlan(ANALYSIS, plan)
     expect(issues.some((issue) => issue.includes('targeted') && issue.includes('--'))).toBe(true)
   })
+
+  it('checks direct vitest invocations and flag-scoped filters after --', () => {
+    const argv = (name: string) => [
+      'pnpm',
+      '--filter',
+      'forgeloop-dsh',
+      'run',
+      'test',
+      '--',
+      ...name.split(' '),
+    ]
+    const labels = ['vitest-direct', 'flag-file', 'flag-dir-then-file', 'file-then-flag']
+    const plan: VerificationPlan = {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: '执行定向测试',
+          required: true,
+          checks: [
+            {
+              label: 'vitest-direct',
+              argv: ['vitest', 'run', '--', 'tests/a.test.ts'],
+              expectedOutput: '',
+              expectFailure: false,
+            },
+            {
+              label: 'flag-file',
+              argv: argv('-t tests/b.test.ts'),
+              expectedOutput: '',
+              expectFailure: false,
+            },
+            {
+              label: 'flag-dir-then-file',
+              argv: argv('-t tests/not-file tests/c.test.ts'),
+              expectedOutput: '',
+              expectFailure: false,
+            },
+            {
+              label: 'file-then-flag',
+              argv: argv('tests/a.test.ts -t tests/d.test.ts'),
+              expectedOutput: '',
+              expectFailure: false,
+            },
+          ],
+        },
+      ],
+    }
+    const issues = verificationArgFilterIssues(plan)
+    expect(issues).toHaveLength(labels.length)
+    for (const [index, label] of labels.entries()) {
+      expect(issues[index]).toContain(label)
+    }
+  })
 })

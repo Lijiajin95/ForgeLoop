@@ -254,7 +254,7 @@ function reliabilitySection(props: {
 function reliabilityTableCellProps(row: ReliabilityTableRow, index: number, keyed: boolean) {
   const span = row.spans?.[index]
   if (span === undefined) return keyed ? { key: index } : null
-  return keyed ? { key: index, colSpan: span } : { colSpan: span }
+  return { key: index, colSpan: span }
 }
 
 function reliabilityTable(props: {

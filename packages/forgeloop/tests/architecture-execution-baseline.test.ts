@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +12,7 @@ import { Repository } from '../src/records/repository.js'
 import { captureExecutionBaseline } from '../src/runtime/architecture-execution-baseline.js'
 import { exportCandidate } from '../src/runtime/integration.js'
 import { prepareSnapshotWorkspace } from '../src/runtime/workspace.js'
+import { recordOf } from './support/runtime.js'
 
 let root: string
 let source: string
@@ -227,4 +229,60 @@ it('does not publish a partial graph after an unresolved import', async () => {
   expect(read()).toMatchObject([
     { status: 'unavailable', reason: 'incomplete-graph', propagationCost: null },
   ])
+})
+
+it('reports malformed baseline payloads and graphs as unavailable', async () => {
+  const input = await fixture()
+  await captureExecutionBaseline(input)
+  const row = db.handle
+    .prepare(
+      "SELECT payload_json, measured_at FROM architecture_execution_baselines WHERE project='example' AND req_id='r'",
+    )
+    .get()
+  const original = String(row?.['payload_json'])
+  const measuredAt = String(row?.['measured_at'])
+  const update = (payload: string) => {
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'example',
+          'r',
+          1,
+          1,
+          input.baselineCommit,
+          input.snapshotCommit,
+          measuredAt,
+          payload,
+        ]),
+      )
+      .digest('hex')
+    db.handle
+      .prepare(
+        "UPDATE architecture_execution_baselines SET payload_json=?, digest=? WHERE project='example' AND req_id='r'",
+      )
+      .run(payload, digest)
+  }
+  update('[]')
+  expect(read()).toMatchObject([{ status: 'unavailable', reason: 'invalid-baseline-graph' }])
+  const base = recordOf(JSON.parse(original), 'baseline payload')
+  for (const graph of [
+    [],
+    'invalid',
+    [{ path: 'a.ts', dependsOn: 'bad' }],
+    [{ path: 'a.ts', dependsOn: ['missing.ts'] }],
+  ]) {
+    update(JSON.stringify({ ...base, graph }))
+    expect(read()?.[0]).toMatchObject({
+      status: 'unavailable',
+      reason: 'invalid-baseline-graph',
+      propagationCost: null,
+    })
+  }
+})
+
+it('still projects delivery costs when candidate links are not stored', async () => {
+  const input = await fixture()
+  await captureExecutionBaseline(input)
+  db.handle.exec('DROP TABLE requirement_task_candidate_links')
+  expect(read()).toMatchObject([{ status: 'measured', propagationCost: 0.75 }])
 })

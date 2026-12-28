@@ -137,4 +137,56 @@ describe('analysis queue recovery', () => {
       { requirementId: 'legacy', enqueuedAt: now },
     ])
   })
+
+  it('reschedules a versionless legacy requirement at intake time', () => {
+    runtime.coordinatorOwner = false
+    const current = submit('legacy-revised')
+    const legacy = { ...current, versions: [] }
+    expect(
+      runtime.analysisQueue.revised(legacy, {
+        analyze: true,
+        source: current.source,
+      }),
+    ).toContain('已入队')
+    expect(runtime.requirementQueue.pending()).toMatchObject([
+      { requirementId: 'legacy-revised', enqueuedAt: now },
+    ])
+  })
+
+  it('enqueues a multi-version requirement once through accepted', () => {
+    runtime.coordinatorOwner = false
+    const current = submit('multi-version')
+    const first = current.versions[0]
+    if (first === undefined) throw new Error('fixture requirement has no version')
+    const multi = { ...current, versions: [first, { ...first, version: 2 }] }
+    expect(
+      runtime.analysisQueue.accepted(multi, {
+        created: true,
+        analyze: true,
+        source: current.source,
+      }),
+    ).toContain('已入队')
+    expect(runtime.requirementQueue.pending()).toMatchObject([
+      { requirementId: 'multi-version', enqueuedAt: now },
+    ])
+  })
+
+  it('drops a pending queued analysis after the requirement is stopped', () => {
+    runtime.coordinatorOwner = false
+    const current = submit('stopped-queued')
+    runtime.analysisQueue.accepted(current, {
+      created: true,
+      analyze: true,
+      source: current.source,
+    })
+    runtime.repo.recordStop({
+      requirementId: current.reqId,
+      requestedBy: 'owner',
+      reason: '暂停处理',
+      requestedAt: now,
+    })
+    runtime.coordinatorOwner = true
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    expect(runtime.requirementQueue.pending()).toEqual([])
+  })
 })

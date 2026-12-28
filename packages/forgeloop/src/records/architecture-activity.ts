@@ -62,9 +62,8 @@ export function architectureActivity(
   project: string,
   range: { from: string | null; to: string },
 ) {
-  return (
-    db
-      .prepare('SELECT ' + totals)
-      .get({ '?1': range.from ?? '0001-01-01T00:00:00Z', '?2': range.to, '?3': project }) ?? {}
-  )
+  return db
+    .prepare('SELECT ' + totals)
+    .all({ '?1': range.from ?? '0001-01-01T00:00:00Z', '?2': range.to, '?3': project })
+    .reduce<Record<string, unknown>>((_result, row) => row, {})
 }

@@ -182,10 +182,9 @@ function registerBoardRoute(
 }
 
 function workspaceIdentityOf(
-  value: AnyRecord | undefined,
+  value: AnyRecord,
   resolvedPath?: string,
 ): WorkspaceIdentity | undefined {
-  if (!value) return undefined
   const id = typeof value['id'] === 'string' ? value['id'] : ''
   const path =
     typeof resolvedPath === 'string' && resolvedPath !== ''

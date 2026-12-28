@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ArchitectureDelivery } from '../src/client/parts/architecture-delivery'
+import { commitAlerts } from '../src/client/parts/architecture-alerts'
 import {
   ArchitectureHistory,
   architectureEn,
@@ -229,6 +230,12 @@ describe('Delivery costs by intake window', () => {
           status: 'unavailable',
           reason: 'baseline-not-captured',
         },
+        {
+          planVersion: 5,
+          requirementVersion: 1,
+          status: 'unavailable',
+          reason: 'custom-baseline-reason',
+        },
       ]
       const read = vi.fn<Reader['read']>().mockResolvedValue({
         items: [{ id: 'REQ-5', status: 'delivered', createdAt: at, baselines }],
@@ -252,6 +259,7 @@ describe('Delivery costs by intake window', () => {
       )
       expect(text).toContain(t === zh ? '缺少 Git 源码树' : 'Git tree missing')
       expect(text).toContain(t === zh ? '历史记录未采集基线' : 'No baseline in archive')
+      expect(text).toContain('custom-baseline-reason')
       expect(text).not.toContain('PC 0.00%')
       expect(text).not.toContain(first)
       expect(
@@ -1067,6 +1075,93 @@ describe('Risk deltas for the selected commit', () => {
   )
 })
 
+describe('Architecture label edge cases', () => {
+  it('labels tiny changes and omits a missing commit identity', () => {
+    const alerts: ReliabilityContract.ArchitectureAlerts = {
+      comparable: true,
+      added: 0,
+      worsened: 1,
+      reappeared: 0,
+      resolved: 0,
+      incomparable: 0,
+      items: [
+        {
+          id: 'tiny',
+          kind: 'god-module',
+          object: 'src/a.ts',
+          state: 'worsening',
+          changes: [{ key: 'sloc', before: 1000, after: 1000.01 }],
+        },
+      ],
+    }
+    const view = mount(() => commitAlerts(alerts, null, false))
+    expect(view.text).toContain('+<0.01%')
+    const code = view.find('code', '')
+    expect(code.props['title']).toBeUndefined()
+  })
+
+  it.each([en, zh])('labels present/incomparable risks and scoped summaries (%#)', (t) => {
+    const isZh = t === zh
+    const base = detail()
+    const firstRisk = base.risks[0]
+    const secondRisk = base.risks[1]
+    if (firstRisk === undefined || secondRisk === undefined) throw new Error('missing risks')
+    const view = mount(() =>
+      ArchitectureP1Section({
+        t,
+        selected: last,
+        view: {
+          ...base,
+          riskSummary: {
+            evidenceVersion: 'typescript-guards-and-declared-relationships-v1',
+            summary: { active: 2, persisting: 1, unobserved: 1 },
+            statuses: { observed: 1, incomparable: 1 },
+            assessments: [{ kind: 'god-module', evaluated: false, reason: '' }],
+          },
+          risks: [
+            { ...firstRisk, id: 'risk-observed', status: 'observed' },
+            { ...secondRisk, id: 'risk-incomparable', status: 'incomparable' },
+          ],
+        },
+      }),
+    )
+    const lifecycle = view.attr('data-p1-risk-lifecycle', 'true').text
+    expect(lifecycle).toContain(
+      isZh ? '静态分支按命名函数内的具体异常类型' : 'Static checks count specific error handling',
+    )
+    expect(lifecycle).toContain(isZh ? '起点已见 × 1' : 'Present at start × 1')
+    expect(lifecycle).toContain(isZh ? '不可比 × 1' : 'Incomparable × 1')
+    expect(view.attr('data-p1-risk', 'risk-observed').text).toContain(
+      isZh ? '起点已见' : 'Present at start',
+    )
+    expect(view.attr('data-p1-risk', 'risk-incomparable').text).toContain(
+      isZh ? '不可比' : 'Incomparable',
+    )
+  })
+
+  it('hides semantic review controls when a legacy view has no candidate list', async () => {
+    const snapshot = detail()
+    const semantic = snapshot.semantic
+    if (semantic === null) throw new Error('missing semantic view')
+    const read = vi.fn<Reader['read']>().mockResolvedValue({
+      ...snapshot,
+      semantic: { ...semantic, candidates: undefined },
+    })
+    const view = mount(() =>
+      ArchitectureP1Section({
+        t: en,
+        selected: last,
+        reader: withReader(read),
+        revision: '1',
+      }),
+    )
+    await view.advance()
+    expect(
+      view.elements.some((element) => element.props['data-semantic-review'] !== undefined),
+    ).toBe(false)
+  })
+})
+
 describe('Verification costs and event counts', () => {
   const governance = {
     requirements: 4,
@@ -1142,6 +1237,13 @@ describe('Verification costs and event counts', () => {
     const empty = await display(zh, { governance: { ...governance, requirements: 0 }, events })
     expect(empty.attr('data-architecture-governance', true).text).toContain('没有产生候选的需求')
     expect(empty.attr('data-architecture-governance', true).text).not.toContain('2.3 s')
+    const emptyEn = await display(en, {
+      governance: { ...governance, requirements: 0 },
+      events,
+    })
+    expect(emptyEn.attr('data-architecture-governance', true).text).toContain(
+      'No requirements received in this window produced candidates',
+    )
     expect(empty.attr('data-architecture-events', true).text).toContain('验证 9')
   })
 })
@@ -1188,7 +1290,7 @@ describe('Risk history drill-down', () => {
         instances: [active, missing],
         events: [
           { ...changed, commit: first, state: 'observed', changes: [] },
-          { ...changed, commit: last },
+          { ...changed, commit: last, reason: 'custom-risk-reason' },
           { ...changed, commit: head, state: 'future-state', changes: [] },
         ],
       }
@@ -1216,6 +1318,7 @@ describe('Risk history drill-down', () => {
       expect(firstRow).toContain(cn ? '复发 1' : 'Recurrences 1')
       expect(firstRow).toContain('sloc 100 → 250')
       expect(firstRow).toContain('cccccccc · future-state')
+      expect(firstRow).toContain('custom-risk-reason')
       expect(firstRow).not.toContain(first)
       const search = () =>
         view.attr('aria-label', cn ? '按风险、文件或函数搜索' : 'Search risks, files or functions')

@@ -858,13 +858,17 @@ const PACKAGE_RUNNERS = new Set(['pnpm', 'npm', 'yarn', 'bun', 'npx', 'corepack'
 function isTestScriptInvocation(argv: readonly string[]): boolean {
   if (
     argv.some((arg) => {
-      const base = arg.split(/[\\/]/).at(-1) ?? arg
+      const base = arg.replace(/^.*[\\/]/u, '')
       return base === 'vitest' || /^vitest(?:\.[cm]?js)?$/u.test(base)
     })
   ) {
     return true
   }
-  const executable = (argv[0]?.split(/[\\/]/).at(-1) ?? '').replace(/\.(?:cmd|exe)$/u, '')
+  const executable = argv
+    .slice(0, 1)
+    .join('')
+    .replace(/^.*[\\/]/u, '')
+    .replace(/\.(?:cmd|exe)$/u, '')
   return (
     PACKAGE_RUNNERS.has(executable) &&
     argv.some((arg) => arg === 'test' || /^test(?::|-)/u.test(arg))
@@ -874,14 +878,21 @@ function isTestScriptInvocation(argv: readonly string[]): boolean {
 function testFilterArguments(argv: readonly string[]): string[] {
   const separator = argv.indexOf('--')
   if (separator === -1 || !isTestScriptInvocation(argv.slice(0, separator))) return []
-  return argv.slice(separator + 1).filter((arg, offset) => {
-    if (arg.startsWith('-')) return false
-    const previous = argv[separator + offset]
-    if (previous !== undefined && previous !== '--' && previous.startsWith('-')) {
-      return TEST_FILE_FILTER.test(arg)
+  const selected: string[] = []
+  let previous = '--'
+  for (const arg of argv.slice(separator + 1)) {
+    if (!arg.startsWith('-')) {
+      const flagScoped = previous !== '--' && previous.startsWith('-')
+      if (
+        flagScoped
+          ? TEST_FILE_FILTER.test(arg)
+          : TEST_FILE_FILTER.test(arg) || /(?:^|\/)tests?\//u.test(arg)
+      )
+        selected.push(arg)
     }
-    return TEST_FILE_FILTER.test(arg) || /(?:^|\/)tests?\//u.test(arg)
-  })
+    previous = arg
+  }
+  return selected
 }
 
 export function verificationArgFilterIssues(plan: VerificationPlan): string[] {

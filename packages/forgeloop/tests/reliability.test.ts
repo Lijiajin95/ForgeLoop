@@ -509,7 +509,7 @@ describe('snapshot parsing', () => {
           scope: 'controlled',
           status: 'PASS',
           reason: '受控范围有效变异得分达到 break，关键不变量无存活变异。',
-          denominator: null,
+          denominator: 946,
           timeoutMinutes: 140,
           liveSurvivors: 0,
           exemptedSurvivors: 25,
@@ -527,11 +527,37 @@ describe('snapshot parsing', () => {
       scope: 'controlled',
       status: 'PASS',
       reason: '受控范围有效变异得分达到 break，关键不变量无存活变异。',
+      denominator: 946,
       timeoutMinutes: 140,
       liveSurvivors: 0,
       exemptedSurvivors: 25,
       criticalSurvivors: 0,
     })
+  })
+
+  it('drops null optional mutation metrics and rejects invalid optional numbers', () => {
+    const base = recordOf(snapshot().mutation, 'mutation')
+    const parsed = parseReliabilitySnapshot(
+      snapshot({
+        mutation: {
+          ...base,
+          denominator: null,
+          timeoutMinutes: null,
+          liveSurvivors: null,
+          exemptedSurvivors: null,
+          criticalSurvivors: null,
+        },
+      }),
+    )
+    expect(parsed.mutation).toEqual(base)
+    expect(() =>
+      parseReliabilitySnapshot(snapshot({ mutation: { ...base, denominator: 'invalid' } })),
+    ).toThrow('mutation.denominator')
+    expect(() =>
+      parseReliabilitySnapshot(
+        snapshot({ mutation: { ...base, timeoutMinutes: Number.POSITIVE_INFINITY } }),
+      ),
+    ).toThrow('mutation.timeoutMinutes')
   })
 
   it('rejects empty strings and non-finite numbers in snapshot fields', () => {

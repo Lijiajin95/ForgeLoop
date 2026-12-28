@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { asRecord } from '../domain/json.js'
+import { asRecord, parseJsonObject } from '../domain/json.js'
 import {
   riskHistory,
   type RiskSample,
@@ -61,7 +61,7 @@ function frameOf(snapshot: Snapshot, samples: RiskSample[]): RiskFrame {
 
 function observationObject(value: unknown) {
   if (typeof value !== 'string' || !value.startsWith('{')) return {}
-  return asRecord(JSON.parse(value)) ?? {}
+  return parseJsonObject(value)
 }
 
 function observationPaths(value: unknown): unknown {

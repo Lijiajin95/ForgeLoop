@@ -535,12 +535,10 @@ function useQueueFeed(read: Reader, active: boolean, auto: boolean, queueNonce: 
   const [state, setState] = ReactRuntime.useState<QueueStateView>(idlePanel())
   const request = useLatestRead()
   const pages = ReactRuntime.useRef({ count: QUEUE_PAGE_SIZE, appending: false })
-  const load = (offset = 0) => {
+  const load = (offset = 0, existing: readonly IssueView[] = []) => {
     pages.current.appending = offset > 0
     const count = offset ? QUEUE_PAGE_SIZE : pages.current.count
-    const items = new Map(
-      (offset ? (state.data?.items ?? []) : []).map((item) => [item.issueId, item]),
-    )
+    const items = new Map(existing.map((item) => [item.issueId, item]))
     return request(
       async (signal) => {
         const readPage = (start: number, size: number) =>
@@ -586,8 +584,10 @@ function useQueueFeed(read: Reader, active: boolean, auto: boolean, queueNonce: 
     }
   }, [active, priority, queueNonce, auto])
   const loadMore = () => {
-    const offset = state.data?.nextOffset
+    const data = state.data
+    const offset = data?.nextOffset
     if (
+      data === null ||
       offset == null ||
       pages.current.appending ||
       state.phase === 'loading' ||
@@ -595,7 +595,7 @@ function useQueueFeed(read: Reader, active: boolean, auto: boolean, queueNonce: 
     )
       return
     setState((previous) => ({ ...previous, phase: 'loading' }))
-    load(offset)
+    load(offset, data.items)
   }
   const filter = (value: string) => {
     if (value === priority) return
@@ -1128,15 +1128,14 @@ function renderRequirementList(c: BoardController) {
   )
 }
 
-function renderRequirementPicker(c: BoardController) {
-  const current = c.derived.currentRequirement
-  const actions = current?.actions ?? []
+function renderRequirementPicker(c: BoardController, current: RequirementView) {
+  const actions = current.actions ?? []
   return h(
     'div',
     { className: 'flb-reqpick' },
 
     renderRequirementDetailButton(current, c.navigation.openRequirementDetail),
-    current && actions.some((action) => STAGE_ACTIONS.has(action))
+    actions.some((action) => STAGE_ACTIONS.has(action))
       ? h(
           'div',
           { className: 'flb-stage-next' },
@@ -1191,9 +1190,7 @@ function renderRequirementSelect(
   )
 }
 
-function renderRequirementGateStatus(current: RequirementView | null) {
-  if (!current) return null
-  if (!showsLegacyGateWarnings(current.status)) return null
+function renderRequirementGateStatus(current: RequirementView) {
   return h(
     Chip,
     { tone: REQUIREMENT_TONES[current.status] ?? 'idle' },
@@ -1201,29 +1198,27 @@ function renderRequirementGateStatus(current: RequirementView | null) {
   )
 }
 
-function renderRequirementFocus(current: RequirementView | null) {
-  const focus =
-    current && showsLegacyGateWarnings(current.status) ? requirementFocus(t, current) : null
+function renderRequirementFocus(current: RequirementView) {
+  const focus = showsLegacyGateWarnings(current.status) ? requirementFocus(t, current) : null
   if (!focus) return null
   return h('span', { className: 'flb-focus', 'data-tone': focus.tone }, focus.text)
 }
 
 function renderRequirementDetailButton(
-  current: RequirementView | null,
+  current: RequirementView,
   openRequirementDetail: (reqId: string) => void,
 ) {
-  if (!current) return null
   return simpleButton('flb-link-button', `${t('selector.detail')} ›`, () => {
     openRequirementDetail(current.reqId)
   })
 }
 
 function renderRequirementExtraActions(
-  current: RequirementView | null,
+  current: RequirementView,
   busy: string,
   runAction: (requirement: RequirementView, endpoint: string) => void,
 ) {
-  if (!current || !Array.isArray(current.actions)) return null
+  if (!Array.isArray(current.actions)) return null
   if (!current.actions.some((action: string) => !STAGE_ACTIONS.has(action))) return null
   return h(
     'details',
@@ -1313,6 +1308,7 @@ function renderReliabilityWindowBar(windowKey: string, setWindowKey: (value: str
 
 function renderPageBody(c: BoardController) {
   const board = c.board
+  const current = c.derived.currentRequirement
   return h(
     'div',
     { className: 'flb-body' },
@@ -1324,14 +1320,12 @@ function renderPageBody(c: BoardController) {
           simpleButton('flb-card-action', t('page.retry'), c.load),
         )
       : null,
-    c.filters.view === 'hierarchy' &&
-      c.filters.mode === 'requirement' &&
-      c.derived.currentRequirement
+    c.filters.view === 'hierarchy' && c.filters.mode === 'requirement' && current
       ? h(
           'div',
           { className: 'flb-current' },
-          renderBrief(c, c.derived.currentRequirement),
-          renderRequirementPicker(c),
+          renderBrief(c, current),
+          renderRequirementPicker(c, current),
         )
       : null,
     renderBodyContent(c),

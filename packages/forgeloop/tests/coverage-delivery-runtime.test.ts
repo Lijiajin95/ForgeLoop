@@ -164,7 +164,12 @@ it('withdraws a staged candidate after a late stop and leaves the target intact'
 })
 const now = '2026-12-01T00:00:00.000Z'
 const runtimes: ForgeLoopRuntime[] = []
-function pipelineCase(text: string, allowCodeCommit = true, activeRoots: string[] = []) {
+function pipelineCase(
+  text: string,
+  allowCodeCommit = true,
+  activeRoots: string[] = [],
+  devPrecheckCommand: string[] = [],
+) {
   const { projectPath, candidateBaseline } = fixture()
   const runtime = new ForgeLoopRuntime({
     ctx: {},
@@ -174,6 +179,7 @@ function pipelineCase(text: string, allowCodeCommit = true, activeRoots: string[
       recordsRoot: temp(),
       agent: { timeoutSeconds: 10 },
       activeRoots,
+      devPrecheckCommand,
       autonomy: {
         allowCodeCommit,
         commitCheckCommand: [process.execPath, '-e', 'process.exit(0)'],
@@ -220,6 +226,7 @@ function pipelineCase(text: string, allowCodeCommit = true, activeRoots: string[
   const advance = runtime['advancePipeline']
   return {
     advance,
+    runtime,
     repo,
     requirement,
     reqId,
@@ -234,6 +241,26 @@ function pipelineCase(text: string, allowCodeCommit = true, activeRoots: string[
     },
   }
 }
+
+function repairSession(workspace: string): AgentSession {
+  return {
+    sessionId: 'repair',
+    close: () => Promise.resolve(),
+    send: ({ transcriptPath }) => {
+      writeFileSync(join(workspace, 'source.txt'), 'fixed')
+      return Promise.resolve({
+        status: 'completed',
+        sessionId: 'repair',
+        text: '',
+        reason: '',
+        transcriptPath,
+        durationMs: 10,
+        toolCalls: [],
+      })
+    },
+  }
+}
+
 it('retains unknown task evidence and records re-verification without inventing a new candidate', async () => {
   const { advance, repo, input } = pipelineCase('Update source')
   repo.recordTaskArtifact({
@@ -490,4 +517,77 @@ it('distinguishes an absent full suite from a configured command with blank sepa
   expect(() =>
     parseTaskPlanDraft(task, { ...taskContext, fullSuiteCommand: [' pnpm ', ' ', ' test '] }),
   ).toThrow(/check-source.*提交门全量命令/u)
+})
+
+it('does not checkpoint a repair when a configured precheck changes the workspace', async () => {
+  const { advance, requirement, input } = pipelineCase(
+    '允许修改的文件（仅限）：\n- source.txt',
+    true,
+    [],
+    [
+      process.execPath,
+      '-e',
+      "require('node:fs').writeFileSync('source.txt','drifted during precheck')",
+    ],
+  )
+  const outcome = await advance.repairCandidate({
+    ...input,
+    requirement,
+    blocking: ['target failed'],
+    session: repairSession(input.workspace),
+    signal: new AbortController().signal,
+    candidate: { candidateSha256: 'b'.repeat(64) },
+    round: 1,
+  })
+  expect(outcome).toEqual({
+    ok: false,
+    reason: '预检期间修复内容发生变化，已保留现场，未提交',
+  })
+  expect(readFileSync(join(input.workspace, 'source.txt'), 'utf8')).toBe('drifted during precheck')
+  expect(git(input.workspace, 'rev-parse', 'HEAD').trim()).toBe(input.baselineCommit)
+})
+
+it('stops a repair when stop arrives after preparation or when the check reports a stop', async () => {
+  const first = pipelineCase('允许修改的文件（仅限）：\n- source.txt')
+  vi.spyOn(first.runtime['executionDev'], 'checkRepair').mockImplementationOnce(() => {
+    first.repo.recordStop({
+      requirementId: 'r1',
+      requestedBy: 'owner',
+      reason: '暂停修复',
+      requestedAt: now,
+    })
+    return Promise.resolve(null)
+  })
+  const stoppedAfter = await first.advance.repairCandidate({
+    ...first.input,
+    requirement: first.requirement,
+    blocking: ['target failed'],
+    session: repairSession(first.input.workspace),
+    signal: new AbortController().signal,
+    candidate: { candidateSha256: 'b'.repeat(64) },
+    round: 1,
+  })
+  expect(stoppedAfter.ok).toBe(false)
+  expect(stoppedAfter.ok ? '' : stoppedAfter.reason).toContain('已收到停止请求')
+
+  const second = pipelineCase('允许修改的文件（仅限）：\n- source.txt')
+  vi.spyOn(second.runtime['executionDev'], 'checkRepair').mockResolvedValueOnce({
+    stop: true,
+    failure: '预检期间修复内容发生变化，已保留现场，未提交',
+    retry: '',
+  })
+  const stoppedDuring = await second.advance.repairCandidate({
+    ...second.input,
+    requirement: second.requirement,
+    blocking: ['target failed'],
+    session: repairSession(second.input.workspace),
+    signal: new AbortController().signal,
+    candidate: { candidateSha256: 'b'.repeat(64) },
+    round: 1,
+  })
+  expect(stoppedDuring).toEqual({
+    ok: false,
+    reason: '预检期间修复内容发生变化，已保留现场，未提交',
+  })
+  expect(git(second.input.workspace, 'rev-parse', 'HEAD').trim()).toBe(second.input.baselineCommit)
 })

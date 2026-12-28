@@ -66,19 +66,20 @@ function medianOf(sorted: readonly number[]): number | null {
   if (count === 0) return null
   const middle = Math.floor(count / 2)
   if (count % 2 === 1) {
-    const value = sorted[middle]
-    return value === undefined ? null : value
+    return sorted.reduce((selected, value, index) => (index === middle ? value : selected), 0)
   }
-  const low = sorted[middle - 1]
-  const high = sorted[middle]
-  return low === undefined || high === undefined ? null : (low + high) / 2
+  return sorted.reduce(
+    (selected, value, index) =>
+      index === middle - 1 || index === middle ? selected + value / 2 : selected,
+    0,
+  )
 }
 
 function p90Of(sorted: readonly number[]): number | null {
   const count = sorted.length
   if (count === 0) return null
-  const value = sorted[Math.ceil((count * 9) / 10) - 1]
-  return value === undefined ? null : value
+  const target = Math.ceil((count * 9) / 10) - 1
+  return sorted.reduce((selected, value, index) => (index === target ? value : selected), 0)
 }
 
 export function governanceCost(items: readonly CostItem[]): GovernanceCost {

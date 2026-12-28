@@ -354,3 +354,13 @@ it('does not schedule unsupported repositories and stops its timer cleanly', asy
   expect(state()).toBeUndefined()
   await watcher.stop()
 })
+
+it('does not reuse a collected point after the mainline moves beyond the synced head', async () => {
+  const [, , tip] = setup()
+  await sync(tip)
+  const moved = commit('four', 'export const four=4')
+  const result = await evaluateArchitecture(repo, config(), tip)
+  expect(moved).not.toBe(tip)
+  expect(result).toMatchObject({ ok: true })
+  expect(result.message).not.toContain('已复用')
+}, 60000)

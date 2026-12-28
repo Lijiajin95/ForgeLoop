@@ -942,7 +942,7 @@ describe('primary navigation and project materials', () => {
       baseSeed({
         feed: readyFeed(
           makeBoard({
-            requirements: [makeRequirement()],
+            requirements: [makeRequirement({ title: '' })],
             summary: { requirements: 104, attention: 13 },
           }),
         ),
@@ -1335,6 +1335,7 @@ describe('board body content', () => {
       }),
     )
     const pane = oneType(node, QueuePane)
+    invoke(pane, 'onLoadMore')
     expect(pane.props['rows']).toEqual([])
     expect(propText(pane, 'total')).toBe('4')
     expect(propText(pane, 'hasMore')).toBe('false')
@@ -1658,7 +1659,7 @@ describe('board overlays', () => {
           }),
         ),
         overlay: 'detail',
-        selection: { kind: 'issue', reqId: 'req-1', taskId: '', issueId: 'i2' },
+        selection: { kind: 'issue', reqId: 'req-1', taskId: '', issueId: 'missing-issue' },
       }),
     )
     const barePane = oneType(bareIssue, DetailPane)
@@ -2005,4 +2006,53 @@ describe('requirement evidence navigation', () => {
     invoke(buttonByText(node, 'task-1'), 'onClick')
     expect(onOpenTask).toHaveBeenCalledWith('req-001', 'task-1', 'tests')
   })
+})
+
+it('opens an issue without a task id without inventing a task binding', () => {
+  const node = render(
+    baseSeed({
+      feed: readyFeed(
+        makeBoard({
+          requirements: [makeRequirement()],
+          issues: [makeIssue({ issueId: 'i2' })],
+        }),
+      ),
+      overlay: 'detail',
+      selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
+    }),
+  )
+  const pane = oneType(node, DetailPane)
+  invoke(pane, 'onOpenIssue', makeIssue({ issueId: 'i2' }))
+  expect(stateOf('selection')).toMatchObject({
+    kind: 'issue',
+    reqId: 'req-1',
+    taskId: '',
+    issueId: 'i2',
+  })
+})
+
+it('polls the queue only when no page append is in flight', async () => {
+  vi.useFakeTimers()
+  const board = makeBoard({
+    requirements: [makeRequirement()],
+    issues: [makeIssue()],
+  })
+  const calls = stubFetch({
+    board: () => board,
+    attention: () => queueData({ items: [makeIssue()], nextOffset: 20, total: 21 }),
+  })
+  render(baseSeed({ auto: true, mode: 'issues' }))
+  runEffects()
+  await flushMicrotasks()
+  await vi.advanceTimersByTimeAsync(15000)
+  const polled = calls.filter((call) => call.endpoint === 'attention').length
+  expect(polled).toBeGreaterThanOrEqual(2)
+
+  const paging = stubFetch({ board: () => board })
+  invoke(oneType(rerender(), QueuePane), 'onLoadMore')
+  await flushMicrotasks()
+  const pending = paging.filter((call) => call.endpoint === 'attention').length
+  expect(pending).toBe(1)
+  await vi.advanceTimersByTimeAsync(15000)
+  expect(paging.filter((call) => call.endpoint === 'attention').length).toBe(pending)
 })

@@ -12,6 +12,7 @@ import type { AgentRunResult } from '../src/runtime/agent-runner.js'
 import {
   evidenceIdOf,
   parseRebuildCandidates,
+  prepareRebuildCorrection,
   validateCandidateEvidence,
   type RebuildCandidate,
   type RebuildEvidence,
@@ -118,6 +119,86 @@ describe('rebuild evidence identity', () => {
       ],
     })
     expect(() => parseRebuildCandidates(payload)).toThrow(/evidence_id|摘录/)
+  })
+
+  it('ignores malformed candidate and evidence shapes while preparing corrections', () => {
+    const text = JSON.stringify({
+      candidates: [
+        null,
+        {
+          id: 'rules.one',
+          title: 'One',
+          summary: 'Summary',
+          topics: ['order.cancel'],
+          evidence: 'bad',
+        },
+        {
+          id: 'rules.two',
+          title: 'Two',
+          summary: 'Summary',
+          topics: ['order.cancel'],
+          evidence: [
+            { kind: 'doc', excerpt: 7 },
+            { kind: 'doc', excerpt: 'not in material' },
+          ],
+        },
+        { id: 'rules.three', title: 'Three', summary: 'Summary', evidence: 'bad' },
+      ],
+    })
+    const correction = prepareRebuildCorrection(
+      text,
+      [
+        { index: 0, reason: 'not an object' },
+        { index: 1, reason: 'invalid evidence' },
+        { index: 2, reason: 'invalid evidence' },
+        { index: 3, reason: 'invalid evidence' },
+      ],
+      [material()],
+    )
+    expect(correction.requests.map((request) => request.id)).toEqual(['rules.two', 'rules.three'])
+    expect(() => prepareRebuildCorrection('{"candidates":{}}', [], [])).toThrow(
+      '重建输出缺少 candidates 数组',
+    )
+  })
+
+  it('keeps original evidence when correction excerpts are too short or too long', () => {
+    const base = candidate({
+      evidence: [evidence({ excerpt: 'first mismatch' }), evidence({ excerpt: 'second mismatch' })],
+    })
+    const noEvidence = {
+      id: 'rules.no-evidence',
+      title: 'No evidence',
+      summary: 'Summary',
+      evidence: 'bad',
+    }
+    const correction = prepareRebuildCorrection(
+      JSON.stringify({ candidates: [base, noEvidence] }),
+      [
+        { index: 0, reason: 'mismatch' },
+        { index: 1, reason: 'invalid evidence' },
+      ],
+      [material()],
+    )
+    const applied = correction.apply(
+      JSON.stringify({
+        corrections: [
+          {
+            index: 0,
+            id: base.id,
+            excerpts: [
+              { index: 0, excerpt: 'short' },
+              { index: 1, excerpt: 'x'.repeat(401) },
+            ],
+          },
+          { index: 1, id: noEvidence.id, topics: ['order.cancel'] },
+        ],
+      }),
+    )
+    expect(applied.candidates[0]?.evidence.map((item) => item.excerpt)).toEqual([
+      'first mismatch',
+      'second mismatch',
+    ])
+    expect(applied.rejected.map((item) => item.index)).toContain(1)
   })
 })
 

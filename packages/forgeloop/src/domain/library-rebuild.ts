@@ -895,6 +895,7 @@ function parseCandidatesFrom(
   readonly candidates: RebuildCandidate[]
   readonly rejected: RejectedCandidate[]
   readonly nodes: TaxonomyNode[]
+  readonly rawCandidates: readonly unknown[]
 } {
   const list = record['candidates']
   if (!Array.isArray(list)) throw new RebuildError('重建输出缺少 candidates 数组')
@@ -920,7 +921,7 @@ function parseCandidatesFrom(
       rejected.push({ index, reason: errorMessage(error) })
     }
   }
-  return { candidates, rejected, nodes }
+  return { candidates, rejected, nodes, rawCandidates: list }
 }
 
 export function parseRebuildOutput(
@@ -930,11 +931,17 @@ export function parseRebuildOutput(
   readonly candidates: RebuildCandidate[]
   readonly nodes: TaxonomyNode[]
   readonly rejected: readonly RejectedCandidate[]
+  readonly rawCandidates: readonly unknown[]
 } {
   const record = asRecord(parseJsonPayload(text))
   if (!record) throw new RebuildError('重建输出必须是 JSON 对象')
   const parsed = parseCandidatesFrom(record, false, true, materials)
-  return { candidates: parsed.candidates, nodes: parsed.nodes, rejected: parsed.rejected }
+  return {
+    candidates: parsed.candidates,
+    nodes: parsed.nodes,
+    rejected: parsed.rejected,
+    rawCandidates: parsed.rawCandidates,
+  }
 }
 
 interface ExcerptRepair {

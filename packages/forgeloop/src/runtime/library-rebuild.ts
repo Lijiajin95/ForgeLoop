@@ -160,12 +160,9 @@ function checkBatchEvidence(result: BatchResult, batch: readonly RebuildMaterial
   return { valid, invalid, error, complete }
 }
 
-function originalCandidateIndex(text: string, id: string): number | undefined {
-  const parsed: unknown = JSON.parse(text)
-  const list = asRecord(parsed)?.['candidates']
-  if (!Array.isArray(list)) return undefined
+function originalCandidateIndex(candidates: readonly unknown[], id: string): number | undefined {
   const matches: number[] = []
-  for (const [index, item] of list.entries()) {
+  for (const [index, item] of candidates.entries()) {
     const row = asRecord(item)
     if (row?.['id'] === id) matches.push(index)
   }
@@ -974,17 +971,24 @@ export class LibraryRebuildService {
     const result = { ...parsed, error: '', reused: reply.reused }
     const invalid = retry ? checkBatchEvidence(result, input.batch).invalid : []
     if (!retry || (!parsed.rejected.length && invalid.length === 0)) return result
-    return this.correctBatch(input, reply, result, invalid)
+    return this.correctBatch(input, reply, result, {
+      invalid,
+      rawCandidates: parsed.rawCandidates,
+    })
   }
 
   private async correctBatch(
     input: BatchInput,
     reply: ModelReply,
     result: BatchResult,
-    invalid: ReturnType<typeof checkBatchEvidence>['invalid'],
+    evidence: {
+      readonly invalid: ReturnType<typeof checkBatchEvidence>['invalid']
+      readonly rawCandidates: readonly unknown[]
+    },
   ): Promise<BatchResult> {
+    const { invalid, rawCandidates } = evidence
     const extra = invalid.flatMap(({ candidate }) => {
-      const index = originalCandidateIndex(reply.text, candidate.id)
+      const index = originalCandidateIndex(rawCandidates, candidate.id)
       return index === undefined ? [] : [{ index, reason: '证据核对未通过' }]
     })
     const rejected = [...result.rejected, ...extra]

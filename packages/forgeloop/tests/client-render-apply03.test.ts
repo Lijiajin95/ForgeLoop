@@ -303,7 +303,7 @@ function makeRuntime(overrides: Overrides = {}) {
     tasks: { total: 20, delivered: 15, failed: 1, blocked: 1, awaitingUser: 1, running: 2 },
     ops: { opened: 4, closed: 4, recovered: 3, unresolved: 1, mttrSeconds: 120 },
     candidateBuilds: 3,
-    deploymentFailures: [{ checkId: 'smoke', count: 2 }],
+    deploymentFailures: [null, { checkId: 'missing-count' }, { checkId: 'smoke', count: 2 }],
     deploymentIntents: {
       verified: 3,
       failed: 1,
@@ -903,7 +903,7 @@ describe('reliability pane', () => {
             }),
           ],
           tests: makeTests({ failed: 0 }),
-          mutation: makeMutation({ score: 92 }),
+          mutation: makeMutation({ score: 70, status: 'PASS' }),
           suppressions: 3,
         }),
         history: makeHistory({ samples: [], snapshots: [] }),
@@ -924,7 +924,7 @@ describe('reliability pane', () => {
       'success',
       'success',
       'success',
-      'success',
+      'error',
     ])
     expect(textOf(node)).toContain('reliability.kpi.gates')
     expect(textOf(node)).toContain('2/2')

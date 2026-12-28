@@ -57,26 +57,18 @@ function priorityOf(state: OutcomeState): number {
   }
 }
 
-function compareText(left: string, right: string): number {
-  if (left < right) return -1
-  if (left > right) return 1
-  return 0
-}
-
 export function architectureAlerts(history: RiskHistory, commit: string): ArchitectureAlerts {
-  const selected = new Map<string, HistoryEvent>()
+  const selected = new Map<string, { readonly event: HistoryEvent; readonly state: OutcomeState }>()
   for (const event of history.events) {
     if (event.commit !== commit) continue
     const state = outcomeStateOf(event.state)
     if (state === null) continue
     const existing = selected.get(event.id)
     if (existing === undefined) {
-      selected.set(event.id, event)
+      selected.set(event.id, { event, state })
       continue
     }
-    const existingState = outcomeStateOf(existing.state)
-    if (existingState === null || priorityOf(state) < priorityOf(existingState))
-      selected.set(event.id, event)
+    if (priorityOf(state) < priorityOf(existing.state)) selected.set(event.id, { event, state })
   }
   let added = 0
   let worsened = 0
@@ -84,9 +76,7 @@ export function architectureAlerts(history: RiskHistory, commit: string): Archit
   let resolved = 0
   let incomparable = 0
   const items: ArchitectureAlertItem[] = []
-  for (const event of selected.values()) {
-    const state = outcomeStateOf(event.state)
-    if (state === null) continue
+  for (const { event, state } of selected.values()) {
     if (state === 'resolved') {
       resolved += 1
       continue
@@ -112,7 +102,7 @@ export function architectureAlerts(history: RiskHistory, commit: string): Archit
   }
   items.sort(
     (left, right) =>
-      priorityOf(left.state) - priorityOf(right.state) || compareText(left.id, right.id),
+      priorityOf(left.state) - priorityOf(right.state) || left.id.localeCompare(right.id),
   )
   return { added, worsened, reappeared, resolved, incomparable, items }
 }

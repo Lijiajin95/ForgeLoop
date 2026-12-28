@@ -31,6 +31,8 @@ export interface VerificationFailureInput {
   readonly environmentIssues?: readonly string[]
 }
 
+type FailedRun = VerificationCheckRun & { readonly exitCode: number }
+
 const CONCRETE_ASSERTION_SIGNATURES = [
   /AssertionError/i,
   /\bexpected\b[\s\S]{0,120}\b(?:to|but|actual|received)\b/i,
@@ -91,11 +93,10 @@ function failureExcerpt(output: string): string {
   return text.length <= 400 ? text : text.slice(0, 400)
 }
 
-function environmentSignal(run: VerificationCheckRun): string | null {
+function environmentSignal(run: FailedRun): string | null {
   if (run.exitCode === 127 || run.exitCode === 126) {
     return `退出码 ${run.exitCode}（命令不可执行或依赖缺失）`
   }
-  if (run.exitCode === null) return null
   const region = failureRegion(run.output)
   for (const pattern of ENVIRONMENT_SIGNATURES) {
     const match = pattern.exec(region)
@@ -150,12 +151,16 @@ function ignoredTargetFilter(
   if (targets.length === 0) return null
   const clean = stripAnsi(run.output)
   const failed = unique(
-    [...clean.matchAll(FAILED_TEST_FILE)].map((match) => normalizeTestPath(match[1] ?? '')),
+    [...clean.matchAll(FAILED_TEST_FILE)].map((match) =>
+      normalizeTestPath(match.slice(1).join('')),
+    ),
   )
   if (failed.length === 0) return null
   if (failed.some((file) => targets.some((target) => matchesTarget(file, target)))) return null
   const reported = unique(
-    [...clean.matchAll(REPORTED_TEST_FILE)].map((match) => normalizeTestPath(match[1] ?? '')),
+    [...clean.matchAll(REPORTED_TEST_FILE)].map((match) =>
+      normalizeTestPath(match.slice(1).join('')),
+    ),
   )
   return { targets, failed, reported: reported.length }
 }
@@ -223,11 +228,11 @@ function ignoredFilterFailure(
 
 function derivedEnvironmentFailure(
   blocking: readonly string[],
-  failedRuns: readonly VerificationCheckRun[],
+  failedRuns: readonly FailedRun[],
 ): VerificationFailureClassification | null {
   const environmentRuns = failedRuns
     .map((run) => ({ run, signal: environmentSignal(run) }))
-    .filter((item): item is { run: VerificationCheckRun; signal: string } => item.signal !== null)
+    .filter((item): item is { run: FailedRun; signal: string } => item.signal !== null)
   const concreteFailure = failedRuns.some((run) => hasConcreteFailureEvidence(run.output))
   if (
     environmentRuns.length === 0 ||
@@ -254,7 +259,7 @@ function derivedEnvironmentFailure(
 function noExitCodeFailure(
   blocking: readonly string[],
   noExitCode: readonly VerificationCheckRun[],
-  failedRuns: readonly VerificationCheckRun[],
+  failedRuns: readonly FailedRun[],
 ): VerificationFailureClassification | null {
   if (noExitCode.length === 0) return null
   if (failedRuns.some((run) => hasConcreteFailureEvidence(run.output))) return null
@@ -338,7 +343,7 @@ function preBusinessFailure(
   // 只在“确实失败”且“没有任何业务断言失败”时才这样归类：对照组正常输出里的同类文本、
   // 或被别的命令的业务断言遮蔽时，不能把真实缺陷判成测试材料问题。
   const failedRuns = input.commandRuns.filter(
-    (run) =>
+    (run): run is FailedRun =>
       !run.aborted &&
       !run.timedOut &&
       run.exitCode !== null &&
@@ -399,7 +404,8 @@ function failedCommandFailure(
   blocking: readonly string[],
 ): VerificationFailureClassification | null {
   const failedRuns = input.commandRuns.filter(
-    (run) => run.exitCode !== null && run.exitCode !== 0 && run.expectFailure !== true,
+    (run): run is FailedRun =>
+      run.exitCode !== null && run.exitCode !== 0 && run.expectFailure !== true,
   )
   if (failedRuns.length === 0) return null
   if (failedRuns.some((run) => hasAssertionSignature(run.output))) {

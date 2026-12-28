@@ -621,7 +621,10 @@ function numberValue(value: unknown, field: string, fallback: number | null = nu
 
 function optionalNumber(value: unknown, field: string): number | undefined {
   if (value === undefined || value === null) return undefined
-  return numberValue(value, field) ?? undefined
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new MalformedError(`可靠性快照字段 ${field} 必须是有限数字`)
+  }
+  return value
 }
 
 function percentValue(value: unknown, field: string): number | null {

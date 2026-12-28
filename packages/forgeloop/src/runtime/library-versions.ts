@@ -672,7 +672,7 @@ export function libraryVersionAt(input: {
   readonly row: LibraryEntryRow
   readonly cutoff: number
 }): AsOfVersion | string {
-  const { row, recordsRoot, cutoff, library } = input
+  const { row, cutoff, library } = input
   const versions = library.versions(row.id)
   const visible = versions.filter((version) => Date.parse(version.createdAt) <= cutoff)
   const last = visible.at(-1)
@@ -682,22 +682,36 @@ export function libraryVersionAt(input: {
     const current = resolveLibraryVersion(input)
     if (!current.ok) return current.issues.map((issue) => issue.kind).join(', ')
   }
-  let draft: AsOfVersion | undefined
-  for (const version of visible.reverse()) {
+  const initial = asOfVersion(input, last)
+  if (typeof initial === 'string') return initial
+  if (initial.confirmed) return initial
+  let draft = initial
+  for (const version of visible.slice(0, -1).reverse()) {
     if (version.status === 'superseded') break
-    if (draft && version.status === 'draft') continue
-    const checked = verifyVersion({ recordsRoot, row, version })
-    if (!checked.ok) return checked.issues.map((issue) => issue.kind).join(', ')
-    const { entry } = checked.value
-    const confirmed = confirmedAtTime(row, version, entry, input)
-    const value = {
-      version: version.version,
-      digest: version.bodySha256,
-      body: entry.body,
-      confirmed,
-    }
-    if (confirmed) return value
-    draft ??= value
+    if (version.status === 'draft') continue
+    const older = asOfVersion(input, version)
+    if (typeof older === 'string') return older
+    if (older.confirmed) return older
   }
-  return draft ?? 'version-outside-window'
+  return draft
+}
+
+function asOfVersion(
+  input: {
+    readonly library: LibraryStore
+    readonly recordsRoot: string
+    readonly row: LibraryEntryRow
+    readonly cutoff: number
+  },
+  version: LibraryVersionRow,
+): AsOfVersion | string {
+  const checked = verifyVersion({ recordsRoot: input.recordsRoot, row: input.row, version })
+  if (!checked.ok) return checked.issues.map((issue) => issue.kind).join(', ')
+  const { entry } = checked.value
+  return {
+    version: version.version,
+    digest: version.bodySha256,
+    body: entry.body,
+    confirmed: confirmedAtTime(input.row, version, entry, input),
+  }
 }

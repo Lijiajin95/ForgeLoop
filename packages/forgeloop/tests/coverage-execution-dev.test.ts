@@ -393,4 +393,57 @@ describe('development evidence and process boundaries', () => {
       expect(repo.taskArtifact(REQ_ID, 1, 't1')).toBeNull()
     },
   )
+
+  it('runs configured prechecks and rejects a repair when stopped or the tree changes', async () => {
+    const workspace = workspaceForTurn()
+    const logs: string[] = []
+    let drift = false
+    const repairedConfig = {
+      ...config,
+      devPrecheckCommand: [process.execPath, '-e', 'process.exit(0)'],
+    }
+    const execution = new ExecutionDev({
+      config: repairedConfig,
+      repo,
+      now: () => NOW,
+      recordRun,
+      previousTaskFailure: () => '',
+      formalTest: (request) => {
+        logs.push(request.logPath)
+        if (drift) writeFileSync(join(workspace, 'docs/a.md'), 'changed during precheck')
+        return Promise.resolve({
+          exitCode: 0,
+          timedOut: false,
+          aborted: false,
+          logPath: request.logPath,
+          logSha256: 'hash',
+          durationMs: 1,
+          output: '',
+        })
+      },
+      existingPackages: () => [],
+      ctx: {},
+      authorizedPlan: (value) => value,
+      applyDiffFile: () => Promise.resolve({ ok: true, detail: '' }),
+    })
+    const input = { workspace, signal: new AbortController().signal, plan }
+    const attemptDir = join(dir, 'attempt')
+    expect(await execution.checkRepair(input, ['docs/a.md'], attemptDir, () => null)).toBeNull()
+    expect(logs.map((path) => path.split(/[\\/]/).pop())).toEqual([
+      'repair-test-1.log',
+      'dev-precheck.log',
+    ])
+    let calls = 0
+    expect(
+      await execution.checkRepair(input, ['docs/a.md'], attemptDir, () =>
+        ++calls === 2 ? '停止请求' : null,
+      ),
+    ).toEqual({ stop: true, failure: '停止请求', retry: '' })
+    drift = true
+    expect(await execution.checkRepair(input, ['docs/a.md'], attemptDir, () => null)).toEqual({
+      stop: true,
+      failure: '预检期间修复内容发生变化，已保留现场，未提交',
+      retry: '',
+    })
+  })
 })

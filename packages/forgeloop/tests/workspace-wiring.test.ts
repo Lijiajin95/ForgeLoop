@@ -928,6 +928,26 @@ it('refuses a DSH 0.4 workspace whose default environment directory is not a pat
   expect(existsSync(workspaceProjectPathOf(workspace.id, cwd))).toBe(false)
 })
 
+it('ignores listed workspaces without a usable path', async () => {
+  const cwd = join(dir, 'session-cwd-unusable')
+  mkdirSync(cwd, { recursive: true })
+  const hosted = hostWorkspaceRegistry({
+    listed: [
+      { id: 'empty-path', path: '' },
+      { id: 'no-path', title: 'No path' },
+    ],
+    resolved: () => undefined,
+    cwd,
+  })
+  apply(hosted.ctx, rawConfig())
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'unusable',
+  })
+  expect(board.status).toBe(403)
+  expect(errorCode(board.payload)).toBe('workspace_unbound')
+})
+
 it('binds a session in a workspace subdirectory to the resolved workspace root', async () => {
   const root = join(dir, 'project-with-subdir')
   const cwd = join(root, 'packages', 'nested')

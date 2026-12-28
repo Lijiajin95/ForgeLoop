@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -503,6 +504,39 @@ describe('architecture P1 view sparse inputs', () => {
     expect(view?.semantic?.diagnostics).toHaveLength(20)
   })
 
+  it('stores incompressible windows verbatim and rejects malformed compressed payloads', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'architecture-p1-v1',
+      generatedAt: NOW,
+      payload: {},
+    })
+    const large = Array.from(randomBytes(6000), (byte) =>
+      String.fromCharCode(0x4e00 + ((byte * 13) % 20000)),
+    ).join('')
+    store.replaceEvolution('p', COMMIT_B, 'incompressible', {
+      ...evaluateEvolutionWindow(evolutionInput()),
+      algorithmVersion: large,
+    })
+    const row = db.handle
+      .prepare(
+        'SELECT payload_json FROM architecture_evolution_windows WHERE project=? AND commit_sha=? AND window_key=?',
+      )
+      .get('p', COMMIT_B, 'incompressible')
+    expect(String(row?.['payload_json'])).not.toContain('deflateV1')
+    expect(
+      store.evolutionWindows('p', COMMIT_B).find((window) => window.windowKey === 'incompressible')
+        ?.payload,
+    ).toMatchObject({ algorithmVersion: large })
+    db.handle
+      .prepare(
+        'UPDATE architecture_evolution_windows SET payload_json=? WHERE project=? AND commit_sha=? AND window_key=?',
+      )
+      .run(JSON.stringify({ deflateV1: 123 }), 'p', COMMIT_B, 'incompressible')
+    expect(() => store.evolutionWindows('p', COMMIT_B)).toThrow('架构窗口记录损坏')
+  })
+
   it('sorts handcrafted risk rows and defaults missing fields', () => {
     store.replaceSnapshot({
       project: 'p',
@@ -702,6 +736,9 @@ it('publishes only the exact staged reference and rolls back when the point writ
   }
   stage.close()
   expect(() => store.publishStaged(staged, 'p', COMMIT_B, () => {})).toThrow('提交')
+  expect(() =>
+    store.publishStaged(staged, 'p', { commit: COMMIT_B, selected: [COMMIT_A] }, () => {}),
+  ).toThrow('暂存清单缺少目标提交')
   expect(() =>
     store.publishStaged(staged, 'p', COMMIT_A, () => {
       throw new Error('point failed')
