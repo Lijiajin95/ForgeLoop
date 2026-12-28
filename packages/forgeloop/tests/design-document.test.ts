@@ -14,7 +14,6 @@ import {
 import { designDocumentIntakeOf } from '../src/runtime/design-document-intake.js'
 import { structuredSpecOf, withPromptRequirementSource } from './spec-fixture.js'
 import {
-  asyncResult,
   numberFieldOf,
   recordFieldOf,
   recordOf,
@@ -40,10 +39,10 @@ function writeDoc(root: string, path: string, body: string): void {
   writeFileSync(target, body, 'utf8')
 }
 
-function configFor(root: string) {
+function configFor(root: string, project = 'testproj') {
   return resolveConfig(
     {
-      project: 'testproj',
+      project,
       projectPath: root,
       recordsRoot: join(root, '.forgeloop'),
       agent: { provider: 'fake', model: 'fake', timeoutSeconds: 30 },
@@ -59,25 +58,30 @@ const analysisText = structuredSpecOf({
   clarifications: [],
 })
 
-function runtimeFor(root: string) {
+function runtimeFor(
+  root: string,
+  {
+    project,
+    beforeAnalyze = () => Promise.resolve(),
+  }: { project?: string; beforeAnalyze?: (prompt: string) => Promise<void> } = {},
+) {
   const runner: AgentLike = {
-    run(request) {
-      return asyncResult(() => {
-        return {
-          status: 'completed',
-          text: withPromptRequirementSource(request.prompt, analysisText),
-          sessionId: 'session-doc-agent',
-          reason: '',
-          transcriptPath: request.transcriptPath,
-          durationMs: 1,
-          toolCalls: [],
-        }
-      })
+    async run(request) {
+      if (request.phase === 'analysis') await beforeAnalyze(request.prompt)
+      return {
+        status: 'completed',
+        text: withPromptRequirementSource(request.prompt, analysisText),
+        sessionId: 'session-doc-agent',
+        reason: '',
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        toolCalls: [],
+      }
     },
   }
   return new ForgeLoopRuntime({
     ctx: {},
-    config: configFor(root),
+    config: configFor(root, project),
     runner,
     now: () => new Date('2026-11-16T10:00:00.000Z'),
   })
@@ -734,5 +738,195 @@ it('reschedules the newest revision once after a claimed analysis settles', () =
     expect(active[0]?.requestId).not.toBe(old.requestId)
   } finally {
     runtime.close()
+  }
+})
+
+it('keeps an already running attempt as stale audit and schedules only the revised version', async () => {
+  const root = projectRoot()
+  const path = 'docs/product/running.md'
+  writeDoc(root, path, DOC)
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const beforeAnalyze = vi.fn(async () => {
+    started.resolve()
+    await finish.promise
+  })
+  const runtime = runtimeFor(root, { beforeAnalyze })
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const { reqId } = dataOf(intake.intake(input))
+    const request = requireValue(runtime.repo.claimNextRequest('test-coordinator', runtime.now()))
+    const running = runtime.executeRequest(request, new AbortController().signal)
+    await started.promise
+
+    writeDoc(root, path, DOC_REVISED)
+    try {
+      expect(dataOf(intake.intake(input))).toMatchObject({ reqId, requirementVersion: 2 })
+      expect(runtime.intakeQueuedRequirement()).toBeNull()
+      expect(beforeAnalyze).toHaveBeenCalledTimes(1)
+    } finally {
+      finish.resolve()
+      await running
+    }
+    const outcome = await running
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('修订')
+    runtime.repo.resolveRequest(request.requestId, outcome.state, outcome.detail, runtime.now())
+    expect(runtime.repo.analysisAttempts(reqId, 1)).toMatchObject([{ outcome: 'stale' }])
+    expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
+
+    expect(runtime.intakeQueuedRequirement()).toBe(reqId)
+    const current = requireValue(runtime.repo.claimNextRequest('test-coordinator', runtime.now()))
+    const analyzed = await runtime.executeRequest(current, new AbortController().signal)
+    expect(analyzed.state, analyzed.detail).toBe('done')
+    expect(runtime.repo.latestAnalysis(reqId)?.requirementVersion).toBe(2)
+    expect(beforeAnalyze).toHaveBeenCalledTimes(2)
+  } finally {
+    runtime.close()
+  }
+})
+
+it('rejects superseded versioned and legacy claims even when they reach execution after a revision', async () => {
+  const root = projectRoot()
+  const path = 'docs/product/superseded.md'
+  writeDoc(root, path, DOC)
+  const beforeAnalyze = vi.fn(() => Promise.resolve())
+  const runtime = runtimeFor(root, { beforeAnalyze })
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const { reqId } = dataOf(intake.intake(input))
+    const claim = requireValue(runtime.repo.claimNextRequest('old-coordinator', runtime.now()))
+    expect(claim.source).toBe('system:intake:v1')
+    writeDoc(root, path, DOC_REVISED)
+    expect(dataOf(intake.intake(input))).toMatchObject({ reqId, requirementVersion: 2 })
+    for (const request of [claim, { ...claim, source: 'system:intake' }]) {
+      await expect(
+        runtime.executeRequest(request, new AbortController().signal),
+      ).resolves.toMatchObject({
+        state: 'failed',
+        detail: '需求已修订，原分析请求已过期',
+      })
+    }
+    expect(beforeAnalyze).not.toHaveBeenCalled()
+    expect(runtime.requirementQueue.pending()).toMatchObject([{ requirementId: reqId }])
+  } finally {
+    runtime.close()
+  }
+})
+
+it('checks the stop record again when a claimed analysis actually starts', async () => {
+  const root = projectRoot()
+  const path = 'docs/product/late-stop.md'
+  writeDoc(root, path, DOC)
+  const beforeAnalyze = vi.fn(() => Promise.resolve())
+  const runtime = runtimeFor(root, { beforeAnalyze })
+  try {
+    const { reqId } = dataOf(
+      designDocumentIntakeOf(runtime).intake({ path, by: 'owner', source: 'dsh-session:s1:m1' }),
+    )
+    const claim = requireValue(runtime.repo.claimNextRequest('old-coordinator', runtime.now()))
+    expect(runtime.stop({ reqId, by: 'owner', reason: '只读复核' }).ok).toBe(true)
+    await expect(
+      runtime.executeRequest(claim, new AbortController().signal),
+    ).resolves.toMatchObject({ state: 'failed', detail: `需求 ${reqId} 已停止` })
+    expect(beforeAnalyze).not.toHaveBeenCalled()
+    expect(runtime.repo.activeStop(reqId)).not.toBeNull()
+  } finally {
+    runtime.close()
+  }
+})
+
+it('records an interrupted superseded request and claims the revised version after restart', async () => {
+  const root = projectRoot()
+  const path = 'docs/product/interrupted.md'
+  writeDoc(root, path, DOC)
+  const runtime = runtimeFor(root)
+  const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+  let reqId = ''
+  let requestId = ''
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    reqId = dataOf(intake.intake(input)).reqId
+    requestId = requireValue(
+      runtime.repo.claimNextRequest('old-coordinator', runtime.now()),
+    ).requestId
+    writeDoc(root, path, DOC_REVISED)
+    expect(dataOf(intake.intake(input))).toMatchObject({ reqId, requirementVersion: 2 })
+  } finally {
+    runtime.close()
+  }
+
+  const reopened = runtimeFor(root)
+  try {
+    expect(reopened.recoverInterrupted().interruptedRequests).toEqual([requestId])
+    expect(reopened.repo.request(requestId)?.state).toBe('failed')
+    expect(reopened.repo.getRequirement(reqId)?.status).toBe('analysis_pending')
+    expect(reopened.repo.activeRequests()).toEqual([])
+    expect(reopened.intakeQueuedRequirement()).toBe(reqId)
+    const request = requireValue(reopened.repo.claimNextRequest('new-coordinator', reopened.now()))
+    const outcome = await reopened.executeRequest(request, new AbortController().signal)
+    expect(outcome.state, outcome.detail).toBe('done')
+    expect(reopened.repo.latestAnalysis(reqId)?.requirementVersion).toBe(2)
+    expect(reopened.repo.analysisAttempts(reqId, 1)).toEqual([])
+    expect(reopened.repo.analysisAttempts(reqId, 2)).toHaveLength(1)
+  } finally {
+    reopened.close()
+  }
+})
+
+it('keeps a stopped requirement stopped after revising its document', async () => {
+  const root = projectRoot()
+  const path = 'docs/product/stopped.md'
+  writeDoc(root, path, DOC)
+  const beforeAnalyze = vi.fn(() => Promise.resolve())
+  const runtime = runtimeFor(root, { beforeAnalyze })
+  try {
+    const intake = designDocumentIntakeOf(runtime)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const { reqId } = dataOf(intake.intake(input))
+    expect(runtime.stop({ reqId, by: 'owner', reason: '等待复核' }).ok).toBe(true)
+
+    writeDoc(root, path, DOC_REVISED)
+    expect(dataOf(intake.intake(input))).toMatchObject({ reqId, requirementVersion: 2 })
+    const stopped = runtime.repo.getRequirement(reqId)
+    expect(stopped?.status).toBe('blocked')
+    expect(stopped?.blockedReason).toContain('等待复核')
+    expect(runtime.repo.activeStop(reqId)).not.toBeNull()
+    expect(runtime.intakeQueuedRequirement()).toBeNull()
+    expect(runtime.repo.activeRequests()).toEqual([])
+    expect(await runtime.analyzeRequirement(reqId)).toMatchObject({ ok: false, code: 'stopped' })
+    expect(beforeAnalyze).not.toHaveBeenCalled()
+  } finally {
+    runtime.close()
+  }
+})
+
+it('keeps the same document path and queue identity separate per project', () => {
+  const root = projectRoot()
+  const path = 'docs/product/shared-path.md'
+  writeDoc(root, path, DOC)
+  const first = runtimeFor(root)
+  const second = runtimeFor(root, { project: 'another-project' })
+  try {
+    const firstIntake = designDocumentIntakeOf(first)
+    const secondIntake = designDocumentIntakeOf(second)
+    const input = { path, by: 'owner', source: 'dsh-session:s1:m1' }
+    const firstId = dataOf(firstIntake.intake(input)).reqId
+    const secondId = dataOf(secondIntake.intake(input)).reqId
+    expect(firstId).not.toBe(secondId)
+
+    writeDoc(root, path, DOC_REVISED)
+    expect(dataOf(firstIntake.intake(input))).toMatchObject({
+      reqId: firstId,
+      requirementVersion: 2,
+    })
+    expect(second.repo.versions(secondId).map(({ text }) => text)).toEqual([DOC])
+    expect(second.repo.activeRequests()).toMatchObject([{ reqId: secondId, state: 'pending' }])
+    expect(second.repo.getRequirement(firstId)).toBeNull()
+  } finally {
+    first.close()
+    second.close()
   }
 })
