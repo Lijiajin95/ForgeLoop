@@ -679,12 +679,14 @@ export class VerificationPipeline {
     const { reqId, plan, candidateSha256, attempt, classification } = input
     const blockingText = input.blocking.join('；')
     const kind = classification.kind
-    this.deps.repo.recordFailureRound(reqId, {
-      roundId: `verification-${plan.planVersion}-${candidateSha256.slice(0, 12)}-a${attempt.number}`,
-      stage: FAILURE_VERIFICATION,
-      summary: `独立测试阻断（${kind}）：${blockingText}`.slice(0, 1000),
-      occurredAt: this.deps.now(),
-    })
+    if (kind !== 'environment_error') {
+      this.deps.repo.recordFailureRound(reqId, {
+        roundId: `verification-${plan.planVersion}-${candidateSha256.slice(0, 12)}-a${attempt.number}`,
+        stage: FAILURE_VERIFICATION,
+        summary: `独立测试阻断（${kind}）：${blockingText}`.slice(0, 1000),
+        occurredAt: this.deps.now(),
+      })
+    }
     const budgetLeft = remainingRoundsOf(this.deps, reqId)
     const rounds = this.deps.repo.failureRounds(reqId).length
     if (classification.requiresCodeChange === true && budgetLeft > 0) {

@@ -216,3 +216,154 @@ describe('post-business classification', () => {
     expect(result.guidance).toContain('不以重跑直到通过作为放行依据')
   })
 })
+
+describe('dogfood attribution regressions', () => {
+  it('treats the original full-suite failure as a command filter error, not an implementation defect', () => {
+    const output = [
+      ' ✓ tests/autonomy-deployment.test.ts (5 tests) 1ms',
+      'stderr | tests/coordinator-transient-retry.test.ts > transient retry',
+      'ERROR [forgeloop] 执行异常：spawn npm ENOENT；按失败收口，可重新执行',
+      ' ✓ tests/coordinator-stall.test.ts (10 tests) 5ms',
+      ' ❯ tests/scenario-workspace.test.ts (2 tests | 1 failed) 84ms',
+      '   × applies a fuzzy patch through the fallback and removes the temporary patch 12ms',
+      '',
+      ' Failed Tests 1 ',
+      ' FAIL  tests/scenario-workspace.test.ts > workspace runtime boundaries > applies a fuzzy patch through the fallback',
+      'AssertionError: expected false to be true // Object.is equality',
+      '',
+      ' Test Files  1 failed | 531 passed (532)',
+      '      Tests  1 failed | 6474 passed | 2 skipped (6477)',
+      '[ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL] forgeloop-dsh@0.0.2 test: `vitest run -- tests/coordinator-stall.test.ts` Exit status 1',
+    ].join('\n')
+    const result = classifyVerificationFailure({
+      blocking: ['测试命令失败：s1-progress-stall-tests（退出码 1）'],
+      commandRuns: [
+        run({
+          label: 's1-progress-stall-tests',
+          argv: [
+            'pnpm',
+            '--filter',
+            'forgeloop-dsh',
+            'run',
+            'test',
+            '--',
+            'tests/coordinator-stall.test.ts',
+          ],
+          exitCode: 1,
+          output,
+        }),
+      ],
+    })
+    expect(result).toMatchObject({ kind: 'test_error', requiresCodeChange: false })
+    expect(result.reasons.join('；')).toContain('tests/scenario-workspace.test.ts')
+    expect(result.reasons.join('；')).toContain('tests/coordinator-stall.test.ts')
+    expect(result.guidance).toContain('不要求研发改代码')
+  })
+
+  it('classifies a missing external dependency as an environment error with checkable evidence', () => {
+    const output = [
+      ' ❯ tests/fuzzy.test.ts (1 test | 1 failed) 12ms',
+      '   × applies a fuzzy patch through the fallback',
+      '',
+      ' Failed Tests 1 ',
+      ' FAIL  tests/fuzzy.test.ts > workspace runtime boundaries > applies a fuzzy patch through the fallback',
+      'Error: spawn patch ENOENT',
+    ].join('\n')
+    const result = classifyVerificationFailure({
+      blocking: ['测试命令失败：fuzzy（退出码 1）'],
+      commandRuns: [
+        run({
+          label: 'fuzzy',
+          argv: ['node', '--test', 'tests/fuzzy.test.ts'],
+          exitCode: 1,
+          output,
+        }),
+      ],
+    })
+    expect(result).toMatchObject({ kind: 'environment_error', requiresCodeChange: false })
+    expect(result.evidence.join('；')).toContain('spawn patch ENOENT')
+    expect(result.guidance).toContain('恢复')
+    expect(result.guidance).toContain('同一候选')
+  })
+
+  it('keeps a real business assertion an implementation defect when unrelated env text appears', () => {
+    const output = [
+      ' ✓ tests/other.test.ts (1 test) 2ms',
+      'stderr | tests/other.test.ts > still runs',
+      'ERROR [forgeloop] 执行异常：spawn npm ENOENT；按失败收口，可重新执行',
+      ' ❯ tests/coordinator-stall.test.ts (10 tests | 1 failed) 20ms',
+      '   × identifies stalled requests',
+      '',
+      ' Failed Tests 1 ',
+      ' FAIL  tests/coordinator-stall.test.ts > stall closeout > identifies stalled requests',
+      'AssertionError: expected 1 to be 2',
+    ].join('\n')
+    const result = classifyVerificationFailure({
+      blocking: ['测试命令失败：targeted（退出码 1）'],
+      commandRuns: [
+        run({
+          label: 'targeted',
+          argv: [
+            'pnpm',
+            '--filter',
+            'forgeloop-dsh',
+            'run',
+            'test',
+            'tests/coordinator-stall.test.ts',
+          ],
+          exitCode: 1,
+          output,
+        }),
+      ],
+    })
+    expect(result).toMatchObject({ kind: 'implementation_defect', requiresCodeChange: true })
+    expect(result.evidence.join('；')).toContain('AssertionError: expected 1 to be 2')
+  })
+
+  it('keeps a real defect visible when another failed command has an environment failure', () => {
+    const result = classifyVerificationFailure({
+      blocking: ['测试命令失败：env（退出码 127）', '测试命令失败：real（退出码 1）'],
+      commandRuns: [
+        run({
+          label: 'env',
+          exitCode: 127,
+          output: 'sh: 1: patch: not found',
+        }),
+        run({
+          label: 'real',
+          exitCode: 1,
+          output: 'AssertionError: expected 2 to be 3',
+        }),
+      ],
+    })
+    expect(result).toMatchObject({ kind: 'implementation_defect', requiresCodeChange: true })
+    expect(result.evidence.join('；')).toContain('patch: not found')
+    expect(result.evidence.join('；')).toContain('AssertionError: expected 2 to be 3')
+  })
+
+  it('blocks instead of blaming the environment when another failed command is unexplained', () => {
+    const result = classifyVerificationFailure({
+      blocking: ['测试命令失败：env（退出码 127）', '测试命令失败：crash（退出码 2）'],
+      commandRuns: [
+        run({ label: 'env', exitCode: 127, output: 'sh: 1: patch: not found' }),
+        run({ label: 'crash', exitCode: 2, output: 'unexpected crash without an assertion' }),
+      ],
+    })
+    expect(result).toMatchObject({ kind: 'undetermined', requiresCodeChange: false })
+    expect(result.evidence).toHaveLength(2)
+    expect(result.evidence.join('；')).toContain('patch: not found')
+    expect(result.evidence.join('；')).toContain('unexpected crash without an assertion')
+  })
+
+  it('does not mask a real assertion behind a command that never got an exit code', () => {
+    const result = classifyVerificationFailure({
+      blocking: ['测试命令未取得退出码：launch', '测试命令失败：real'],
+      commandRuns: [
+        run({ label: 'launch', exitCode: null, output: 'spawn node ENOENT' }),
+        run({ label: 'real', exitCode: 1, output: 'AssertionError: expected 2 to be 3' }),
+      ],
+    })
+    expect(result).toMatchObject({ kind: 'implementation_defect', requiresCodeChange: true })
+    expect(result.evidence.join('；')).toContain('AssertionError: expected 2 to be 3')
+  })
+})
