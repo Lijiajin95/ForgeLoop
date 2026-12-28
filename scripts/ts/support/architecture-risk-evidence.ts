@@ -17,12 +17,13 @@ type Snapshot = {
   readonly signals: readonly FileSignals[] | null
   readonly committedAt: string
   readonly sha: string
+  readonly parent?: string | null
 }
 type Inputs = Pick<
   ArchitectureRiskInput,
   'errorHandling' | 'duplicatedRules' | 'stateMachines' | 'coordinators' | 'responsibilitySpreads'
 >
-type Pair = { file: FileSignals; commit: string; at: string }
+type Pair = { file: FileSignals; commit: string; at: string; order?: number }
 
 function errors(files: readonly FileSignals[], sha: string): RiskErrorHandlingInput[] {
   const byConcern = new Map<string, { file: string; name: string; line: number }[]>()
@@ -117,9 +118,11 @@ function growth(
   coordinators: RiskCoordinatorInput[],
 ) {
   for (const machine of file.machines) {
-    const observations = samples.flatMap(({ file: source, at, commit }) => {
+    const observations = samples.flatMap(({ file: source, at, commit, order }) => {
       const reading = source.machines.find((item) => item.name === machine.name)
-      return reading ? [{ at, commit, branchCount: reading.branches }] : []
+      return reading
+        ? [{ at, commit, branchCount: reading.branches, ...(order === undefined ? {} : { order }) }]
+        : []
     })
     machines.push({ machine: file.path + '#' + machine.name, file: file.path, observations })
   }
@@ -133,8 +136,26 @@ function growth(
       coordinator: file.path,
       observations: samples
         .filter((item) => item.file.actions.length > 0)
-        .map(({ file: source, at, commit }) => ({ at, commit, responsibilities: source.actions })),
+        .map(({ file: source, at, commit, order }) => ({
+          at,
+          commit,
+          responsibilities: source.actions,
+          ...(order === undefined ? {} : { order }),
+        })),
     })
+}
+
+function priorSnapshot(current: Snapshot, previous: Snapshot | undefined) {
+  if (previous === undefined) return undefined
+  const chained =
+    typeof current.parent === 'string' &&
+    current.parent !== '' &&
+    current.parent === previous.sha &&
+    previous.sha !== current.sha
+  if (chained) return { snapshot: previous, chained: true }
+  if (Date.parse(previous.committedAt) < Date.parse(current.committedAt))
+    return { snapshot: previous, chained: false }
+  return undefined
 }
 
 export function riskEvidence(
@@ -144,18 +165,28 @@ export function riskEvidence(
 ): Inputs {
   const files = current.signals
   if (!files) return {}
-  const prior =
-    previous && Date.parse(previous.committedAt) < Date.parse(current.committedAt)
-      ? previous
-      : undefined
+  const relation = priorSnapshot(current, previous)
+  const prior = relation?.snapshot
+  const chained = relation?.chained === true
   const originals = new Map(prior?.signals?.map((file) => [file.path, file]))
   const stateMachines: RiskStateMachineInput[] = []
   const coordinators: RiskCoordinatorInput[] = []
   for (const file of files) {
     const samples: Pair[] = []
     const old = originals.get(file.path)
-    if (old && prior) samples.push({ file: old, at: prior.committedAt, commit: prior.sha })
-    samples.push({ file, at: current.committedAt, commit: current.sha })
+    if (old && prior)
+      samples.push({
+        file: old,
+        at: prior.committedAt,
+        commit: prior.sha,
+        ...(chained ? { order: 0 } : {}),
+      })
+    samples.push({
+      file,
+      at: current.committedAt,
+      commit: current.sha,
+      ...(chained ? { order: 1 } : {}),
+    })
     growth(samples, file, stateMachines, coordinators)
   }
   const active = [...mappings.confirmedFormal, ...mappings.ruleDeclared]

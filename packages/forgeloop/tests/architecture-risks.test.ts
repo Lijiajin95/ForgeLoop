@@ -1526,3 +1526,119 @@ describe('风险生命周期与确定性', () => {
     expect(findingsOf(star, 'hub-like-dependency')).toHaveLength(1)
   })
 })
+
+describe('同秒观测：只按已核实的顺序判断增长', () => {
+  it('uses explicit order for same-second state machines and coordinators even when the SHA order is reversed', () => {
+    const at = commitDay(0)
+    const parentSha = 'f'.repeat(40)
+    const childSha = '0'.repeat(40)
+    const result = detectArchitectureRisks({
+      observedAt,
+      stateMachines: [
+        {
+          machine: 'same-second-state',
+          file: 'src/verify.ts',
+          observations: [
+            { at, branchCount: 6, commit: childSha, order: 1 },
+            { at, branchCount: 4, commit: parentSha, order: 0 },
+          ],
+        },
+      ],
+      coordinators: [
+        {
+          coordinator: 'src/coordinator.ts',
+          observations: [
+            { at, responsibilities: ['a', 'b', 'c', 'd', 'e'], commit: childSha, order: 1 },
+            { at, responsibilities: ['a', 'b', 'c'], commit: parentSha, order: 0 },
+          ],
+        },
+      ],
+    })
+    const state = onlyFinding(result, 'growing-state-machine')
+    expect(state).toMatchObject({
+      detectionObject: 'same-second-state',
+      commits: [parentSha, childSha],
+      firstSeen: at,
+      lastSeen: at,
+      evidence: { firstBranchCount: 4, lastBranchCount: 6, growth: 2 },
+    })
+    const coordinator = onlyFinding(result, 'coordinator-absorbing-responsibilities')
+    expect(coordinator).toMatchObject({
+      detectionObject: 'src/coordinator.ts',
+      commits: [parentSha, childSha],
+    })
+    expect(assessmentOf(result, 'growing-state-machine').evaluated).toBe(true)
+    expect(assessmentOf(result, 'coordinator-absorbing-responsibilities').evaluated).toBe(true)
+  })
+
+  it('keeps same-second observations without a verified order unknown instead of guessing from SHA or branch count', () => {
+    const at = commitDay(0)
+    const result = detectArchitectureRisks({
+      observedAt,
+      stateMachines: [
+        {
+          machine: 'same-second-unknown',
+          observations: [
+            { at, branchCount: 6, commit: '0'.repeat(40) },
+            { at, branchCount: 4, commit: 'f'.repeat(40) },
+          ],
+        },
+      ],
+      coordinators: [
+        {
+          coordinator: 'src/coordinator.ts',
+          observations: [
+            { at, responsibilities: ['a', 'b', 'c', 'd', 'e'], commit: '0'.repeat(40) },
+            { at, responsibilities: ['a', 'b', 'c'], commit: 'f'.repeat(40) },
+          ],
+        },
+      ],
+    })
+    expect(assessmentOf(result, 'growing-state-machine').evaluated).toBe(false)
+    expect(assessmentOf(result, 'coordinator-absorbing-responsibilities').evaluated).toBe(false)
+    expect(result.exclusions).toContainEqual({
+      kind: 'growing-state-machine',
+      object: 'same-second-unknown',
+      reason: '观测顺序无法核实',
+    })
+    expect(result.exclusions).toContainEqual({
+      kind: 'coordinator-absorbing-responsibilities',
+      object: 'src/coordinator.ts',
+      reason: '观测顺序无法核实',
+    })
+  })
+
+  it('rejects contradictory orders: duplicated order values, duplicated commits and partial ordering', () => {
+    const at = commitDay(0)
+    const result = detectArchitectureRisks({
+      observedAt,
+      stateMachines: [
+        {
+          machine: 'duplicated-order',
+          observations: [
+            { at, branchCount: 4, commit: 'f'.repeat(40), order: 0 },
+            { at, branchCount: 6, commit: '0'.repeat(40), order: 0 },
+          ],
+        },
+        {
+          machine: 'duplicated-commit',
+          observations: [
+            { at, branchCount: 4, commit: 'f'.repeat(40), order: 0 },
+            { at, branchCount: 6, commit: 'f'.repeat(40), order: 1 },
+          ],
+        },
+        {
+          machine: 'partial-order',
+          observations: [
+            { at, branchCount: 4, commit: 'f'.repeat(40), order: 0 },
+            { at, branchCount: 6, commit: '0'.repeat(40) },
+          ],
+        },
+      ],
+    })
+    expect(assessmentOf(result, 'growing-state-machine').evaluated).toBe(false)
+    expect(result.exclusions.filter((item) => item.kind === 'growing-state-machine')).toHaveLength(
+      3,
+    )
+  })
+})

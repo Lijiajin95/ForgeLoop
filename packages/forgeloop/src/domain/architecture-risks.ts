@@ -242,6 +242,7 @@ export interface RiskStateMachineObservation {
   readonly at: string
   readonly branchCount: number
   readonly commit?: string
+  readonly order?: number
 }
 
 export interface RiskStateMachineInput {
@@ -255,6 +256,7 @@ export interface RiskCoordinatorObservation {
   readonly at: string
   readonly responsibilities: readonly string[]
   readonly commit?: string
+  readonly order?: number
 }
 
 export interface RiskCoordinatorInput {
@@ -394,6 +396,7 @@ export interface StateMachineObservation {
   readonly at: string
   readonly branchCount: number
   readonly commit: string | null
+  readonly order: number | null
 }
 
 export interface GrowingStateMachineEvidence {
@@ -409,6 +412,7 @@ export interface CoordinatorObservation {
   readonly responsibilities: readonly string[]
   readonly responsibilityCount: number
   readonly commit: string | null
+  readonly order: number | null
 }
 
 export interface CoordinatorEvidence {
@@ -1610,21 +1614,52 @@ function detectDuplicatedBusinessRules(context: RiskContext): DetectionOutcome {
   return evaluatedOutcome(kind, findings, [])
 }
 
+type OrderedObservation = {
+  readonly at: string
+  readonly commit: string | null
+  readonly order: number | null
+}
+
+function orderedObservations<T extends OrderedObservation>(observations: readonly T[]): T[] | null {
+  const ranked = observations.filter((observation) => observation.order !== null)
+  if (ranked.length === observations.length) {
+    const sorted = [...observations].sort((left, right) => (left.order ?? 0) - (right.order ?? 0))
+    const orders = new Set<number>()
+    const commits = new Set<string>()
+    for (const observation of sorted) {
+      const order = observation.order ?? 0
+      if (orders.has(order)) return null
+      orders.add(order)
+      if (observation.commit !== null) {
+        if (commits.has(observation.commit)) return null
+        commits.add(observation.commit)
+      }
+    }
+    return sorted
+  }
+  if (ranked.length > 0) return null
+  const sorted = [...observations].sort((left, right) => compareText(left.at, right.at))
+  for (let index = 1; index < sorted.length; index += 1) {
+    if (sorted[index - 1]?.at === sorted[index]?.at) return null
+  }
+  return sorted
+}
+
+function observationOrder(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
 function normalizeStateMachineObservations(
   entry: RiskStateMachineInput,
-): StateMachineObservation[] {
-  return entry.observations
-    .map((observation) => ({
+): StateMachineObservation[] | null {
+  return orderedObservations(
+    entry.observations.map((observation) => ({
       at: toIso(observation.at, '状态机观测时间'),
       branchCount: observation.branchCount,
       commit: observation.commit ?? null,
-    }))
-    .sort(
-      (left, right) =>
-        compareText(left.at, right.at) ||
-        compareText(left.commit ?? '', right.commit ?? '') ||
-        left.branchCount - right.branchCount,
-    )
+      order: observationOrder(observation.order),
+    })),
+  )
 }
 
 function stateMachineGrows(
@@ -1655,6 +1690,10 @@ function detectGrowingStateMachines(context: RiskContext): DetectionOutcome {
     if (seen.has(entry.machine)) throw new Error('重复的状态机证据: ' + entry.machine)
     seen.add(entry.machine)
     const observations = normalizeStateMachineObservations(entry)
+    if (observations === null) {
+      exclusions.push({ kind, object: entry.machine, reason: '观测顺序无法核实' })
+      continue
+    }
     if (observations.length < t.stateMachineMinObservations) {
       exclusions.push({
         kind,
@@ -1714,22 +1753,22 @@ function detectCoordinatorAbsorption(context: RiskContext): DetectionOutcome {
     if (entry.coordinator.trim() === '') throw new Error('协调器证据缺少路径')
     if (seen.has(entry.coordinator)) throw new Error('重复的协调器证据: ' + entry.coordinator)
     seen.add(entry.coordinator)
-    const observations: CoordinatorObservation[] = entry.observations
-      .map((observation) => {
+    const observations = orderedObservations(
+      entry.observations.map((observation) => {
         const responsibilities = uniqueSorted(observation.responsibilities)
         return {
           at: toIso(observation.at, '协调器观测时间'),
           responsibilities,
           responsibilityCount: responsibilities.length,
           commit: observation.commit ?? null,
+          order: observationOrder(observation.order),
         }
-      })
-      .sort(
-        (left, right) =>
-          compareText(left.at, right.at) ||
-          compareText(left.commit ?? '', right.commit ?? '') ||
-          left.responsibilityCount - right.responsibilityCount,
-      )
+      }),
+    )
+    if (observations === null) {
+      exclusions.push({ kind, object: entry.coordinator, reason: '观测顺序无法核实' })
+      continue
+    }
     if (observations.length < t.coordinatorMinObservations) {
       exclusions.push({
         kind,
