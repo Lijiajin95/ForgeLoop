@@ -480,6 +480,29 @@ describe('missing verification materials', () => {
     expect(runs).toEqual([])
   })
 
+  it('does not claim the command ran when the refusal record cannot be saved', async () => {
+    const blocked = join(project, 'blocked-refusal-dir')
+    writeFileSync(blocked, 'not a directory\n')
+    const built = await harness({
+      plan: planWith('blocked-refusal', { argv: ['node', 'verification/not-written.js'] }),
+      dir: blocked,
+    })
+
+    const outcome = await built.registry.run(built.reqId, 'blocked-refusal')
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('验证脚本未创建')
+    expect(outcome.text).toContain('拒绝记录未能保存')
+    expect(outcome.data).toMatchObject({
+      label: 'blocked-refusal',
+      executed: false,
+      exitCode: null,
+    })
+    expect(outcome.data).not.toHaveProperty('logPath')
+    const snapshot = built.registry.snapshot(built.reqId, built.handle.token)
+    expect(snapshot?.rejections).toContain('验证脚本未创建')
+    expect(snapshot?.runs).toEqual([])
+  })
+
   it('refuses a missing negative-control script without recording an executed failure', async () => {
     const plan = planWith('missing-control', {
       argv: ['node', 'verification/counter.mjs'],

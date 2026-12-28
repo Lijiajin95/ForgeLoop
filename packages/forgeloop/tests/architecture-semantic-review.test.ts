@@ -194,3 +194,48 @@ it('withdraws the full review when its corrected implementation file disappears 
   expect(later.counts.gitHistoryCandidates).toBe(1)
   expect(read().confirmed).toBe(1)
 })
+
+it('ignores malformed candidate evidence and reports references without a library entry as stale', () => {
+  publish('confirmed')
+  const data = sample(cutoff)
+  const valid = data.mappings.gitHistoryCandidates[0]
+  if (valid === undefined) throw new Error('missing candidate')
+  const libraryLine = valid.evidence.find((line) => line.startsWith('library:'))
+  if (libraryLine === undefined) throw new Error('missing library evidence')
+  const staleId = 'missing.entry'
+  repo.architectureP1.replaceSemanticMapping(project, commit, data.algorithmVersion, {
+    ...data,
+    mappings: {
+      ...data.mappings,
+      gitHistoryCandidates: [
+        valid,
+        {
+          from: { kind: 'rule', id: 'rules.entry' },
+          to: { kind: 'file', path: revised },
+          evidence: [libraryLine],
+        },
+        {
+          from: { kind: 'requirement', id: 'rules.entry' },
+          to: { kind: 'file', path: revised },
+          evidence: ['git-history:citation:not-a-library-reference'],
+        },
+        {
+          from: { kind: 'requirement', id: 'rules.entry' },
+          to: { kind: 'file', path: revised },
+          evidence: [42, libraryLine],
+        },
+        {
+          from: { kind: 'requirement', id: staleId },
+          to: { kind: 'file', path: revised },
+          evidence: ['library:' + staleId + '@1#' + 'a'.repeat(64)],
+        },
+      ],
+    },
+  })
+
+  expect(read().candidates.map((item) => [item.id, item.status, item.path])).toEqual([
+    ['rules.entry', 'confirmed', file],
+    ['rules.entry', 'confirmed', revised],
+    [staleId, 'stale', revised],
+  ])
+})

@@ -33,7 +33,7 @@ function config() {
 }
 
 function commandBoundary() {
-  const current = { head: tip, contract: true }
+  const current = { head: tip, contract: true, lsTree: true }
   const worker = vi
     .fn<() => Promise<workspace.CommandResult>>()
     .mockResolvedValue({ code: 0, stdout: '', stderr: '' })
@@ -42,7 +42,8 @@ function commandBoundary() {
     const response = (stdout: string, code = 0) => Promise.resolve({ stdout, code, stderr: '' })
     if (cmd === 'git') {
       if (args.includes('rev-parse')) return current.head ? response(current.head) : response('', 1)
-      if (args.includes('ls-tree')) return response(current.contract ? 'contract' : '')
+      if (args.includes('ls-tree'))
+        return response(current.lsTree ? 'contract' : '', current.lsTree ? 0 : 1)
       if (args.includes('show'))
         return current.contract && args.some((arg) => arg.startsWith(current.head + ':'))
           ? response('{}')
@@ -331,6 +332,66 @@ it('accumulates failed contract reads and honors retry deadlines through the mon
   expect(failureTwo).toMatchObject({ head: broken, state: 'failed', attempts: 2 })
   expect(Date.parse(failureTwo.nextAt) - Date.parse(failureTwo.updatedAt)).toBe(120000)
   await watcher.stop()
+})
+
+it('records a failed sync when the mainline contract tree cannot be read', async () => {
+  const { current } = commandBoundary()
+  current.lsTree = false
+  const watcher = new MainlineMonitor(repo, config())
+  const now = Date.parse('2030-02-01T00:00:00.000Z')
+
+  await watcher.check(now)
+  expect(state()).toMatchObject({
+    head: tip,
+    state: 'failed',
+    attempts: 1,
+    error: '无法读取主线契约',
+  })
+  await watcher.stop()
+})
+
+it('keeps the last success time when the mainline advances and queues the new head', async () => {
+  const { current, worker } = commandBoundary()
+  const previous: ArchitectureSyncStatus = {
+    head: sha('c'),
+    state: 'ready',
+    total: 1,
+    complete: 1,
+    updatedAt: '2030-01-01T00:00:00.000Z',
+    lastSuccessAt: '2029-12-31T00:00:00.000Z',
+  }
+  queueArchitectureSync(repo.architectureP1.db, project, previous)
+
+  const now = Date.parse('2030-01-02T00:00:00.000Z')
+  const watcher = new MainlineMonitor(repo, config())
+  await watcher.check(now)
+  expect(current.head).toBe(tip)
+  expect(state()).toMatchObject({
+    head: tip,
+    state: 'queued',
+    total: 1,
+    complete: 0,
+    lastSuccessAt: previous.lastSuccessAt,
+    updatedAt: new Date(now).toISOString(),
+  })
+  expect(worker).not.toHaveBeenCalled()
+  await watcher.stop()
+})
+
+it('leaves unsupported paths without a Git directory untouched', async () => {
+  const unsupported = mkdtempSync(join(tmpdir(), 'fl-monitor-no-git-'))
+  try {
+    const watcher = new MainlineMonitor(repo, {
+      project,
+      projectPath: unsupported,
+      recordsRoot: join(unsupported, 'records'),
+    })
+    await watcher.check(Date.now())
+    expect(state()).toBeUndefined()
+    await watcher.stop()
+  } finally {
+    rmSync(unsupported, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
 })
 
 it('rejects invalid heads, ignores malformed status rows, and ignores repositories without main', async () => {
