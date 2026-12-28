@@ -21,6 +21,7 @@ export interface DesignDocumentRuntime {
       requirement: Requirement,
       input: { created: boolean; source: string; analyze: boolean },
     ): string
+    revised(requirement: Requirement, input: { source: string; analyze: boolean }): string
   }
   requirementView(requirement: Requirement): unknown
 }
@@ -140,7 +141,8 @@ export class DesignDocumentIntake {
     document: DesignDocumentSnapshot
   }): OperationResult {
     const now = this.clock()
-    const updated = this.runtime.repo.appendVersion({
+    const stopped = this.runtime.repo.activeStop(input.requirement.reqId)
+    const revised = this.runtime.repo.appendVersion({
       reqId: input.requirement.reqId,
       text: input.text,
       revisedBy: input.by,
@@ -148,6 +150,16 @@ export class DesignDocumentIntake {
       now,
       document: { kind: 'project-doc', path: input.path },
     })
+    if (stopped) {
+      this.runtime.repo.setStatus(revised.reqId, 'blocked', input.requirement.blockedReason)
+    }
+    const updated = stopped
+      ? {
+          ...revised,
+          status: input.requirement.status,
+          blockedReason: input.requirement.blockedReason,
+        }
+      : revised
     recordRevisionInvalidation({
       repository: this.runtime.repo,
       reqId: input.requirement.reqId,
@@ -160,8 +172,7 @@ export class DesignDocumentIntake {
       '需求修订：旧请求所依据的版本已过期',
       now,
     )
-    const handoff = this.runtime.analysisQueue.accepted(updated, {
-      created: true,
+    const handoff = this.runtime.analysisQueue.revised(updated, {
       source: input.source,
       analyze: input.analyze,
     })
