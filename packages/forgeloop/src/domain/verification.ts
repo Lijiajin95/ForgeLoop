@@ -848,6 +848,24 @@ export function validateRequirementVerificationPlan(
     issues.push(...verificationControlReadinessIssues(plan))
   }
   issues.push(...verificationPlanBudgetIssues(plan))
+  issues.push(...verificationArgFilterIssues(plan))
+  return issues
+}
+
+const TEST_FILE_FILTER = /\.(?:test|spec)\.[cm]?[jt]sx?$/
+
+export function verificationArgFilterIssues(plan: VerificationPlan): string[] {
+  const issues: string[] = []
+  for (const scenario of plan.scenarios) {
+    for (const check of scenario.checks ?? []) {
+      const separator = check.argv.indexOf('--')
+      if (separator === -1) continue
+      if (!check.argv.slice(separator + 1).some((arg) => TEST_FILE_FILTER.test(arg))) continue
+      issues.push(
+        `验证命令 ${check.label} 把测试文件放在 \`--\` 之后：vitest 不会按文件过滤而会跑全量套件；请去掉 \`--\`（例如 pnpm --filter forgeloop-dsh run test tests/xxx.test.ts）`,
+      )
+    }
+  }
   return issues
 }
 

@@ -57,7 +57,7 @@ ${
     : ''
 }
 - 正向 acceptance 必须真实调用候选业务入口并检查运行时结果（说明文本、状态、记录）；不得读候选源码文本、正则匹配源码字面量当验收证据——源码里的插值变量或空格与运行结果不同，会误伤正确实现。源码字面量只可作 artifact 类补充。
-- 回归检查只引用与本次改动相关的既有测试文件或 package.json 已有的快速入口；不要把整仓 \`pnpm test\` / \`vitest run\` 当成一条回归命令（慢，且包含与本需求无关的既有失败）。
+- 回归检查只引用与本次改动相关的既有测试文件或 package.json 已有的快速入口；不要把整仓 \`pnpm test\` / \`vitest run\` 当成一条回归命令（慢，且包含与本需求无关的既有失败）。\n- 过滤测试文件时不要把文件放在 \`--\` 之后：本仓库 \`pnpm ... run test -- tests/x.test.ts\` 不会过滤（vitest 会跑全量套件）；直接写 \`pnpm --filter forgeloop-dsh run test tests/x.test.ts\` 或 \`pnpm --filter forgeloop-dsh exec vitest run tests/x.test.ts\`。
 - 候选没有公开 scripts 或 bin 时，用公开接口事实里的真实文件作为入口，不要扫描猜测。
 - 候选工作区是已提交的固定快照，\`git status\` 干净；范围检查应与基线提交比较，不能依赖未提交改动。
 - 异常/边界断言必须自建临时输入，不能依赖候选仓库当前状态。
