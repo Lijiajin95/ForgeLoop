@@ -132,6 +132,19 @@ describe('每日重型验证', () => {
     expect(workflow).toContain('exit "$failed"')
   })
 
+  it('给每日重型验证的受控变异留出与质量门禁一致的时间预算', () => {
+    const qualityMutation = jobSection(read('.github/workflows/quality.yml'), 'mutation')
+    const heavy = jobSection(workflow, 'heavy')
+    const qualityBudget = Number(
+      qualityMutation.match(/FORGELOOP_MUTATION_TIMEOUT_MINUTES: '(\d+)'/)?.[1],
+    )
+    const heavyBudget = Number(heavy.match(/FORGELOOP_MUTATION_TIMEOUT_MINUTES: '(\d+)'/)?.[1])
+    const heavyTimeout = Number(heavy.match(/timeout-minutes: (\d+)/)?.[1])
+    expect(qualityBudget).toBeGreaterThan(0)
+    expect(heavyBudget).toBeGreaterThanOrEqual(qualityBudget)
+    expect(heavyTimeout).toBeGreaterThan(heavyBudget + 10)
+  })
+
   it('自动获取报告：从本次运行工件生成简报并登记修复任务', () => {
     expect(workflow).toContain('--from-dir .cache/ci-artifacts')
     expect(workflow).toContain('issues: write')
