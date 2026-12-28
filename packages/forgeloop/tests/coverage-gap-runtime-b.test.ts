@@ -855,12 +855,17 @@ describe('workspace command edge cases', () => {
     expect(result).toEqual({ code: 0, stdout: '', stderr: '' })
   })
 
-  it('kills a command that exceeds the output limit and reports the limit', async () => {
+  it('reports the output limit even when the command ignores termination and keeps writing', async () => {
     const result = await runCommand(
       'node',
       [
         '-e',
-        'process.stdout.write(Buffer.alloc(40 * 1024 * 1024)); setTimeout(() => process.stdout.write(Buffer.alloc(40 * 1024 * 1024)), 50)',
+        [
+          'process.on("SIGTERM", () => {})',
+          'process.stdout.write(Buffer.alloc(40 * 1024 * 1024))',
+          'setTimeout(() => process.stdout.write(Buffer.alloc(40 * 1024 * 1024)), 50)',
+          'setTimeout(() => process.stdout.write(Buffer.alloc(1024 * 1024), () => process.exit(0)), 200)',
+        ].join(';'),
       ],
       dir,
       20_000,
