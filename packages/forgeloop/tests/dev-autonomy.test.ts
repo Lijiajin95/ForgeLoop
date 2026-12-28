@@ -243,8 +243,17 @@ describe('transient failure classification', () => {
       'You have insufficient credits to make this request',
       '需求已处于终态 cancelled',
       '研发自验证不足：缺少白盒或黑盒检查证据',
+      'HTTP 400 invalid_request_error：bad parameter',
     ]) {
       expect(classifyFailure(reason), reason).toBe('fatal')
+    }
+    for (const reason of [
+      '业务验收未取得结论：原生子 Agent 未正常完成：error（400: {"message":"[code=context_length_exceeded] Input is too long: the request exceeds the model\'s token context limit (1048568 tokens). Compact the conversation and retry."}）',
+      'context_length_exceeded',
+      'maximum context length exceeded',
+      '上下文超限（context_overflow）',
+    ]) {
+      expect(classifyFailure(reason), reason).toBe('context_overflow')
     }
     expect(classifyFailure(''), '空原因').toBe('fatal')
     expect(classifyFailure('  '), '纯空白原因').toBe('fatal')

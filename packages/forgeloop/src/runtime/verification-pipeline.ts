@@ -9,6 +9,7 @@ import type { PlanReview, VerificationReport } from '../domain/verification.js'
 import { validateScenarioEvidence, validateVerificationCoverage } from '../domain/verification.js'
 import { validateControlCoverage } from '../domain/verification-controls.js'
 import { classifyVerificationFailure } from '../domain/verification-failure.js'
+import { classifyFailure } from '../domain/failure-classification.js'
 import { decideVerificationReuse } from '../domain/verification-outcome.js'
 import { verificationBlocking } from './service-helpers.js'
 import {
@@ -1142,48 +1143,20 @@ export class VerificationPipeline {
 
     const dir = join(verification.evidenceDir, 'business-review')
     mkdirSync(dir, { recursive: true })
-    const started = Date.now()
-    let run: Awaited<ReturnType<AgentRunner['run']>>
-    try {
-      run = await this.deps.runner.run({
-        role: AGENT_VERIFY,
-        cwd: dir,
-        prompt: businessReviewPrompt({
-          requirement,
-          analysis,
-          plan,
-          candidateSha256,
-          commands: facts,
-        }),
-        permission: 'workspace-write',
-        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-        transcriptPath: join(dir, 'business-review.jsonl'),
-        signal,
-        tools: 'none',
-        source: requirement.source,
-        workKey: `business-review:${reqId}:v${plan.planVersion}:${candidateSha256}`,
-        attempt: 1,
-        phase: 'business-review',
-        childSessionId: sessionId ?? verification.sessionId,
-        candidateSha256,
-        reqId,
-      })
-    } catch (error) {
-      this.deps.repo.setStatus(reqId, 'blocked', `业务终审未取得结论：${errorMessage(error)}`)
-      return { state: 'failed', detail: `业务终审未取得结论：${errorMessage(error)}` }
-    }
-    this.deps.charge(reqId, started)
-    if (run.status !== 'completed') {
-      this.deps.repo.setStatus(
-        reqId,
-        'blocked',
-        `业务终审 Agent ${runStatusLabel(run.status)}：${run.reason}`,
-      )
-      return {
-        state: 'failed',
-        detail: `业务终审未取得结论：${run.reason}`,
-      }
-    }
+    const turn = await this.runBusinessReviewTurn({
+      reqId,
+      requirement,
+      analysis,
+      plan,
+      verification,
+      candidateSha256,
+      facts,
+      dir,
+      signal,
+      sessionId,
+    })
+    if (!turn.ok) return turn.outcome
+    const { run } = turn
     let review: BusinessReview
     try {
       review = parseBusinessReview(run.text)
@@ -1277,5 +1250,103 @@ export class VerificationPipeline {
       existsSync(record.reportPath) &&
       sha256OfText(readFileSync(record.reportPath, 'utf8')) === record.reportSha256
     )
+  }
+
+  private async runBusinessReviewTurn(input: {
+    reqId: string
+    requirement: Requirement
+    analysis: RequirementAnalysis
+    plan: TaskPlan
+    verification: VerificationRecord
+    candidateSha256: string
+    facts: Parameters<typeof businessReviewPrompt>[0]['commands']
+    dir: string
+    signal: AbortSignal
+    sessionId?: string | undefined
+  }): Promise<
+    | { ok: true; run: Awaited<ReturnType<AgentRunner['run']>> }
+    | { ok: false; outcome: { state: 'failed'; detail: string } }
+  > {
+    const started = Date.now()
+    try {
+      const run = await this.deps.runner.run({
+        role: AGENT_VERIFY,
+        cwd: input.dir,
+        prompt: businessReviewPrompt({
+          requirement: input.requirement,
+          analysis: input.analysis,
+          plan: input.plan,
+          candidateSha256: input.candidateSha256,
+          commands: input.facts,
+        }),
+        permission: 'workspace-write',
+        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+        transcriptPath: join(input.dir, 'business-review.jsonl'),
+        signal: input.signal,
+        tools: 'none',
+        source: input.requirement.source,
+        workKey: `business-review:${input.reqId}:v${input.plan.planVersion}:${input.candidateSha256}`,
+        attempt: 1,
+        phase: 'business-review',
+        childSessionId: input.sessionId ?? input.verification.sessionId,
+        candidateSha256: input.candidateSha256,
+        reqId: input.reqId,
+      })
+      this.deps.charge(input.reqId, started)
+      if (run.status === 'completed') return { ok: true, run }
+      if (classifyFailure(run.reason) === 'context_overflow') {
+        return {
+          ok: false,
+          outcome: this.recordContextOverflow(
+            input.reqId,
+            input.plan,
+            input.candidateSha256,
+            run.reason,
+          ),
+        }
+      }
+      this.deps.repo.setStatus(
+        input.reqId,
+        'blocked',
+        `业务终审 Agent ${runStatusLabel(run.status)}：${run.reason}`,
+      )
+      return {
+        ok: false,
+        outcome: { state: 'failed', detail: `业务终审未取得结论：${run.reason}` },
+      }
+    } catch (error) {
+      const message = errorMessage(error)
+      if (classifyFailure(message) === 'context_overflow') {
+        return {
+          ok: false,
+          outcome: this.recordContextOverflow(
+            input.reqId,
+            input.plan,
+            input.candidateSha256,
+            message,
+          ),
+        }
+      }
+      const detail = `业务终审未取得结论：${message}`
+      this.deps.repo.setStatus(input.reqId, 'blocked', detail)
+      return { ok: false, outcome: { state: 'failed', detail } }
+    }
+  }
+
+  private recordContextOverflow(
+    reqId: string,
+    plan: TaskPlan,
+    candidateSha256: string,
+    reason: string,
+  ): { state: 'failed'; detail: string } {
+    const detail = `业务终审未取得结论（上下文超限，context_overflow）：${reason}`
+    this.deps.repo.recordFailureRound(reqId, {
+      roundId: `business-review-context-${plan.planVersion}-${candidateSha256.slice(0, 12)}-${this.deps.now()}`,
+      stage: FAILURE_BUSINESS_REVIEW,
+      summary: detail.slice(0, 1000),
+      occurredAt: this.deps.now(),
+    })
+    this.deps.repo.setStatus(reqId, 'blocked', detail)
+    return { state: 'failed', detail }
   }
 }

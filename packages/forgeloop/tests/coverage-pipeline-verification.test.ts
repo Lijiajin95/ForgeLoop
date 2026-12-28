@@ -1387,6 +1387,21 @@ describe('executeBusinessReview', () => {
     expect(blockedReasonOf()).toBe('业务终审 Agent 超时：no output')
   })
 
+  it('classifies a returned context overflow and records a failed business review round', async () => {
+    const built = setup({
+      business: (request) =>
+        agentResult(request, '', 'error', '原生子 Agent 未正常完成：context_length_exceeded'),
+    })
+    seedPassingVerification(built)
+    const outcome = await built.pipeline.executeBusinessReview(REQ_ID, signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('上下文超限')
+    expect(outcome.detail).toContain('context_length_exceeded')
+    expect(statusOf()).toBe('blocked')
+    expect(blockedReasonOf()).toContain('上下文超限')
+    expect(repo.failureRounds(REQ_ID).map((round) => round.stage)).toEqual(['business_review'])
+  })
+
   it('fails closed when the business review answer is malformed', async () => {
     const built = setup({ business: (request) => agentResult(request, 'not json') })
     seedPassingVerification(built)
@@ -1582,6 +1597,23 @@ describe('verification evidence and host failures', () => {
     expect(blockedReasonOf()).toContain('reviewer unavailable')
     expect(repo.verification(REQ_ID, 1)?.reportSha256).toBe(verificationSha256)
     expect(repo.businessReview(REQ_ID, 1)).toBeNull()
+  })
+
+  it('classifies a thrown context overflow and records a failed business review round', async () => {
+    const built = setup({
+      business: () => {
+        throw new Error('context_length_exceeded: input is too long')
+      },
+    })
+    const { verificationSha256 } = seedPassingVerification(built)
+    const outcome = await built.pipeline.executeBusinessReview(REQ_ID, signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('上下文超限')
+    expect(outcome.detail).toContain('context_length_exceeded')
+    expect(statusOf()).toBe('blocked')
+    expect(blockedReasonOf()).toContain('上下文超限')
+    expect(repo.verification(REQ_ID, 1)?.reportSha256).toBe(verificationSha256)
+    expect(repo.failureRounds(REQ_ID).map((round) => round.stage)).toEqual(['business_review'])
   })
 })
 

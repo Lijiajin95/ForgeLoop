@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { LegacyVerification } from '../src/runtime/legacy-verification.js'
 import { resolveConfig } from '../src/config.js'
@@ -12,6 +12,7 @@ import type { VerificationCheckRecord } from '../src/runtime/verification-checks
 import type { Requirement, RequirementAnalysis } from '../src/domain/requirement.js'
 import { runFormalTest } from '../src/runtime/formal-test.js'
 import { VerificationCheckRegistry } from '../src/runtime/verification-checks.js'
+import type { AgentOpenRequest, AgentSession } from '../src/runtime/agent-runner.js'
 import {
   arrayFieldOf,
   parseJsonRecord,
@@ -120,10 +121,15 @@ let activityEvents: Array<Record<string, unknown>> = []
 let preparationUpdates: Array<[string, Record<string, unknown>]> = []
 let controlsMode: 'results' | 'null' = 'results'
 let devPrecheckCommand: string[] = []
+let openAgentHandler: ((request: AgentOpenRequest) => Promise<AgentSession>) | null = null
+let openedRequests: AgentOpenRequest[] = []
+let sentSessionIds: string[] = []
+let closedSessionIds: string[] = []
 let responses: Array<{
   status: 'completed' | 'aborted' | 'timeout' | 'error'
   text: string
   reason?: string
+  throw?: string
 }> = []
 
 const check = {
@@ -267,8 +273,10 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     repo,
     now: () => '2026-11-03T10:00:00.000Z',
     charge: () => undefined,
-    openAgent: () => {
-      throw new Error('not used')
+    openAgent: (request) => {
+      if (openAgentHandler === null) throw new Error('not used')
+      openedRequests.push(request)
+      return openAgentHandler(request)
     },
     checks,
   })
@@ -306,7 +314,49 @@ function preparation(checks: unknown[]): string {
   })
 }
 
-function verify(planOverride?: VerificationPlan, requirementText = '实现改动') {
+function validControls(): string {
+  return JSON.stringify({
+    controls: [
+      {
+        label: 'check-1',
+        patch: 'verification/controls/fault.patch',
+        expected_failure_output: 'marker-missing',
+      },
+    ],
+  })
+}
+
+function responseSession(sessionId: string): AgentSession {
+  return {
+    sessionId,
+    send: (turn) => {
+      sentSessionIds.push(sessionId)
+      prompts.push(turn.prompt)
+      turn.onActivity?.(activityEvents)
+      const next = responses.shift()
+      if (next?.throw !== undefined) return Promise.reject(new Error(next.throw))
+      return Promise.resolve({
+        status: next?.status ?? sendStatus,
+        text: next?.text ?? '',
+        sessionId,
+        reason: next?.reason ?? 'verification stopped',
+        transcriptPath: join(root, 'transcript.jsonl'),
+        durationMs: 1,
+        toolCalls: [],
+      })
+    },
+    close: () => {
+      closedSessionIds.push(sessionId)
+      return Promise.resolve()
+    },
+  }
+}
+
+function verify(
+  planOverride?: VerificationPlan,
+  requirementText = '实现改动',
+  overrides: { candidateVersion?: number; sessionCandidateVersion?: number } = {},
+) {
   const diffPath = join(root, 'candidate.diff')
   writeFileSync(diffPath, 'diff --git a/a.ts b/a.ts\n', 'utf8')
   const requirement: Requirement = {
@@ -353,7 +403,7 @@ function verify(planOverride?: VerificationPlan, requirementText = '实现改动
     candidate: {
       reqId: 'req-1',
       planVersion: 1,
-      candidateVersion: 1,
+      candidateVersion: overrides.candidateVersion ?? 1,
       candidateSha256: 'c'.repeat(64),
       requirementVersion: 1,
       baselineCommit: 'b'.repeat(40),
@@ -365,30 +415,16 @@ function verify(planOverride?: VerificationPlan, requirementText = '实现改动
     devWorkspace: join(root, 'dev'),
     signal: new AbortController().signal,
     verification: {
-      session: {
-        sessionId: 'session-verify',
-        send: (turn: {
-          prompt: string
-          onActivity?: (events: readonly Record<string, unknown>[]) => void
-        }) => {
-          prompts.push(turn.prompt)
-          turn.onActivity?.(activityEvents)
-          const next = responses.shift()
-          return Promise.resolve({
-            status: next?.status ?? sendStatus,
-            text: next?.text ?? '',
-            sessionId: 'session-verify',
-            reason: next?.reason ?? 'verification stopped',
-            transcriptPath: join(root, 'transcript.jsonl'),
-            durationMs: 1,
-            toolCalls: [],
-          })
-        },
-        close: () => Promise.resolve(),
-      },
+      session: responseSession('session-verify'),
       sessionId: 'session-verify',
       plan: planOverride ?? designWithChecks,
-      close: () => Promise.resolve(),
+      ...(overrides.sessionCandidateVersion === undefined
+        ? {}
+        : { candidateVersion: overrides.sessionCandidateVersion }),
+      close: () => {
+        closedSessionIds.push('session-verify')
+        return Promise.resolve()
+      },
     },
   })
 }
@@ -418,6 +454,10 @@ beforeEach(() => {
   prompts = []
   controlsMode = 'results'
   devPrecheckCommand = []
+  openAgentHandler = null
+  openedRequests = []
+  sentSessionIds = []
+  closedSessionIds = []
   responses = []
   snapshot = { runs: [runRecord()], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
   sendStatus = 'completed'
@@ -969,5 +1009,311 @@ describe('legacy attempt recovery and canonical evidence', () => {
     expect(result.detail).toContain('移除检查：extra；变更检查：无')
     expect(result.detail).toContain('未提供 change_reason')
     expect(result.verification).toBeNull()
+  })
+})
+
+describe('verification context bounds and recovery', () => {
+  beforeEach(() => {
+    state.controls = validControls()
+  })
+
+  it('uses a fresh verification session when the candidate version changes', async () => {
+    openAgentHandler = (request) => {
+      expect(request.workKey).toContain('candidate-2')
+      return Promise.resolve(responseSession('session-candidate-2'))
+    }
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithChecks, '实现改动', {
+      candidateVersion: 2,
+      sessionCandidateVersion: 1,
+    })
+    expect(outcome.state).toBe('pass')
+    expect(openedRequests).toHaveLength(1)
+    expect(openedRequests[0]?.workKey).toContain('candidate-2')
+    expect(sentSessionIds).toEqual(['session-candidate-2', 'session-candidate-2'])
+    expect(closedSessionIds).toContain('session-verify')
+  })
+
+  it('blocks when a fresh candidate verification session cannot be opened', async () => {
+    openAgentHandler = () => Promise.reject(new Error('host refused'))
+    const outcome = await verify(designWithChecks, '实现改动', {
+      candidateVersion: 2,
+      sessionCandidateVersion: 1,
+    })
+    expect(outcome).toMatchObject({
+      state: 'block',
+      verification: null,
+      failureKind: 'test_error',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('独立测试会话无法建立：host refused')
+    expect(openedRequests).toHaveLength(1)
+  })
+
+  it('reuses the verification session when the candidate version matches', async () => {
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(designWithChecks, '实现改动', {
+      candidateVersion: 1,
+      sessionCandidateVersion: 1,
+    })
+    expect(outcome.state).toBe('pass')
+    expect(openedRequests).toHaveLength(0)
+    expect(sentSessionIds).toEqual(['session-verify', 'session-verify'])
+  })
+
+  it('retries a context-overflowing business review in a fresh session with the same candidate evidence', async () => {
+    openAgentHandler = (request) => {
+      expect(request.workKey).toContain('candidate-1-review-recovery')
+      return Promise.resolve(responseSession('session-review-recovery'))
+    }
+    responses = [
+      { status: 'completed', text: '' },
+      {
+        status: 'error',
+        text: '',
+        reason:
+          '原生子 Agent 未正常完成：error（400: {"message":"[code=context_length_exceeded] Input is too long: exceeds the model\'s token context limit"}）',
+      },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify()
+    expect(outcome.state).toBe('pass')
+    expect(openedRequests).toHaveLength(1)
+    expect(openedRequests[0]?.workKey).toContain('candidate-1-review-recovery')
+    expect(sentSessionIds).toEqual(['session-verify', 'session-verify', 'session-review-recovery'])
+    expect(businessReviews[0]).toMatchObject({
+      sessionId: 'session-review-recovery',
+      candidateSha256: 'c'.repeat(64),
+    })
+    expect(failureRounds).toHaveLength(1)
+    expect(String(recordOf(failureRounds[0])['summary'])).toContain('context_length_exceeded')
+    const dir = dirname(requireValue(outcome.verification).reportPath)
+    const sidecar = parseJsonRecord(
+      readFileSync(join(dir, 'business-review-error.json'), 'utf8'),
+      '业务验收错误',
+    )
+    expect(sidecar['failureKind']).toBe('context_overflow')
+    expect(closedSessionIds).toContain('session-verify')
+  })
+
+  it('blocks after a recovered business review also overflows the context', async () => {
+    openAgentHandler = () => Promise.resolve(responseSession('session-review-recovery'))
+    const overflow = {
+      status: 'error' as const,
+      text: '',
+      reason: 'context_length_exceeded',
+    }
+    responses = [{ status: 'completed', text: '' }, overflow, { ...overflow }]
+    const outcome = await verify()
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'context_overflow',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('context_length_exceeded')
+    expect(failureRounds).toHaveLength(2)
+    expect(openedRequests).toHaveLength(1)
+    expect(sentSessionIds).toEqual(['session-verify', 'session-verify', 'session-review-recovery'])
+  })
+
+  it('blocks with context_overflow when the recovery session cannot be opened', async () => {
+    openAgentHandler = () => Promise.reject(new Error('recovery host refused'))
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'error', text: '', reason: 'context_length_exceeded' },
+    ]
+    const outcome = await verify()
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'context_overflow',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('上下文超限')
+    expect(outcome.detail).toContain('recovery host refused')
+    expect(failureRounds).toHaveLength(1)
+    expect(openedRequests).toHaveLength(1)
+  })
+
+  it('recovers when the business review turn throws a context-overflow error', async () => {
+    openAgentHandler = () => Promise.resolve(responseSession('session-review-recovery'))
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: '', throw: 'context_length_exceeded' },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify()
+    expect(outcome.state).toBe('pass')
+    expect(businessReviews[0]).toMatchObject({ sessionId: 'session-review-recovery' })
+    expect(String(recordOf(failureRounds[0])['summary'])).toContain('context_length_exceeded')
+  })
+
+  it('blocks a thrown non-context business review failure without starting recovery', async () => {
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: '', throw: 'socket hang up' },
+    ]
+    const outcome = await verify()
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'test_error',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('业务验收未取得结论：socket hang up')
+    expect(failureRounds).toHaveLength(1)
+    expect(openedRequests).toHaveLength(0)
+  })
+
+  it('blocks a thrown business review repair turn', async () => {
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: 'not json' },
+      { status: 'completed', text: '', throw: 'repair crashed' },
+    ]
+    const outcome = await verify()
+    expect(outcome).toMatchObject({ state: 'block', failureKind: 'test_error' })
+    expect(outcome.detail).toContain('业务验收补充未取得结论：repair crashed')
+    expect(failureRounds).toHaveLength(1)
+    expect(openedRequests).toHaveLength(0)
+  })
+
+  it('blocks a thrown business review retry turn', async () => {
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: businessReview({ acceptance: [] }) },
+      { status: 'completed', text: '', throw: 'retry crashed' },
+    ]
+    const outcome = await verify()
+    expect(outcome).toMatchObject({ state: 'block', failureKind: 'test_error' })
+    expect(outcome.detail).toContain('业务验收补充未取得结论：retry crashed')
+    expect(failureRounds).toHaveLength(1)
+    expect(openedRequests).toHaveLength(0)
+  })
+
+  it('blocks a thrown verification execution turn with context_overflow', async () => {
+    responses = [{ status: 'completed', text: '', throw: 'context_length_exceeded' }]
+    const outcome = await verify()
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'context_overflow',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('测试执行未取得结论：context_length_exceeded')
+    expect(failureRounds).toHaveLength(1)
+    expect(businessReviews).toHaveLength(0)
+  })
+
+  it('records no invented runs when execution throws before a snapshot exists', async () => {
+    snapshot = null
+    responses = [{ status: 'completed', text: '', throw: 'context_length_exceeded' }]
+    const outcome = await verify()
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'context_overflow',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('测试执行未取得结论：context_length_exceeded')
+    const evidence = parseJsonRecord(requireValue(outcome.verification).reportJson)
+    expect(evidence['commands']).toEqual([])
+  })
+
+  it('blocks a thrown verification preparation turn with context_overflow', async () => {
+    responses = [{ status: 'completed', text: '', throw: 'context_length_exceeded' }]
+    const outcome = await verify(designWithoutChecks)
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'context_overflow',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('测试执行准备未完成：context_length_exceeded')
+    expect(failureRounds).toHaveLength(1)
+    expect(businessReviews).toHaveLength(0)
+  })
+
+  it('advances the verification session generation from existing candidates', async () => {
+    repository?.recordCodeCandidate({
+      requirementId: 'req-1',
+      planVersion: 1,
+      candidateVersion: 2,
+      candidateSha256: 'c'.repeat(64),
+      requirementVersion: 1,
+      baselineCommit: 'b'.repeat(40),
+      snapshotCommit: 's'.repeat(40),
+      diffPath: join(root, 'candidate.diff'),
+      diffSha256: 'd'.repeat(64),
+      createdAt: '2026-11-03T10:00:00.000Z',
+    })
+    openAgentHandler = () => Promise.resolve(responseSession('session-plan'))
+    responses = [
+      {
+        status: 'completed',
+        text: JSON.stringify({
+          scenarios: [
+            {
+              scenario: '完成改动',
+              acceptance_criterion: '改动可见',
+              method: '检查文件',
+              required: true,
+              checks: [{ label: 'check-1', argv: ['node', '-e', 'process.exit(0)'] }],
+            },
+          ],
+        }),
+      },
+    ]
+    const requirement: Requirement = {
+      reqId: 'req-1',
+      project: 'demo',
+      status: 'specified',
+      blockedReason: '',
+      versions: [
+        {
+          version: 1,
+          text: '实现改动',
+          createdAt: '2026-11-03T10:00:00.000Z',
+          revisedBy: 'owner',
+          source: 'test',
+        },
+      ],
+      submittedBy: 'owner',
+      source: 'test',
+    }
+    const analysis: RequirementAnalysis = {
+      analysisVersion: 1,
+      requirementVersion: 1,
+      goal: '实现改动',
+      scenarios: ['完成改动'],
+      acceptanceCriteria: ['改动可见'],
+      businessRules: [],
+      exceptions: [],
+      clarifications: [],
+      createdAt: '2026-11-03T10:00:00.000Z',
+    }
+    const opened = await verification.openVerification({
+      reqId: 'req-1',
+      requirement,
+      analysis,
+      signal: new AbortController().signal,
+      plan: {
+        taskPlanId: 'plan-1',
+        requirementId: 'req-1',
+        project: 'demo',
+        planVersion: 1,
+        requirementVersion: 1,
+        tasks: [],
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    })
+    expect(opened.ok).toBe(true)
+    if (!opened.ok) throw new Error('unreachable')
+    expect(opened.value.candidateVersion).toBe(3)
+    expect(openedRequests[0]?.workKey).toContain('candidate-3')
+    expect(opened.value.sessionId).toBe('session-plan')
+    await opened.value.close()
+    expect(closedSessionIds).toContain('session-plan')
   })
 })

@@ -199,6 +199,13 @@ describe('auto retry source and stage helpers', () => {
     expect(humanBlockedReason('需求争议：等待客户确认')).toBe(true)
     expect(humanBlockedReason('授权额度已用尽')).toBe(true)
     expect(humanBlockedReason('transient network error')).toBe(false)
+    expect(humanBlockedReason('业务验收未取得结论（上下文超限，context_overflow）：输入过长')).toBe(
+      true,
+    )
+    expect(
+      humanBlockedReason('测试未通过（context_overflow）：业务验收未取得结论（上下文超限）'),
+    ).toBe(true)
+    expect(humanBlockedReason('测试未通过（context_length_exceeded）：输入过长')).toBe(true)
   })
 
   it('does not treat verification blocking text with incidental keywords as a human block', () => {

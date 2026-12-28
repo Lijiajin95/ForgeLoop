@@ -54,12 +54,18 @@ const VERIFICATION_BLOCK_PREFIX = '测试未通过（'
 
 const AUTOMATIC_DEV_BLOCK_PREFIXES: readonly string[] = ['研发回合超时：', '研发回合被停止：']
 
+const CONTEXT_OVERFLOW_REASON = /上下文超限|context_length_exceeded/i
+
 export function humanBlockedReason(reason: string): boolean {
   const text = reason.trim()
   if (text.startsWith(VERIFICATION_BLOCK_PREFIX)) {
-    return text.startsWith(`${VERIFICATION_BLOCK_PREFIX}requirement_dispute）`)
+    return (
+      text.startsWith(`${VERIFICATION_BLOCK_PREFIX}requirement_dispute）`) ||
+      CONTEXT_OVERFLOW_REASON.test(text)
+    )
   }
   if (AUTOMATIC_DEV_BLOCK_PREFIXES.some((prefix) => text.startsWith(prefix))) return false
+  if (CONTEXT_OVERFLOW_REASON.test(text)) return true
   return HUMAN_REASON_PATTERNS.some((pattern) => pattern.test(text))
 }
 

@@ -986,3 +986,72 @@ it('rejects the commit when the requirement disappears after the initial activit
     lookup.mockRestore()
   }
 })
+
+describe('verification context failure state', () => {
+  it('blocks instead of staying verifying when business review has no conclusion', async () => {
+    const pipeline = makePipeline()
+    pipeline['verifyCandidate'] = () =>
+      Promise.resolve({
+        state: 'block',
+        detail:
+          '业务验收未取得结论（上下文超限，context_overflow）：context_length_exceeded；证据 /tmp/review',
+        blocking: ['context_length_exceeded'],
+        verification: verificationRecordOf('pass'),
+        failureKind: 'context_overflow',
+        repairRecommended: false,
+      })
+    const outcome = await pipeline['verifyContinuousCandidate'](
+      continuousInput({
+        reqId: 'req-1',
+        requirement: requirementOf(),
+        analysis,
+        plan,
+        candidate: candidate(),
+        workspace: root,
+        workspaceInfo: {
+          workspace: root,
+          baselineCommit: 'b'.repeat(40),
+          snapshotCommit: 's'.repeat(40),
+          fresh: false,
+        },
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('上下文超限')
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(statuses.at(-1)?.[2]).toContain('context_length_exceeded')
+  })
+
+  it('blocks and records a failure when the verification call throws', async () => {
+    const pipeline = makePipeline()
+    pipeline['deps'].legacyVerification.verifyCandidate = () =>
+      Promise.reject(new Error('原生子 Agent 未正常完成：context_length_exceeded'))
+    const outcome = await pipeline['verifyContinuousCandidate'](
+      continuousInput({
+        reqId: 'req-1',
+        requirement: requirementOf(),
+        analysis,
+        plan,
+        candidate: candidate(),
+        workspace: root,
+        workspaceInfo: {
+          workspace: root,
+          baselineCommit: 'b'.repeat(40),
+          snapshotCommit: 's'.repeat(40),
+          fresh: false,
+        },
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('独立测试或业务终审异常')
+    expect(outcome.detail).toContain('context_length_exceeded')
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(failureRounds).toHaveLength(1)
+  })
+})

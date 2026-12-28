@@ -38,20 +38,23 @@ import {
 } from '../domain/business-review.js'
 import { sha256OfText } from '../domain/delivery.js'
 import { errorMessage } from '../domain/errors.js'
+import { classifyFailure } from '../domain/failure-classification.js'
 import { asRecord, parseJsonObject } from '../domain/json.js'
 import { FAILURE_BUSINESS_REVIEW, FAILURE_VERIFICATION } from '../domain/counting.js'
-import { AGENT_VERIFY } from '../domain/agents.js'
 import type { Repository, VerificationRecord } from '../records/repository.js'
 import { VerificationAgent } from '../agents/verification-agent.js'
 import type { VerificationSession } from '../agents/verification-agent.js'
 import type { AgentOpenRequest, AgentRunResult, AgentSession } from './agent-runner.js'
 import type { CandidateFile } from './integration.js'
 import { businessReviewPrompt, verificationExecutionPrompt } from './prompts.js'
+import {
+  alignVerificationSession,
+  openVerificationSession,
+  reviewWithRecovery,
+} from './verification-session.js'
 import { verificationPreparationPrompt } from './verification-preparation-prompt.js'
 import {
   VERIFICATION_CHECK_TOOL,
-  VERIFICATION_EVIDENCE_TOOL,
-  VERIFICATION_MATERIAL_TOOL,
   VerificationCheckRegistry,
   verificationMaterialsDigest,
   type VerificationCheckRecord,
@@ -123,10 +126,21 @@ export interface LegacyBusinessReviewInput {
 }
 
 export interface LegacyVerificationSession {
-  readonly session: AgentSession
-  readonly sessionId: string
+  session: AgentSession
+  sessionId: string
   readonly plan: VerificationPlan
+  candidateVersion?: number
   close(): Promise<void>
+}
+
+function failureKindOf(detail: string): string {
+  return classifyFailure(detail) === 'context_overflow' ? 'context_overflow' : 'test_error'
+}
+
+function latestCandidateVersion(repo: Repository, reqId: string, planVersion: number): number {
+  const maybe: Partial<Repository> = repo
+  if (typeof maybe.latestCodeCandidate !== 'function') return 0
+  return repo.latestCodeCandidate(reqId, planVersion)?.candidateVersion ?? 0
 }
 
 function agentNoteOf(text: string): string {
@@ -174,21 +188,17 @@ export class LegacyVerification {
   > {
     const dir = verificationPlanDir(this.deps.config, input.reqId, input.plan.planVersion)
     mkdirSync(dir, { recursive: true })
+    const candidateVersion =
+      latestCandidateVersion(this.deps.repo, input.reqId, input.plan.planVersion) + 1
     let session: AgentSession
     try {
-      session = await this.deps.openAgent({
-        role: AGENT_VERIFY,
-        cwd: this.deps.config.projectPath,
-        permission: 'workspace-write',
-        allowTools: [
-          VERIFICATION_CHECK_TOOL,
-          VERIFICATION_MATERIAL_TOOL,
-          VERIFICATION_EVIDENCE_TOOL,
-        ],
+      session = await openVerificationSession({
         reqId: input.reqId,
-        source: input.requirement.source,
-        workKey: `verify-session:${input.reqId}:v${input.plan.planVersion}`,
-        phase: 'verify',
+        requirement: input.requirement,
+        plan: input.plan,
+        generation: `candidate-${candidateVersion}`,
+        projectPath: this.deps.config.projectPath,
+        openAgent: this.deps.openAgent,
       })
     } catch (error) {
       const detail = `测试方案未取得可用结果：${errorMessage(error)}`
@@ -226,14 +236,16 @@ export class LegacyVerification {
       this.deps.charge(input.reqId, started)
     }
     writeFileSync(join(dir, 'verification-plan.json'), `${JSON.stringify(plan, null, 2)}\n`, 'utf8')
+    const handle: LegacyVerificationSession = {
+      session,
+      sessionId: session.sessionId,
+      plan,
+      candidateVersion,
+      close: () => handle.session.close(),
+    }
     return {
       ok: true,
-      value: {
-        session,
-        sessionId: session.sessionId,
-        plan,
-        close: () => session.close(),
-      },
+      value: handle,
     }
   }
 
@@ -253,24 +265,38 @@ export class LegacyVerification {
             detail: string
             blocking: string[]
             verification: VerificationRecord
+            failureKind?: string
             repairRecommended?: boolean
           }
         }
       }
   > {
-    const run = await input.input.session.send({
-      prompt: input.basePrompt,
-      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-      transcriptPath: join(input.input.dir, input.transcript),
-      signal: input.input.signal,
-    })
-    this.deps.charge(input.input.reqId, input.chargeFrom)
+    let run: AgentRunResult
+    try {
+      run = await input.input.session.send({
+        prompt: input.basePrompt,
+        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+        transcriptPath: join(input.input.dir, input.transcript),
+        signal: input.input.signal,
+      })
+    } catch (error) {
+      const detail = `业务验收未取得结论：${errorMessage(error)}`
+      this.recordBusinessReviewError({
+        ...input.input,
+        detail,
+        kind: failureKindOf(detail),
+        blocking: [detail],
+      })
+      return { ok: false, result: this.businessReviewBlock(detail, input.input.verification) }
+    } finally {
+      this.deps.charge(input.input.reqId, input.chargeFrom)
+    }
     if (run.status === 'completed') return { ok: true, run }
     const detail = `业务验收未取得结论：${run.reason}`
     this.recordBusinessReviewError({
       ...input.input,
       detail,
-      kind: 'test_error',
+      kind: failureKindOf(detail),
       blocking: [run.reason],
     })
     return {
@@ -282,6 +308,7 @@ export class LegacyVerification {
           detail,
           blocking: [run.reason],
           verification: input.input.verification,
+          failureKind: failureKindOf(detail),
           repairRecommended: false,
         },
       },
@@ -304,28 +331,42 @@ export class LegacyVerification {
             detail: string
             blocking: string[]
             verification: VerificationRecord
+            failureKind?: string
             repairRecommended: boolean
           }
         }
       }
   > {
     const repairStarted = Date.now()
-    const repairRun = await input.input.session.send({
-      prompt: `${input.basePrompt}
+    let repairRun: AgentRunResult
+    try {
+      repairRun = await input.input.session.send({
+        prompt: `${input.basePrompt}
 
 上一次输出不是可解析的 JSON：${input.parseError}。
 必须只输出完整、合法的 JSON 对象：不要解释、不要代码块、不要省略字段，字符串中的引号必须转义。`,
-      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-      transcriptPath: join(input.input.dir, 'business-review-repair.jsonl'),
-      signal: input.input.signal,
-    })
-    this.deps.charge(input.input.reqId, repairStarted)
+        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+        transcriptPath: join(input.input.dir, 'business-review-repair.jsonl'),
+        signal: input.input.signal,
+      })
+    } catch (error) {
+      const detail = `业务验收补充未取得结论：${errorMessage(error)}`
+      this.recordBusinessReviewError({
+        ...input.input,
+        detail,
+        kind: failureKindOf(detail),
+        blocking: [detail],
+      })
+      return { ok: false, result: this.businessReviewBlock(detail, input.verification) }
+    } finally {
+      this.deps.charge(input.input.reqId, repairStarted)
+    }
     if (repairRun.status !== 'completed') {
       const detail = `业务验收补充未取得结论：${repairRun.reason}`
       this.recordBusinessReviewError({
         ...input.input,
         detail,
-        kind: 'test_error',
+        kind: failureKindOf(detail),
         blocking: [detail],
       })
       return { ok: false, result: this.businessReviewBlock(detail, input.verification) }
@@ -340,13 +381,17 @@ export class LegacyVerification {
         kind: 'insufficient_evidence',
         blocking: [detail],
       })
-      return { ok: false, result: this.businessReviewBlock(detail, input.verification) }
+      return {
+        ok: false,
+        result: this.businessReviewBlock(detail, input.verification, 'insufficient_evidence'),
+      }
     }
   }
 
   private businessReviewBlock(
     detail: string,
     verification: VerificationRecord,
+    kind = failureKindOf(detail),
   ): {
     ok: false
     result: {
@@ -354,6 +399,7 @@ export class LegacyVerification {
       detail: string
       blocking: string[]
       verification: VerificationRecord
+      failureKind: string
       repairRecommended: boolean
     }
   } {
@@ -364,6 +410,7 @@ export class LegacyVerification {
         detail,
         blocking: [detail],
         verification,
+        failureKind: kind,
         repairRecommended: false,
       },
     }
@@ -406,6 +453,7 @@ export class LegacyVerification {
           detail: string
           blocking: string[]
           verification: VerificationRecord
+          failureKind?: string
           repairRecommended?: boolean
         }
       }
@@ -521,36 +569,44 @@ export class LegacyVerification {
             detail: string
             blocking: string[]
             verification: VerificationRecord
+            failureKind?: string
           }
         }
       }
   > {
     const retryStarted = Date.now()
-    const retryRun = await input.input.session.send({
-      prompt: `${input.basePrompt}
+    let retryRun: AgentRunResult
+    try {
+      retryRun = await input.input.session.send({
+        prompt: `${input.basePrompt}
 
 上一次终审未通过校验，必须补齐以下条目后重新输出完整 JSON（不要只输出差异）：
 ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
-      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-      transcriptPath: join(input.input.dir, 'business-review-retry.jsonl'),
-      signal: input.input.signal,
-    })
-    this.deps.charge(input.input.reqId, retryStarted)
+        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+        transcriptPath: join(input.input.dir, 'business-review-retry.jsonl'),
+        signal: input.input.signal,
+      })
+    } catch (error) {
+      const detail = `业务验收补充未取得结论：${errorMessage(error)}`
+      this.recordBusinessReviewError({
+        ...input.input,
+        detail,
+        kind: failureKindOf(detail),
+        blocking: [detail],
+      })
+      return { ok: false, result: this.businessReviewBlock(detail, input.verification) }
+    } finally {
+      this.deps.charge(input.input.reqId, retryStarted)
+    }
     if (retryRun.status !== 'completed') {
       const detail = `业务验收补充未取得结论：${retryRun.reason}`
       this.recordBusinessReviewError({
         ...input.input,
         detail,
-        kind: 'test_error',
+        kind: failureKindOf(detail),
         blocking: [detail],
       })
-      return {
-        ok: false,
-        result: {
-          ok: false,
-          result: { state: 'block', detail, blocking: [detail], verification: input.verification },
-        },
-      }
+      return { ok: false, result: this.businessReviewBlock(detail, input.verification) }
     }
     try {
       const review = parseBusinessReview(retryRun.text)
@@ -570,10 +626,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
       })
       return {
         ok: false,
-        result: {
-          ok: false,
-          result: { state: 'block', detail, blocking: [detail], verification: input.verification },
-        },
+        result: this.businessReviewBlock(detail, input.verification, 'insufficient_evidence'),
       }
     }
   }
@@ -1519,6 +1572,8 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
           ),
           signal: input.signal,
         })
+      } catch (error) {
+        return { ok: false, detail: `测试执行准备未完成：${errorMessage(error)}` }
       } finally {
         this.deps.charge(input.reqId, started)
       }
@@ -1581,6 +1636,29 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     failureKind?: string
     repairRecommended?: boolean
   }> {
+    const aligned = await alignVerificationSession({
+      session: input.verification,
+      candidateVersion: input.candidate.candidateVersion,
+      open: () =>
+        openVerificationSession({
+          reqId: input.reqId,
+          requirement: input.requirement,
+          plan: input.plan,
+          generation: `candidate-${input.candidate.candidateVersion}`,
+          projectPath: this.deps.config.projectPath,
+          openAgent: this.deps.openAgent,
+        }),
+    })
+    if (!aligned.ok) {
+      return {
+        state: 'block',
+        detail: aligned.detail,
+        blocking: [aligned.detail],
+        verification: null,
+        failureKind: 'test_error',
+        repairRecommended: false,
+      }
+    }
     const prepared = await this.prepareLegacyVerificationWorkspace(input)
     if (!prepared.ok) return prepared.result
     const { dir, workspace, workspaceSha256, workspaceHead, attempt } = prepared
@@ -1610,7 +1688,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
           sessionId: verificationSession.sessionId,
           detail: prep.detail,
           blocking: [prep.detail],
-          failureKind: 'test_error',
+          failureKind: failureKindOf(prep.detail),
           runs: [],
         })
       }
@@ -1673,7 +1751,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         sessionId: verificationSession.sessionId,
         detail: preJudge.detail,
         blocking: preJudge.blocking,
-        failureKind: 'test_error',
+        failureKind: failureKindOf(preJudge.detail),
         runs: recorded.runs,
       })
     }
@@ -1730,29 +1808,60 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
     if (!recordedVerification.ok) return recordedVerification.result
     const verification = recordedVerification.verification
 
-    const business = await this.deps.checks.withReviewEvidence(
-      {
-        reqId: input.reqId,
-        sessionId: verificationSession.sessionId,
-        signal: input.signal,
-        records: recorded.runs,
-      },
-      () =>
-        this.runLegacyBusinessReview({
+    const reviewInput = {
+      reqId: input.reqId,
+      requirement: input.requirement,
+      analysis: input.analysis,
+      plan: input.plan,
+      verificationPlan: verificationPlan,
+      candidate: input.candidate,
+      dir,
+      signal: input.signal,
+      runs: recorded.runs,
+      verification,
+      attemptId: attempt.id,
+    }
+    const business = await reviewWithRecovery({
+      session: verificationSession,
+      review: () =>
+        this.deps.checks.withReviewEvidence(
+          {
+            reqId: input.reqId,
+            sessionId: verificationSession.sessionId,
+            signal: input.signal,
+            records: recorded.runs,
+          },
+          () =>
+            this.runLegacyBusinessReview({
+              ...reviewInput,
+              session: verificationSession.session,
+            }),
+        ),
+      open: () =>
+        openVerificationSession({
           reqId: input.reqId,
           requirement: input.requirement,
-          analysis: input.analysis,
           plan: input.plan,
-          verificationPlan: verificationPlan,
-          candidate: input.candidate,
-          session: verificationSession.session,
-          dir,
-          signal: input.signal,
-          runs: recorded.runs,
-          verification,
-          attemptId: attempt.id,
+          generation: `candidate-${input.candidate.candidateVersion}-review-recovery`,
+          projectPath: this.deps.config.projectPath,
+          openAgent: this.deps.openAgent,
         }),
-    )
+      isOverflow: (outcome) => !outcome.ok && outcome.result.failureKind === 'context_overflow',
+      onUnavailable: (detail) => {
+        const message = `业务验收未取得结论（上下文超限，context_overflow）：${detail}`
+        return {
+          ok: false,
+          result: {
+            state: 'block' as const,
+            detail: message,
+            blocking: [message],
+            verification,
+            failureKind: 'context_overflow',
+            repairRecommended: false,
+          },
+        }
+      },
+    })
     if (!business.ok) return business.result
     const { review, businessRun, issues } = business
     return this.recordLegacyBusinessReview({
@@ -1820,7 +1929,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         return {
           ok: false,
           detail,
-          failureKind: 'test_error',
+          failureKind: failureKindOf(detail),
           runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
         }
       }
@@ -1839,7 +1948,7 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         return {
           ok: false,
           detail: executedRetry.detail,
-          failureKind: 'test_error',
+          failureKind: failureKindOf(executedRetry.detail),
           runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
         }
       }
@@ -1860,6 +1969,14 @@ ${input.issues.map((issue) => `- ${issue}`).join('\n')}`,
         }
       }
       controlOutcome = controlsResult.outcome
+    } catch (error) {
+      const detail = `测试执行未取得结论：${errorMessage(error)}`
+      return {
+        ok: false,
+        detail,
+        failureKind: failureKindOf(detail),
+        runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
+      }
     } finally {
       this.deps.charge(request.reqId, executionStarted)
       snapshot = this.deps.checks.snapshot(request.reqId, handle.token)

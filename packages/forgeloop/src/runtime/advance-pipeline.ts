@@ -395,6 +395,24 @@ export class AdvancePipeline {
     failureKind?: string
     repairRecommended?: boolean
   }> {
+    try {
+      return await this.verifyLegacy(input)
+    } catch (error) {
+      const detail = `独立测试或业务终审异常：${errorMessage(error)}`
+      return {
+        state: 'block',
+        detail,
+        blocking: [detail],
+        verification: null,
+        failureKind: 'test_error',
+        repairRecommended: false,
+      }
+    }
+  }
+
+  private verifyLegacy(
+    input: LegacyVerifyInput,
+  ): ReturnType<LegacyVerification['verifyCandidate']> {
     return this.deps.legacyVerification.verifyCandidate(input)
   }
 
@@ -1330,6 +1348,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         return this.recordVerificationPrepFailure(reqId, verification.detail)
       }
       if (businessReviewStopped(verification.state, verification.detail)) {
+        this.deps.repo.setStatus(reqId, 'blocked', verification.detail)
         return { state: 'failed', detail: verification.detail }
       }
       if (verification.state === 'pass') {
