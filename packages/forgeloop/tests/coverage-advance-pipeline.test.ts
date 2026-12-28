@@ -986,3 +986,97 @@ it('rejects the commit when the requirement disappears after the initial activit
     lookup.mockRestore()
   }
 })
+
+describe('business review attribution routing', () => {
+  it('does not send a missing-evidence business review block to a code repair round', async () => {
+    const pipeline = makePipeline()
+    let repairs = 0
+    pipeline['verifyCandidate'] = () =>
+      Promise.resolve({
+        state: 'block',
+        detail: '业务验收阻断：缺少可核对证据',
+        blocking: ['业务验收未通过：缺少可核对证据'],
+        verification: verificationRecordOf('pass'),
+        failureKind: 'missing_evidence',
+        repairRecommended: false,
+      })
+    pipeline['repairCandidate'] = () => {
+      repairs += 1
+      return Promise.resolve({ ok: false, reason: '修复回合没有产生可用改动' })
+    }
+    const outcome = await pipeline['verifyContinuousCandidate'](
+      continuousInput({
+        reqId: 'req-1',
+        requirement: requirementOf(),
+        analysis,
+        plan,
+        candidate: candidate(),
+        workspace: root,
+        workspaceInfo: {
+          workspace: root,
+          baselineCommit: 'b'.repeat(40),
+          snapshotCommit: 's'.repeat(40),
+          fresh: false,
+        },
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('missing_evidence')
+    expect(outcome.detail).toContain('未要求研发修改代码')
+    expect(repairs).toBe(0)
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+  })
+
+  it('keeps a controlled code repair for an implementation-defect business review block', async () => {
+    const pipeline = makePipeline()
+    let repairs = 0
+    verifyResults = [
+      {
+        state: 'block',
+        detail: '业务验收阻断：字段取值与验收标准不符',
+        blocking: ['业务验收未通过：字段取值与验收标准不符'],
+        verification: verificationRecordOf('pass'),
+        failureKind: 'implementation_defect',
+        repairRecommended: true,
+      },
+      { state: 'pass', detail: 'ok', blocking: [], verification: verificationRecordOf('pass') },
+    ]
+    pipeline['verifyCandidate'] = () => {
+      const next = verifyResults.shift()
+      if (next === undefined) throw new Error('没有剩余的验证结果夹具')
+      return Promise.resolve(next)
+    }
+    pipeline['recordVerificationIssue'] = () => issueRecord()
+    pipeline['repairCandidate'] = () => {
+      repairs += 1
+      return Promise.resolve({ ok: true })
+    }
+    pipeline['finalizeCandidate'] = () => Promise.resolve(candidate())
+    pipeline['commitCandidate'] = () => Promise.resolve(commitResult)
+    const outcome = await pipeline['verifyContinuousCandidate'](
+      continuousInput({
+        reqId: 'req-1',
+        requirement: requirementOf(),
+        analysis,
+        plan,
+        candidate: candidate(),
+        workspace: root,
+        workspaceInfo: {
+          workspace: root,
+          baselineCommit: 'b'.repeat(40),
+          snapshotCommit: 's'.repeat(40),
+          fresh: false,
+        },
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(outcome.state, outcome.detail).toBe('done')
+    expect(repairs).toBe(1)
+    expect(statuses.at(-1)?.[1]).toBe('committed')
+  })
+})
