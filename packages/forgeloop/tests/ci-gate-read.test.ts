@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { readGithubChecks } from '../src/runtime/ci-gate.js'
 import { runCommand, type CommandResult } from '../src/runtime/workspace.js'
+import {
+  parseWorkflowJobs,
+  parseWorkflowRun,
+  parseWorkflowRuns,
+} from '../../../scripts/ts/ci-gate.ts'
 
 vi.mock('../src/runtime/workspace.js', () => ({ runCommand: vi.fn() }))
 
@@ -42,5 +47,54 @@ describe('GitHub check-runs reader', () => {
   it('treats a missing check_runs array as no checks', async () => {
     mocked.mockResolvedValueOnce(result(JSON.stringify({})))
     await expect(readGithubChecks('owner/repo', 'abc', '/tmp')).resolves.toEqual([])
+  })
+})
+
+describe('workflow run readers', () => {
+  it('parses a workflow run with identity fields used for binding', () => {
+    const run = parseWorkflowRun({
+      id: 52158009414,
+      run_attempt: 2,
+      status: 'completed',
+      conclusion: 'success',
+      head_sha: 'a'.repeat(40),
+      head_branch: 'main',
+      event: 'push',
+      path: '.github/workflows/quality.yml',
+      name: 'Engineering quality',
+      created_at: '2026-12-27T19:13:34Z',
+      updated_at: '2026-12-28T02:55:08Z',
+      run_started_at: '2026-12-28T01:29:17Z',
+    })
+    expect(run).toMatchObject({
+      id: 52158009414,
+      runAttempt: 2,
+      status: 'completed',
+      conclusion: 'success',
+      headSha: 'a'.repeat(40),
+      headBranch: 'main',
+      event: 'push',
+      path: '.github/workflows/quality.yml',
+      name: 'Engineering quality',
+    })
+  })
+
+  it('parses workflow runs and jobs while skipping malformed entries', () => {
+    expect(parseWorkflowRuns({ workflow_runs: [{ id: 1 }, { id: 2, head_sha: 3 }] })).toEqual([])
+    expect(parseWorkflowRuns({})).toEqual([])
+    expect(
+      parseWorkflowJobs({
+        jobs: [
+          { name: 'quality', status: 'completed', conclusion: 'success' },
+          { name: 'security', status: 'queued', conclusion: null },
+          { name: 'invalid', status: 3 },
+        ],
+      }),
+    ).toEqual([
+      { name: 'quality', status: 'completed', conclusion: 'success' },
+      { name: 'security', status: 'queued', conclusion: null },
+      { name: 'invalid', status: 'queued', conclusion: null },
+    ])
+    expect(parseWorkflowJobs({})).toEqual([])
   })
 })

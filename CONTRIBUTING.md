@@ -136,14 +136,19 @@ pnpm run ci:cancel <run-id>
 
 ```sh
 pnpm run ci:feedback -- --run <run-id>     # 也可用 --sha <sha> / --branch <branch>
-pnpm run ci:gate -- --sha <sha>            # 合并前核对同一 SHA 的云端结论
+just ci-gate <sha>                         # main push / quality.yml / 最新 attempt
+just ci-gate <sha> <branch>                # 候选分支（默认 workflow_dispatch；push 分支显式传 push）
+just ci-gate <sha> <branch> quality,security <run-id> [event] [workflow]
 ```
 
 `ci-feedback` 用 `gh` 解析 `quality.yml` 的运行，失败时下载 `full`、`reliability`、`mutation` 与 Docker
 工件，解析失败用例、覆盖率缺口、稳定性与变异结果，生成 `reports/ci-feedback/<runId>.json` 与同名
 Markdown 修复简报（每条含复现命令、目标文件与优先级）。退出码 0=全绿、1=有失败、2=读不到证据；
 后两者都不算通过。按简报在独立 worktree 修复并提交，push 后重跑 `quality.yml` 复验；
-`ci-gate` 要求 `quality` 与 `security` 全部 success，待定、跳过、超时与缺证据一律不通过。
+`ci-gate` 先按仓库、完整 SHA、分支、事件、目标运行与 workflow 绑定实际 GitHub Actions 运行，再核对其
+最新 attempt 的 `quality` 与 `security` 作业。默认入口面向 `main` push；候选分支用分支或运行编号明确绑定，
+避免同一 SHA 下其他分支、事件、工作流或旧 attempt 的成功结果掩盖当前失败。待定、跳过、超时、缺项与缺证据
+一律不通过；同一次运行的重试会保留首次失败记录。
 修复不会自动 push：推送、合并与发布仍需所有者明确要求。
 
 ### 每日重型验证与自动修复

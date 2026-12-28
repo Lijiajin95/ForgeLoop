@@ -151,8 +151,10 @@
 - **本地 pre-commit 只跑轻量门禁**：`.githooks/pre-commit` 按暂存范围分流，含代码路径时执行
   `just commit-check-light`（静态检查 + 快速用例），纯文档改动只执行 `just check-static`；两者都再跑
   `just format`。这是本地约束：`git commit --no-verify` 可绕过，远端 CI 只能约束 push/merge。
-- **云端门禁是合并与交付的权威结论**：`just ci-gate --sha <sha>`（或 `--branch`）要求 `quality` 与
-  `security` 全部 success；待定、跳过、超时与读不到证据按未通过处理。本地通过不等于云端通过。
+- **云端门禁是合并与交付的权威结论**：`just ci-gate <sha>` 默认绑定该 SHA 的 `main` push
+  `quality.yml` 运行、最新 attempt 及其 `quality`、`security` 作业；候选分支须用 `just ci-gate <sha> <branch>`
+  或 `--run` 明确绑定目标运行。待定、跳过、超时、运行不匹配与读不到证据按未通过处理；不得拼接不同运行或旧
+  attempt 的成功结果。本地通过不等于云端通过。
 - **CI 报告关联与自动修复**：`just ci-feedback`（`--run` / `--sha` / `--branch`）下载工件、解析失败用例、
   覆盖率缺口、稳定性与变异结果，生成 `reports/ci-feedback/<runId>.md` 修复简报；修复在独立 worktree 内
   完成并提交，`git push` 仍需用户明确要求。

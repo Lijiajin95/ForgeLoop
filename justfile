@@ -262,9 +262,9 @@ security: audit
 ci-feedback run="" sha="" branch="":
     {{ node }} scripts/ts/ci-feedback.ts{{ if run != "" { " --run " + quote(run) } else { "" } }}{{ if sha != "" { " --sha " + quote(sha) } else { "" } }}{{ if branch != "" { " --branch " + quote(branch) } else { "" } }}
 
-# 校验指定提交的云端门禁是否全部通过；缺证据、待定或读不到与失败同等对待
-ci-gate sha="" branch="" required="quality,security":
-    {{ node }} scripts/ts/ci-gate.ts{{ if sha != "" { " --sha " + quote(sha) } else { "" } }}{{ if branch != "" { " --branch " + quote(branch) } else { "" } }} --require {{ quote(required) }}
+# 校验指定提交的目标运行与必需 check；默认绑定 main push 的 quality.yml，缺证据/待定/读不到按未通过处理
+ci-gate sha="" branch="" required="quality,security" run="" event="" workflow="":
+    {{ node }} scripts/ts/ci-gate.ts{{ if sha != "" { " --sha " + quote(sha) } else { "" } }}{{ if branch != "" { " --branch " + quote(branch) } else { "" } }}{{ if run != "" { " --run " + quote(run) } else { "" } }}{{ if event != "" { " --event " + quote(event) } else { "" } }}{{ if workflow != "" { " --workflow " + quote(workflow) } else { "" } }} --require {{ quote(required) }}
 
 # 检查 Prettier 格式（just format-write 写入）
 format:

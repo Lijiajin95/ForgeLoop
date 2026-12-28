@@ -34,13 +34,11 @@ export function evaluateCiChecks(input: {
       pending.push(name)
       continue
     }
-    const state = runs.some((run) => run.status === 'completed' && run.conclusion === 'success')
-      ? 'pass'
-      : runs.some((run) => run.status === 'completed')
-        ? 'fail'
-        : 'pending'
-    if (state === 'fail') failed.push(name)
-    if (state === 'pending') pending.push(name)
+    if (runs.some((run) => run.status === 'completed' && run.conclusion !== 'success')) {
+      failed.push(name)
+    } else if (runs.some((run) => run.status !== 'completed')) {
+      pending.push(name)
+    }
   }
   if (failed.length > 0) {
     return {
