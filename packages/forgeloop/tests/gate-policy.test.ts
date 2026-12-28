@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { VERIFICATION_TARGETS } from '../../../scripts/ts/verification-container.ts'
 
@@ -8,6 +9,30 @@ const root = join(import.meta.dirname, '..', '..', '..')
 
 function read(path: string): string {
   return readFileSync(join(root, path), 'utf8')
+}
+
+function jobSection(workflow: string, name: string): string {
+  const marker = `\n  ${name}:\n`
+  const start = workflow.indexOf(marker)
+  if (start === -1) throw new Error(`工作流缺少作业 ${name}`)
+  const rest = workflow.slice(start + marker.length)
+  const next = rest.search(/\n  [a-z][a-z0-9-]*:\n/)
+  return next === -1 ? rest : rest.slice(0, next)
+}
+
+function stepScript(workflow: string, name: string): string {
+  const stepStart = workflow.indexOf(`- name: ${name}\n`)
+  if (stepStart === -1) throw new Error(`工作流缺少步骤 ${name}`)
+  const marker = 'run: |\n'
+  const runStart = workflow.indexOf(marker, stepStart)
+  if (runStart === -1) throw new Error(`步骤 ${name} 缺少 run 脚本`)
+  const next = workflow.indexOf('\n      - ', runStart)
+  return workflow
+    .slice(runStart + marker.length, next === -1 ? undefined : next)
+    .split('\n')
+    .map((line) => line.replace(/^ {10}/, ''))
+    .join('\n')
+    .trim()
 }
 
 describe('light local gate, heavy cloud gate', () => {
@@ -120,6 +145,111 @@ describe('每日重型验证', () => {
     expect(workflow).toContain('gh pr create')
     expect(workflow).not.toMatch(/gh pr merge/)
     expect(workflow).toContain('git push "https://x-access-token:${GH_TOKEN}')
+  })
+
+  it('在独立作业中受控构建并导出验证基础镜像，供同轮 heavy 消费', () => {
+    const producer = jobSection(workflow, 'verification-base')
+    const consumer = jobSection(workflow, 'heavy')
+    expect(producer).not.toMatch(/^ {4}if:/m)
+    expect(producer).toContain('outputs:\n      attempt: ${{ github.run_attempt }}')
+    expect(producer.match(/just verify-image-build/g)).toHaveLength(1)
+    expect(producer).toContain('just verify-image-save')
+    expect(producer).toContain(
+      'cp scripts/docker/verification/base-pin.json reports/verification-base/',
+    )
+    expect(producer).toMatch(
+      /uses: actions\/upload-artifact@[0-9a-f]{40}[^\n]*\n {8}with:\n {10}name: verification-base-\$\{\{ github\.run_attempt \}\}\n {10}path: reports\/verification-base\/\n {10}if-no-files-found: error\n {10}retention-days: 1\n {10}compression-level: 0\n/,
+    )
+    expect(producer.indexOf('uses: actions/upload-artifact@')).toBeGreaterThan(
+      producer.indexOf('just verify-image-build'),
+    )
+    expect(producer).not.toContain('secrets.')
+    expect(producer).not.toContain('continue-on-error')
+
+    expect(consumer).toMatch(/^ {4}needs: verification-base$/m)
+    expect(consumer).not.toContain('just verify-image-build')
+    expect(consumer).not.toContain('secrets.')
+    expect(consumer).toMatch(
+      /uses: actions\/download-artifact@[0-9a-f]{40}[^\n]*\n {8}with:\n {10}name: verification-base-\$\{\{ needs\.verification-base\.outputs\.attempt \}\}\n {10}path: reports\/verification-base\n/,
+    )
+    expect(consumer).toMatch(
+      /- name: Verify and load shared base\n {8}run: \|\n {10}cp reports\/verification-base\/base-pin\.json scripts\/docker\/verification\/base-pin\.json\n {10}just verify-image-load reports\/verification-base\/\*\.tar\n/,
+    )
+    const download = consumer.indexOf('uses: actions/download-artifact@')
+    const load = consumer.indexOf('- name: Verify and load shared base')
+    const drill = consumer.indexOf('- name: Deployment interruption drill')
+    expect(download).toBeGreaterThanOrEqual(0)
+    expect(load).toBeGreaterThan(download)
+    expect(drill).toBeGreaterThan(load)
+    expect(consumer.slice(download, load)).not.toContain('continue-on-error')
+    expect(consumer.slice(load, drill)).not.toContain('continue-on-error')
+  })
+
+  const outcomeKeys = [
+    'COVERAGE',
+    'STABILITY',
+    'PROPERTIES',
+    'STATE_MACHINE',
+    'SCENARIOS',
+    'MUTATION',
+    'INTERRUPT',
+  ] as const
+
+  function runAggregate(overrides: Partial<Record<(typeof outcomeKeys)[number], string>> = {}): {
+    readonly status: number | null
+    readonly summary: string
+  } {
+    const script = stepScript(workflow, 'Aggregate heavy outcomes')
+    const dir = mkdtempSync(join(tmpdir(), 'heavy-outcomes-'))
+    const summary = join(dir, 'summary.md')
+    const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_STEP_SUMMARY: summary }
+    for (const key of outcomeKeys) env[key] = overrides[key] ?? 'success'
+    try {
+      const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+        cwd: root,
+        env,
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      return { status: result.status, summary: readFileSync(summary, 'utf8') }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('只有全部必跑项都成功才通过，拒绝 skipped、failure、cancelled 与缺失结果', () => {
+    const passing = runAggregate()
+    expect(passing.status).toBe(0)
+    expect(passing.summary).toContain('| 全量行为 + 逐文件覆盖率 | success |')
+    expect(passing.summary).toContain('| 部署中断演练 | success |')
+
+    const allSkipped: Partial<Record<(typeof outcomeKeys)[number], string>> = {}
+    for (const key of outcomeKeys) allSkipped[key] = 'skipped'
+    expect(runAggregate(allSkipped).status).toBe(1)
+
+    for (const key of outcomeKeys) {
+      expect(runAggregate({ [key]: 'skipped' }).status, `${key} skipped 不得通过`).toBe(1)
+    }
+    expect(runAggregate({ INTERRUPT: 'failure' }).status).toBe(1)
+    expect(runAggregate({ INTERRUPT: 'cancelled' }).status).toBe(1)
+    expect(runAggregate({ INTERRUPT: '' }).status).toBe(1)
+  })
+
+  it('保留原有重型证据，并归档中断演练现场与所消费的基础镜像 pin', () => {
+    const consumer = jobSection(workflow, 'heavy')
+    const upload = consumer.slice(consumer.indexOf('uses: actions/upload-artifact@'))
+    expect(upload).toContain('name: heavy-evidence-attempt-${{ github.run_attempt }}')
+    expect(upload).toContain('if-no-files-found: warn')
+    expect(upload).toContain('retention-days: 14')
+    for (const entry of [
+      'packages/forgeloop/coverage/',
+      'packages/forgeloop/reports/junit.xml',
+      'reports/docker-verification/',
+      'reports/m1/',
+      'reports/verification-base/base-pin.json',
+    ]) {
+      expect(upload).toContain(entry)
+    }
   })
 })
 

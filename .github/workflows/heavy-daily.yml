@@ -13,7 +13,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verification-base:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: '1.59.0'
+      - run: |
+          just verify-image-build
+          just verify-image-save
+          cp scripts/docker/verification/base-pin.json reports/verification-base/
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: verification-base-${{ github.run_attempt }}
+          path: reports/verification-base/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
   heavy:
+    needs: verification-base
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -61,6 +89,14 @@ jobs:
         run: just mutation-incremental controlled
         env:
           FORGELOOP_MUTATION_TIMEOUT_MINUTES: '90'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: verification-base-${{ needs.verification-base.outputs.attempt }}
+          path: reports/verification-base
+      - name: Verify and load shared base
+        run: |
+          cp reports/verification-base/base-pin.json scripts/docker/verification/base-pin.json
+          just verify-image-load reports/verification-base/*.tar
       - name: Deployment interruption drill
         id: interrupt
         continue-on-error: true
@@ -95,7 +131,7 @@ jobs:
           failed=0
           for outcome in "$COVERAGE" "$STABILITY" "$PROPERTIES" "$STATE_MACHINE" "$SCENARIOS" "$MUTATION" "$INTERRUPT"; do
             case "$outcome" in
-              success|skipped) ;;
+              success) ;;
               *) failed=1 ;;
             esac
           done
@@ -112,6 +148,8 @@ jobs:
             reports/mutation-incremental.json
             reports/reliability-*-tests.json
             reports/docker-verification/
+            reports/m1/
+            reports/verification-base/base-pin.json
           if-no-files-found: warn
           retention-days: 14
 
