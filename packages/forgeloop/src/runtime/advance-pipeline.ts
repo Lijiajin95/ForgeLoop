@@ -186,6 +186,30 @@ function sameVerificationFailure(
   return classifyFailure(text) !== 'transient'
 }
 
+interface BlockedVerificationContext {
+  readonly reqId: string
+  readonly requirement: Requirement
+  readonly plan: TaskPlan
+  readonly workspace: string
+  readonly workspaceInfo: {
+    readonly workspace: string
+    readonly baselineCommit: string
+    readonly snapshotCommit: string
+    readonly fresh: boolean
+  }
+  readonly session: AgentSession
+  readonly signal: AbortSignal
+  readonly candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>>
+  readonly round: number
+  readonly verification: {
+    readonly detail: string
+    readonly blocking: string[]
+    readonly verification: VerificationRecord | null
+    readonly failureKind?: string
+    readonly repairRecommended?: boolean
+  }
+}
+
 export class AdvancePipeline {
   constructor(private readonly deps: AdvancePipelineDeps) {}
 
@@ -1043,30 +1067,30 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     return { state: 'failed', detail }
   }
 
-  private async handleBlockedVerification(input: {
-    reqId: string
-    requirement: Requirement
-    plan: TaskPlan
-    workspace: string
-    workspaceInfo: {
-      workspace: string
-      baselineCommit: string
-      snapshotCommit: string
-      fresh: boolean
+  private async handleBlockedOutcome(
+    input: BlockedVerificationContext,
+  ): Promise<
+    | { stop: true; result: { state: 'failed'; detail: string } }
+    | { stop: false; candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>> }
+    | null
+  > {
+    const recorded = input.verification.verification
+    if (recorded !== null && recorded.verdict === 'block') {
+      return this.handleBlockedVerification({
+        ...input,
+        recorded,
+        verification: input.verification,
+      })
     }
-    session: AgentSession
-    signal: AbortSignal
-    candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>>
-    round: number
-    recorded: VerificationRecord
-    verification: {
-      detail: string
-      blocking: string[]
-      verification: VerificationRecord | null
-      failureKind?: string
-      repairRecommended?: boolean
+    if (input.verification.repairRecommended === false) {
+      return { stop: true, result: this.verificationWithoutRepair(input.reqId, input.verification) }
     }
-  }): Promise<
+    return null
+  }
+
+  private async handleBlockedVerification(
+    input: BlockedVerificationContext & { readonly recorded: VerificationRecord },
+  ): Promise<
     | { stop: true; result: { state: 'failed'; detail: string } }
     | { stop: false; candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>> }
   > {
@@ -1362,21 +1386,19 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           workspace,
         })
       }
-      const recorded = verification.verification
-      if (recorded && recorded.verdict === 'block') {
-        const handled = await this.handleBlockedVerification({
-          reqId,
-          requirement,
-          plan,
-          workspace,
-          workspaceInfo,
-          session,
-          signal,
-          candidate,
-          round,
-          recorded,
-          verification,
-        })
+      const handled = await this.handleBlockedOutcome({
+        reqId,
+        requirement,
+        plan,
+        workspace,
+        workspaceInfo,
+        session,
+        signal,
+        candidate,
+        round,
+        verification,
+      })
+      if (handled !== null) {
         if (handled.stop) return handled.result
         candidate = handled.candidate
         continue

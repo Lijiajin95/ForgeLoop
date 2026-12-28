@@ -63,6 +63,7 @@ import { runUpgradeCheck } from './real-self-upgrade.ts'
 import { observeSubmission, submissionDiagnostic, submitOutcome } from './real-self-submit.ts'
 import { recordStage, submissionPrompt } from './real-self-stages.ts'
 import { addCheckScriptActiveRoot } from './real-self-scope.ts'
+import { REAL_SELF_CHECK_SCRIPT, configureProjectHooks } from './real-self-check.ts'
 import * as taskDelivery from './real-self-task-delivery.ts'
 import {
   DELIVERED_TASK_STATES,
@@ -162,82 +163,6 @@ const TARGET_PROFILE = 'm1-self-target'
 const TARGET_ID = 'm1-self-target'
 const TOOL_ID = 'm1-self-install'
 const OWNER = 'm1-self-agent'
-
-/**
- * 基线检查脚本（不属于模型需求改动）：
- * 真实执行 TypeScript 类型检查与定向 Vitest。验证副本与提交检查工作树都不带
- * node_modules，脚本按 FORGELOOP_SELF_NODE_MODULES（协调宿主环境注入）临时建立
- * junction，结束后移除，避免被复制进候选构建目录。
- */
-const CHECK_SCRIPT = `#!/usr/bin/env node
-import { execFileSync } from 'node:child_process'
-import { existsSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-
-const cwd = process.cwd()
-const deps = resolve(process.env.FORGELOOP_SELF_NODE_MODULES || findDeps(cwd) || join(cwd, 'node_modules'))
-function findDeps(start) {
-  let dir = start
-  for (;;) {
-    const candidate = join(dir, 'node_modules')
-    if (existsSync(candidate)) return candidate
-    const parent = dirname(dir)
-    if (parent === dir) return ''
-    dir = parent
-  }
-}
-const tsc = join(deps, 'typescript', 'bin', 'tsc')
-if (!existsSync(tsc)) {
-  console.error('[m1-check] 依赖根不可用：' + deps + '；需要 FORGELOOP_SELF_NODE_MODULES')
-  process.exit(1)
-}
-
-const link = join(cwd, 'node_modules')
-let created = false
-if (!existsSync(link)) {
-  // 验证/提交工作树通常没有 node_modules；优先使用祖先目录中预先建立的依赖链接，
-  // 不在候选工作树内创建 junction，避免被宿主沙箱拒绝。
-  const ancestor = findDeps(cwd)
-  if (ancestor && resolve(ancestor) !== resolve(link)) {
-    process.env.FORGELOOP_SELF_NODE_MODULES = ancestor
-  } else {
-    try {
-      symlinkSync(deps, link, 'junction')
-      created = true
-    } catch (error) {
-      console.error('[m1-check] 无法建立 node_modules：' + (error && error.message ? error.message : String(error)))
-      process.exit(1)
-    }
-  }
-}
-
-let code = 0
-try {
-  execFileSync(process.execPath, [tsc, '-p', 'packages/forgeloop/tsconfig.json', '--noEmit'], { cwd, stdio: 'inherit' })
-  execFileSync(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run', 'tests/coordinator-stall.test.ts', '--reporter=default'], {
-    cwd: join(cwd, 'packages', 'forgeloop'),
-    stdio: 'inherit',
-  })
-  if (process.argv.includes('--commit')) {
-    execFileSync(process.execPath, ['scripts/ts/check-repo.ts', '--fast'], { cwd, stdio: 'inherit' })
-  }
-} catch (error) {
-  code = error && typeof error.status === 'number' && error.status > 0 ? error.status : 1
-} finally {
-  if (created) {
-    try {
-      rmdirSync(link)
-    } catch {
-      try {
-        unlinkSync(link)
-      } catch {
-        // 链接已被移除；没有需要清理的副作用。
-      }
-    }
-  }
-}
-process.exit(code)
-`
 
 /**
  * 基线打包脚本（不属于模型需求改动）：
@@ -563,6 +488,7 @@ function createProjectWorktree(project: string): void {
   if (result.code !== 0) {
     throw new Error(`创建项目工作树失败：${result.stderr || result.stdout}`)
   }
+  configureProjectHooks(project)
 }
 
 function allowRequirementCheckScriptScope(project: string): void {
@@ -575,7 +501,7 @@ function writeBaseline(project: string): void {
   mkdirSync(join(project, 'docs'), { recursive: true })
   mkdirSync(join(project, 'scripts'), { recursive: true })
   writeFileSync(join(project, 'docs', 'm1-self-requirement.md'), REQUIREMENT_DOC, 'utf8')
-  writeFileSync(join(project, 'scripts', 'm1-check.mjs'), CHECK_SCRIPT, 'utf8')
+  writeFileSync(join(project, 'scripts', 'm1-check.mjs'), REAL_SELF_CHECK_SCRIPT, 'utf8')
   writeFileSync(join(project, 'scripts', 'm1-package.mjs'), PACKAGE_SCRIPT, 'utf8')
   allowRequirementCheckScriptScope(project)
 }
