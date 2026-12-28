@@ -413,7 +413,7 @@ describe('候选风险证据', () => {
     )
   })
 
-  it('同一时间的增长证据按提交与数量排序，省略不存在的提交和定位', () => {
+  it('同一时间的增长证据缺少已核实顺序时保持未知，不按提交名或数量猜测先后', () => {
     const result = detectArchitectureRisks({
       observedAt: at,
       stateMachines: [
@@ -433,6 +433,50 @@ describe('候选风险证据', () => {
             { at, responsibilities: ['a', 'b', 'c', 'd', 'e'], commit: 'v2' },
             { at, responsibilities: ['a', 'b'] },
             { at, responsibilities: ['a'] },
+          ],
+        },
+      ],
+    })
+    expect(result.findings).toEqual([])
+    expect(result.assessments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'growing-state-machine', evaluated: false }),
+        expect.objectContaining({
+          kind: 'coordinator-absorbing-responsibilities',
+          evaluated: false,
+        }),
+      ]),
+    )
+    expect(result.exclusions).toMatchObject([
+      { kind: 'growing-state-machine', object: 'order', reason: '观测顺序无法核实' },
+      {
+        kind: 'coordinator-absorbing-responsibilities',
+        object: 'ship',
+        reason: '观测顺序无法核实',
+      },
+    ])
+  })
+
+  it('同一时间的增长证据按已核实顺序排序，省略不存在的提交和定位', () => {
+    const result = detectArchitectureRisks({
+      observedAt: at,
+      stateMachines: [
+        {
+          ...machine,
+          observations: [
+            { at, branchCount: 6, commit: 'v2', order: 2 },
+            { at, branchCount: 4, order: 1 },
+            { at, branchCount: 3, order: 0 },
+          ],
+        },
+      ],
+      coordinators: [
+        {
+          ...coordinator,
+          observations: [
+            { at, responsibilities: ['a', 'b', 'c', 'd', 'e'], commit: 'v2', order: 2 },
+            { at, responsibilities: ['a', 'b'], order: 1 },
+            { at, responsibilities: ['a'], order: 0 },
           ],
         },
       ],

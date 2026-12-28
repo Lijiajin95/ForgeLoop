@@ -123,3 +123,67 @@ it('does not compare reverse timestamps or infer duplicated checks from similar 
   expect(source.duplicatedRules).toEqual([])
   expect(riskEvidence({ ...current, signals: null }, previous, mapped().mappings)).toEqual({})
 })
+
+it('uses the verified first-parent relation for same-second snapshots regardless of SHA order', () => {
+  for (const [childSha, parentSha] of [
+    ['b'.repeat(40), 'a'.repeat(40)],
+    ['a'.repeat(40), 'b'.repeat(40)],
+  ] as const) {
+    const at = '2026-12-28T01:39:23.000Z'
+    const parent = { ...previous, sha: parentSha, committedAt: at }
+    const child = { ...current, sha: childSha, parent: parentSha, committedAt: at }
+    const source = riskEvidence(child, parent, mapped().mappings)
+    expect(source.stateMachines?.[0]?.observations).toMatchObject([
+      { commit: parentSha, branchCount: 4, order: 0 },
+      { commit: childSha, branchCount: 6, order: 1 },
+    ])
+    expect(source.coordinators?.[0]?.observations).toMatchObject([
+      { commit: parentSha, order: 0 },
+      { commit: childSha, order: 1 },
+    ])
+    const result = detectArchitectureRisks({
+      ...source,
+      commit: childSha,
+      observedAt: at,
+    })
+    const evaluated = result.assessments.filter((item) => item.evaluated).map((item) => item.kind)
+    expect(evaluated).toContain('growing-state-machine')
+    expect(evaluated).toContain('coordinator-absorbing-responsibilities')
+    expect(result.findings.map((item) => item.kind)).toEqual(
+      expect.arrayContaining(['growing-state-machine', 'coordinator-absorbing-responsibilities']),
+    )
+  }
+})
+
+it('keeps unverified same-second previous snapshots out of growth observations', () => {
+  const at = '2026-12-28T01:39:23.000Z'
+  const source = riskEvidence(
+    { ...current, committedAt: at },
+    { ...previous, committedAt: at },
+    mapped().mappings,
+  )
+  expect(source.stateMachines?.[0]?.observations).toHaveLength(1)
+  expect(source.coordinators?.[0]?.observations).toHaveLength(1)
+})
+
+it('prefers the verified first-parent chain when the timestamps run backwards and rejects a repeated SHA', () => {
+  const parent = { ...previous, committedAt: '2026-12-03T00:00:00Z' }
+  const child = { ...current, parent: previous.sha, committedAt: current.committedAt }
+  const ordered = riskEvidence(child, parent, mapped().mappings)
+  expect(ordered.stateMachines?.[0]?.observations).toMatchObject([
+    { commit: previous.sha, order: 0 },
+    { commit: current.sha, order: 1 },
+  ])
+  expect(ordered.coordinators?.[0]?.observations).toMatchObject([
+    { commit: previous.sha, order: 0 },
+    { commit: current.sha, order: 1 },
+  ])
+
+  const repeated = riskEvidence(
+    { ...current, sha: previous.sha, parent: previous.sha, committedAt: previous.committedAt },
+    previous,
+    mapped().mappings,
+  )
+  expect(repeated.stateMachines?.[0]?.observations).toHaveLength(1)
+  expect(repeated.coordinators?.[0]?.observations).toHaveLength(1)
+})
