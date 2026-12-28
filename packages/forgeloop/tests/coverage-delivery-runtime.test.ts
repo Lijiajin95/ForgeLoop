@@ -313,6 +313,91 @@ it('asks for a scoped architecture repair and retains prior work when the turn i
   expect(readFileSync(join(input.workspace, 'unrelated.txt'), 'utf8')).toBe('hold for review')
 })
 
+it('rechecks repaired files before checkpointing and preserves feedback between attempts', async () => {
+  const { advance, requirement, input } = pipelineCase('允许修改的文件（仅限）：\n- source.txt')
+  const checks = join(temp(), 'repair-checks.log')
+  const testCommand = [
+    process.execPath,
+    '-e',
+    `const fs=require('node:fs');const body=fs.readFileSync('source.txt','utf8');fs.appendFileSync(${JSON.stringify(checks)},'x');if(body==='broken'){console.error('targeted check rejected the repair');process.exit(1)}`,
+  ]
+  const plan = {
+    ...input.plan,
+    tasks: input.plan.tasks.map((task) => ({ ...task, testCommand })),
+  }
+  const prompts: string[] = []
+  const session: AgentSession = {
+    sessionId: 'dev',
+    close: () => Promise.resolve(),
+    send: ({ prompt, transcriptPath }) => {
+      prompts.push(prompt)
+      writeFileSync(join(input.workspace, 'source.txt'), prompts.length === 1 ? 'broken' : 'fixed')
+      return Promise.resolve({
+        status: 'completed',
+        sessionId: 'dev',
+        text: '',
+        reason: '',
+        transcriptPath,
+        durationMs: 10,
+        toolCalls: [],
+      })
+    },
+  }
+  const outcome = await advance.repairCandidate({
+    ...input,
+    plan,
+    requirement,
+    blocking: ['target failed'],
+    session,
+    signal: new AbortController().signal,
+    candidate: { candidateSha256: 'b'.repeat(64) },
+    round: 1,
+  })
+  expect(outcome).toEqual({ ok: true })
+  expect(prompts).toHaveLength(2)
+  expect(prompts[1]).toContain('targeted check rejected the repair')
+  expect(readFileSync(checks, 'utf8')).toBe('xx')
+  expect(git(input.workspace, 'show', 'HEAD:source.txt')).toBe('fixed')
+  expect(git(input.workspace, 'rev-list', '--count', input.baselineCommit + '..HEAD').trim()).toBe(
+    '1',
+  )
+})
+
+it('does not checkpoint a repair when stop arrives after the repair turn', async () => {
+  const { advance, requirement, input } = pipelineCase('允许修改的文件（仅限）：\n- source.txt')
+  const controller = new AbortController()
+  const session: AgentSession = {
+    sessionId: 'dev',
+    close: () => Promise.resolve(),
+    send: ({ transcriptPath }) => {
+      writeFileSync(join(input.workspace, 'source.txt'), 'fixed')
+      controller.abort()
+      return Promise.resolve({
+        status: 'completed',
+        sessionId: 'dev',
+        text: '',
+        reason: '',
+        transcriptPath,
+        durationMs: 10,
+        toolCalls: [],
+      })
+    },
+  }
+  const outcome = await advance.repairCandidate({
+    ...input,
+    requirement,
+    blocking: ['target failed'],
+    session,
+    signal: controller.signal,
+    candidate: { candidateSha256: 'b'.repeat(64) },
+    round: 1,
+  })
+  expect(outcome.ok).toBe(false)
+  expect(outcome.ok ? '' : outcome.reason).toContain('停止请求')
+  expect(git(input.workspace, 'rev-parse', 'HEAD').trim()).toBe(input.baselineCommit)
+  expect(readFileSync(join(input.workspace, 'source.txt'), 'utf8')).toBe('fixed')
+})
+
 it('blocks missing or stale candidates, stop requests and terminal requirements before any writes', async () => {
   const { advance, repo, input, projectPath } = pipelineCase('Update source.txt')
   writeFileSync(join(input.workspace, 'source.txt'), 'updated')
