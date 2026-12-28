@@ -1025,6 +1025,47 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     return { state: 'failed', detail }
   }
 
+  private async handleBlockedOutcome(input: {
+    reqId: string
+    requirement: Requirement
+    plan: TaskPlan
+    workspace: string
+    workspaceInfo: {
+      workspace: string
+      baselineCommit: string
+      snapshotCommit: string
+      fresh: boolean
+    }
+    session: AgentSession
+    signal: AbortSignal
+    candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>>
+    round: number
+    verification: {
+      detail: string
+      blocking: string[]
+      verification: VerificationRecord | null
+      failureKind?: string
+      repairRecommended?: boolean
+    }
+  }): Promise<
+    | { stop: true; result: { state: 'failed'; detail: string } }
+    | { stop: false; candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>> }
+    | null
+  > {
+    const recorded = input.verification.verification
+    if (recorded !== null && recorded.verdict === 'block') {
+      return this.handleBlockedVerification({
+        ...input,
+        recorded,
+        verification: input.verification,
+      })
+    }
+    if (input.verification.repairRecommended === false) {
+      return { stop: true, result: this.verificationWithoutRepair(input.reqId, input.verification) }
+    }
+    return null
+  }
+
   private async handleBlockedVerification(input: {
     reqId: string
     requirement: Requirement
@@ -1343,21 +1384,19 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           workspace,
         })
       }
-      const recorded = verification.verification
-      if (recorded && recorded.verdict === 'block') {
-        const handled = await this.handleBlockedVerification({
-          reqId,
-          requirement,
-          plan,
-          workspace,
-          workspaceInfo,
-          session,
-          signal,
-          candidate,
-          round,
-          recorded,
-          verification,
-        })
+      const handled = await this.handleBlockedOutcome({
+        reqId,
+        requirement,
+        plan,
+        workspace,
+        workspaceInfo,
+        session,
+        signal,
+        candidate,
+        round,
+        verification,
+      })
+      if (handled !== null) {
         if (handled.stop) return handled.result
         candidate = handled.candidate
         continue

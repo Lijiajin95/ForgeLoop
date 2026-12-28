@@ -640,6 +640,49 @@ describe('advance pipeline branch boundaries', () => {
   })
 })
 
+describe('business review attribution routing', () => {
+  it('does not send a missing-evidence business review block to a code repair round', async () => {
+    const pipeline = makePipeline()
+    let repairs = 0
+    pipeline['verifyCandidate'] = () =>
+      Promise.resolve({
+        state: 'block',
+        detail: 'business failed',
+        blocking: ['业务验收未通过：缺少可核对证据'],
+        verification: verificationRecordOf('pass'),
+        failureKind: 'missing_evidence',
+        repairRecommended: false,
+      })
+    pipeline['repairCandidate'] = () => {
+      repairs += 1
+      return Promise.resolve({ ok: false, reason: '修复回合没有产生可用改动' })
+    }
+    const outcome = await pipeline['verifyContinuousCandidate'](
+      continuousInput({
+        reqId: 'req-1',
+        requirement: requirementOf(),
+        analysis,
+        plan,
+        candidate: candidate(),
+        workspace: root,
+        workspaceInfo: {
+          workspace: root,
+          baselineCommit: 'b'.repeat(40),
+          snapshotCommit: 's'.repeat(40),
+          fresh: false,
+        },
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('missing_evidence')
+    expect(outcome.detail).toContain('未要求研发修改代码')
+    expect(repairs).toBe(0)
+  })
+})
+
 describe('advance pipeline repair boundaries', () => {
   it('fails a repair when there is no usable change', async () => {
     const pipeline = makePipeline()
