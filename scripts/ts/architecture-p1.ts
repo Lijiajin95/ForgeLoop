@@ -695,7 +695,8 @@ function buildSeries(input: {
   let previousRisk: ArchitectureRiskDetection | undefined
   let riskSummary: Record<string, unknown> = {}
   let refDecoupling: StructuralDecouplingResult | null = null
-  for (let index = input.windowStart; index <= input.cutoffIndex; index += 1) {
+  const contextStart = input.windowStart > 0 ? input.windowStart - 1 : input.windowStart
+  for (let index = contextStart; index <= input.cutoffIndex; index += 1) {
     const info = input.history[index]
     if (info === undefined) continue
     const facts = factsFor(input.root, info, input.cache, input.log)
@@ -722,6 +723,7 @@ function buildSeries(input: {
     previous = facts
     previousDecoupling = point.decoupling
     previousRisk = point.risks
+    if (index < input.windowStart) continue
     riskHistory.set(info.sha, point.risks)
     series.push(point.entry)
     if (info.sha === input.ref) {
