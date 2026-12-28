@@ -572,6 +572,10 @@ function createProjectWorktree(project: string): void {
   if (result.code !== 0) {
     throw new Error(`创建项目工作树失败：${result.stderr || result.stdout}`)
   }
+  const hooks = runCommand(GIT, ['config', 'core.hooksPath', '.githooks'], { cwd: project })
+  if (hooks.code !== 0) {
+    throw new Error(`设置项目 Hook 配置失败：${hooks.stderr || hooks.stdout}`)
+  }
 }
 
 function allowRequirementCheckScriptScope(project: string): void {
