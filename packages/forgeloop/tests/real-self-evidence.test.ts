@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { documentViolations } from '../../../scripts/ts/document-policy.ts'
 import { DatabaseSync } from 'node:sqlite'
 import {
   readVerificationRounds,
@@ -12,6 +14,7 @@ import { join } from 'node:path'
 import {
   REQUIREMENT,
   REQUIREMENT_DOC,
+  writeSelfBaseline,
   checkSelfRequirement,
   copyEvidence,
   publicSelfReport,
@@ -29,6 +32,37 @@ it('accepts the exact FL-001 request recorded in the isolated baseline', () => {
   expect(REQUIREMENT).toContain('FL-001')
   expect(REQUIREMENT).toContain('packages/forgeloop/src/runtime/coordinator.ts')
   expect(checkSelfRequirement(REQUIREMENT)).toEqual({ source: true, exact: true })
+})
+
+it('keeps the exact self requirement in the isolated records archive and out of the baseline index', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fl-self-document-'))
+  try {
+    const project = join(root, 'project')
+    const records = join(root, 'records')
+    const recordDir = join(records, 'projects', 'm1-self')
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' })
+    mkdirSync(project)
+    git('init', '-q')
+    for (const file of documentViolations([])) {
+      mkdirSync(join(project, file, '..'), { recursive: true })
+      writeFileSync(join(project, file), 'fixture')
+    }
+    writeSelfBaseline(project, recordDir, { check: 'check', pack: 'pack' })
+    git('add', '-A')
+    const files = git('ls-files', '-z').split('\0').filter(Boolean)
+    expect(files).not.toContain('docs/m1-self-requirement.md')
+    expect(documentViolations(files)).toEqual([])
+    expect(files).toContain('scripts/m1-check.mjs')
+    expect(files).toContain('scripts/m1-package.mjs')
+    const requirement = join('projects', 'm1-self', 'documents', 'm1-self-requirement.md')
+    expect(readFileSync(join(records, requirement), 'utf8')).toBe(REQUIREMENT_DOC)
+    writeFileSync(join(recordDir, 'dev.jsonl'), 'x'.repeat(Buffer.byteLength(REQUIREMENT_DOC)))
+    const selection = selectEvidenceFiles(records, Buffer.byteLength(REQUIREMENT_DOC))
+    expect(selection.files).toEqual([requirement])
+    expect(selection.skipped).toContain(join('projects', 'm1-self', 'dev.jsonl'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it('rejects a substituted source even when the goal is unchanged', () => {

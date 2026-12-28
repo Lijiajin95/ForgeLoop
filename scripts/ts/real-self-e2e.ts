@@ -38,7 +38,7 @@ import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/creden
 import { asyncResult } from './support/runtime.ts'
 import {
   REQUIREMENT,
-  REQUIREMENT_DOC,
+  writeSelfBaseline,
   archiveSuccessorEvidence,
   archiveSummaryArtifacts,
   archivedArtifactProblems,
@@ -492,15 +492,6 @@ function allowRequirementCheckScriptScope(project: string): void {
   const path = join(project, '.forgeloop.json')
   if (!existsSync(path)) return
   writeFileSync(path, addCheckScriptActiveRoot(readFileSync(path, 'utf8')), 'utf8')
-}
-
-function writeBaseline(project: string): void {
-  mkdirSync(join(project, 'docs'), { recursive: true })
-  mkdirSync(join(project, 'scripts'), { recursive: true })
-  writeFileSync(join(project, 'docs', 'm1-self-requirement.md'), REQUIREMENT_DOC, 'utf8')
-  writeFileSync(join(project, 'scripts', 'm1-check.mjs'), REAL_SELF_CHECK_SCRIPT, 'utf8')
-  writeFileSync(join(project, 'scripts', 'm1-package.mjs'), PACKAGE_SCRIPT, 'utf8')
-  allowRequirementCheckScriptScope(project)
 }
 
 /** 基线文件先提交，保证需求提交时项目干净、候选 diff 只含模型改动。 */
@@ -1553,7 +1544,11 @@ function prepareRun(
   linkDependencies(ROOT, recordsProjectRoot)
   linkDependencies(ROOT, paths.project)
   const workspace = prepareSelfWorkspace(ROOT, paths.project)
-  writeBaseline(paths.project)
+  writeSelfBaseline(paths.project, recordsProjectRoot, {
+    check: REAL_SELF_CHECK_SCRIPT,
+    pack: PACKAGE_SCRIPT,
+  })
+  allowRequirementCheckScriptScope(paths.project)
   summary['baselineCommit'] = commitBaseline(paths.project)
 
   log('构建当前插件 tarball，并准备隔离的协调/提交 profile')

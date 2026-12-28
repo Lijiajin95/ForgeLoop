@@ -8,6 +8,7 @@ import {
   readdirSync,
   statSync,
   statfsSync,
+  writeFileSync,
 } from 'node:fs'
 import { createHash } from 'node:crypto'
 import type { Dirent } from 'node:fs'
@@ -50,13 +51,30 @@ export const REQUIREMENT_DOC = [
   '',
   `- ${SOURCE}`,
   '- 提交者：脚本 Agent（m1-self-e2e）。本文不是 owner 批准，也不代表所有者验收。',
-  '- 生成方式：由 scripts/ts/real-self-e2e.ts 写入并随现场基线提交；提交给 ForgeLoop 的原文与下方完全一致。',
+  '- 生成方式：由 scripts/ts/real-self-e2e.ts 写入隔离项目记录并随验收证据归档；提交给 ForgeLoop 的原文与下方完全一致。',
   '',
   '## 需求原文',
   '',
   REQUIREMENT,
   '',
 ].join('\n')
+
+export function writeSelfBaseline(
+  project: string,
+  recordsProjectRoot: string,
+  scripts: { readonly check: string; readonly pack: string },
+): void {
+  const documents = join(recordsProjectRoot, 'documents')
+  mkdirSync(documents, { recursive: true })
+  writeFileSync(join(documents, 'm1-self-requirement.md'), REQUIREMENT_DOC, {
+    encoding: 'utf8',
+    flag: 'wx',
+    mode: 0o600,
+  })
+  mkdirSync(join(project, 'scripts'), { recursive: true })
+  writeFileSync(join(project, 'scripts', 'm1-check.mjs'), scripts.check, 'utf8')
+  writeFileSync(join(project, 'scripts', 'm1-package.mjs'), scripts.pack, 'utf8')
+}
 
 export function parseStringArray(json: string): string[] {
   try {
@@ -186,6 +204,7 @@ export function publicSelfReport(summary: Record<string, unknown>) {
 const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'coverage'])
 
 const EVIDENCE_PRIORITY: readonly RegExp[] = [
+  /^projects\/m1-self\/documents\/m1-self-requirement\.md$/u,
   /verification-execution[^/\\]*\.jsonl$/u,
   /verification-plan[^/\\]*\.jsonl$/u,
   /dev\.jsonl$/u,
