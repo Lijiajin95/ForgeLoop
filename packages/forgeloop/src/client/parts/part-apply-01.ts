@@ -1151,6 +1151,7 @@ export function VersionPanel(props: VersionPanelProps) {
 export function RequirementTests(props: {
   t: Translator
   reqDetail: DetailStateView
+  tasks?: readonly TaskView[] | undefined
   onOpenTask?: ((reqId: string, taskId: string, view: string) => void) | undefined
 }) {
   const t = props.t
@@ -1160,7 +1161,12 @@ export function RequirementTests(props: {
   }
   const data = detail.data
   const artifacts = data.artifacts ?? []
-  const reqId = detail.reqId ?? data.reqId ?? ''
+  const reqId = hasText(detail.reqId) ? detail.reqId : hasText(data.reqId) ? data.reqId : ''
+  const canOpen = (taskId: string) =>
+    props.onOpenTask !== undefined &&
+    reqId !== '' &&
+    (props.tasks === undefined ||
+      props.tasks.some((task) => task.taskId === taskId && task.reqId === reqId))
   return h(
     'div',
     { className: 'flb-section' },
@@ -1172,7 +1178,7 @@ export function RequirementTests(props: {
           h(
             'div',
             { className: 'flb-evidence', key: artifact.taskId },
-            props.onOpenTask
+            canOpen(artifact.taskId)
               ? h(
                   'button',
                   {
@@ -1377,7 +1383,7 @@ function detailTabContent(props: DetailPaneProps, selection: DetailSelection) {
   if (tab === 'tests') {
     return executionTask
       ? h(TestsPanel, { t, detail: taskDetail })
-      : h(RequirementTests, { t, reqDetail, onOpenTask })
+      : h(RequirementTests, { t, reqDetail, onOpenTask, tasks })
   }
   return h(VersionPanel, { t, requirement, reqDetail, task, taskDetail, issue })
 }

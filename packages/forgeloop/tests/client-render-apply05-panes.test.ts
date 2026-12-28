@@ -905,6 +905,16 @@ describe('requirement detail feed', () => {
 })
 
 describe('task detail feed', () => {
+  const verified = (candidateSha256: string) =>
+    makeRequirement({
+      verification: {
+        candidateSha256,
+        verifiedAt: '2026-12-01T08:00:00Z',
+        verdict: 'pass',
+        fresh: true,
+      },
+    })
+
   it('loads the selected task detail and keeps it ready', async () => {
     const board = makeBoard({ requirements: [makeRequirement()], tasks: [makeTask()] })
     const detail = { taskId: 't1', state: 'running' }
@@ -917,7 +927,7 @@ describe('task detail feed', () => {
     )
     runEffects()
     await flushMicrotasks()
-    expect(stateOf('taskDetail')).toEqual({
+    expect(stateOf('taskDetail')).toMatchObject({
       phase: 'ready',
       key: 'req-1:1:t1',
       data: detail,
@@ -925,16 +935,97 @@ describe('task detail feed', () => {
     })
     expect(calls.some((call) => call.endpoint === 'task')).toBe(true)
 
-    const skipCalls = stubFetch({ board: () => board, task: () => detail })
+    const taskCalls = calls.filter((call) => call.endpoint === 'task').length
+    rerender()
+    runEffects()
+    await flushMicrotasks()
+    expect(calls.filter((call) => call.endpoint === 'task').length).toBe(taskCalls)
+  })
+
+  it('reloads a cached task detail when the verification receipt changes within the same plan', async () => {
+    const board = makeBoard({
+      requirements: [verified('first')],
+      tasks: [makeTask()],
+    })
+    let log = 'old candidate log'
+    const calls = stubFetch({
+      board: () => board,
+      task: () => ({ taskId: 't1', testLogTail: log }),
+    })
     render(
       baseSeed({
+        auto: false,
         feed: readyFeed(board),
         selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
-        taskDetail: { phase: 'ready', key: 'req-1:1:t1', data: {}, error: '' },
       }),
     )
     runEffects()
-    expect(skipCalls.some((call) => call.endpoint === 'task')).toBe(false)
+    await flushMicrotasks()
+    expect(stateOf('taskDetail')).toMatchObject({
+      phase: 'ready',
+      data: { testLogTail: 'old candidate log' },
+    })
+    const before = calls.filter((call) => call.endpoint === 'task').length
+    log = 'new candidate log'
+    setStateOf(
+      'feed',
+      readyFeed(
+        makeBoard({
+          requirements: [verified('next')],
+          tasks: [makeTask()],
+        }),
+      ),
+    )
+    rerender()
+    runEffects()
+    await flushMicrotasks()
+    const detail = stateOf('taskDetail')
+    expect(calls.filter((call) => call.endpoint === 'task').length).toBeGreaterThan(before)
+    expect(detail).toMatchObject({ phase: 'ready', data: { testLogTail: 'new candidate log' } })
+  })
+
+  it('ignores a late task detail response after the verification receipt changes', async () => {
+    const board = makeBoard({
+      requirements: [verified('first')],
+      tasks: [makeTask()],
+    })
+    const firstResponse = pendingPromise<Record<string, unknown>>()
+    const secondResponse = pendingPromise<Record<string, unknown>>()
+    let index = 0
+    stubFetch({
+      board: () => board,
+      task: () => (index++ === 0 ? firstResponse.promise : secondResponse.promise),
+    })
+    render(
+      baseSeed({
+        auto: false,
+        feed: readyFeed(board),
+        selection: { kind: 'task', reqId: 'req-1', taskId: 't1', issueId: '' },
+      }),
+    )
+    runEffects()
+    expect(index).toBe(1)
+    setStateOf(
+      'feed',
+      readyFeed(
+        makeBoard({
+          requirements: [verified('next')],
+          tasks: [makeTask()],
+        }),
+      ),
+    )
+    rerender()
+    runEffects()
+    expect(index).toBe(2)
+    firstResponse.resolve({ taskId: 't1', testLogTail: 'old late log' })
+    await flushMicrotasks()
+    expect(stateOf('taskDetail')).toMatchObject({ phase: 'loading', data: null })
+    secondResponse.resolve({ taskId: 't1', testLogTail: 'new log' })
+    await flushMicrotasks()
+    expect(stateOf('taskDetail')).toMatchObject({
+      phase: 'ready',
+      data: { testLogTail: 'new log' },
+    })
   })
 
   it('resets the task detail when nothing is selected', () => {
@@ -1824,7 +1915,7 @@ describe('detail inflight replacement', () => {
     )
     runEffects()
     await flushMicrotasks()
-    expect(stateOf('taskDetail')).toEqual({
+    expect(stateOf('taskDetail')).toMatchObject({
       phase: 'error',
       key: 'req-1:1:t1',
       data: null,

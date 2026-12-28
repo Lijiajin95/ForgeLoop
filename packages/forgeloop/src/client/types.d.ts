@@ -1093,6 +1093,7 @@ interface DetailStateView {
 interface TaskDetailStateView {
   phase: string
   key?: string
+  evidence?: string
   data: DetailDataView | null
   error: string
 }

@@ -142,6 +142,17 @@ function taskDetailKey(task: TaskView): string {
   return `${task.reqId}:${String(task.planVersion)}:${task.taskId}`
 }
 
+function taskDetailEvidence(task: TaskView, requirement: RequirementView | null): string {
+  return JSON.stringify([
+    verificationKey(requirement?.verification),
+    requirement?.candidate?.sha256 ?? '',
+    requirement?.candidate?.artifactSha256 ?? '',
+    requirement?.candidate?.builtAt ?? '',
+    task.state,
+    task.lastActivity ?? '',
+  ])
+}
+
 type PollReadInput<T> = {
   request: () => Promise<T>
   onValue: (value: T) => void
@@ -195,7 +206,7 @@ function useBoardController(sessionId: string) {
     nonces.queue,
   )
   const requirementDetail = useRequirementDetail(read, derived.activeRequirement, nonces.detail)
-  const taskDetail = useTaskDetail(read, derived.activeTask, nonces.task)
+  const taskDetail = useTaskDetail(read, derived.activeRequirement, derived.activeTask, nonces.task)
   const ops = useOpsFeed({
     read,
     view: filters.view,
@@ -492,27 +503,31 @@ function useRequirementDetail(
 
 function useTaskDetail(
   read: Reader,
+  activeRequirement: RequirementView | null,
   activeTask: TaskView | null,
   taskNonce: number,
 ): TaskDetailStateView {
   const [detail, setDetail] = ReactRuntime.useState<TaskDetailStateView>(idleTaskDetail(''))
   const request = useLatestRead()
   const key = activeTask ? taskDetailKey(activeTask) : ''
+  const evidence = activeTask ? taskDetailEvidence(activeTask, activeRequirement) : ''
+  const current = detail.key === key && (detail.evidence ?? '') === evidence
   ReactRuntime.useEffect(() => {
     if (!activeTask) {
       setDetail(idleTaskDetail(''))
       return
     }
-    if (detail.key === key && detail.phase === 'ready') return
+    if (current && detail.phase === 'ready') return
     const { reqId, taskId, planVersion } = activeTask
-    setDetail({ phase: 'loading', key, data: null, error: '' })
+    setDetail({ phase: 'loading', key, evidence, data: null, error: '' })
     return request(
       (signal) => read.task({ reqId, taskId, planVersion }, signal),
-      (data) => setDetail({ ...readyPanel(data), key }),
-      (error) => setDetail({ ...errorPanel(null, error), key }),
+      (data) => setDetail({ ...readyPanel(data), key, evidence }),
+      (error) => setDetail({ ...errorPanel(null, error), key, evidence }),
     )
-  }, [key, taskNonce])
-  return detail.key === key ? detail : idleTaskDetail(key)
+  }, [key, taskNonce, evidence])
+  if (!activeTask) return idleTaskDetail('')
+  return current ? detail : idleTaskDetail(key)
 }
 
 function useQueueFeed(read: Reader, active: boolean, auto: boolean, queueNonce: number) {

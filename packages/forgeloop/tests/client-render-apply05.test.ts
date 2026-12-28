@@ -1894,6 +1894,16 @@ describe('architecture assessment dispatch', () => {
 })
 
 describe('requirement evidence navigation', () => {
+  const task = (taskId: string): TaskView => ({
+    taskId,
+    reqId: 'req-001',
+    planVersion: 1,
+    state: 'delivered',
+    goal: 'task',
+    dependsOn: [],
+    files: [],
+  })
+
   it('opens the artifact task tests from the requirement evidence', () => {
     const onOpenTask = vi.fn()
     const node = RequirementTests({
@@ -1903,6 +1913,84 @@ describe('requirement evidence navigation', () => {
         phase: 'ready',
         reqId: 'req-001',
         data: {
+          artifacts: [
+            {
+              taskId: 'task-1',
+              candidateSha256: 'cand-sha',
+              recordedAt: '2026-11-30T08:00:00.000Z',
+            },
+          ],
+        },
+        error: '',
+      },
+    })
+    invoke(buttonByText(node, 'task-1'), 'onClick')
+    expect(onOpenTask).toHaveBeenCalledWith('req-001', 'task-1', 'tests')
+  })
+
+  it('keeps task links read-only without requirement identity or a matching current task', () => {
+    const onOpenTask = vi.fn()
+    const missingIdentity = RequirementTests({
+      t: translate,
+      onOpenTask,
+      tasks: [task('task-1')],
+      reqDetail: {
+        phase: 'ready',
+        reqId: '',
+        data: {
+          artifacts: [
+            {
+              taskId: 'task-1',
+              candidateSha256: 'cand-sha',
+              recordedAt: '2026-11-30T08:00:00.000Z',
+            },
+          ],
+        },
+        error: '',
+      },
+    })
+    expect(
+      first(missingIdentity, (node) => node.type === 'button' && textOf(node) === 'task-1'),
+    ).toBeUndefined()
+    expect(textOf(missingIdentity)).toContain('task-1')
+
+    const unmatched = RequirementTests({
+      t: translate,
+      onOpenTask,
+      tasks: [task('current-task')],
+      reqDetail: {
+        phase: 'ready',
+        reqId: 'req-001',
+        data: {
+          artifacts: [
+            {
+              taskId: 'history-task',
+              candidateSha256: 'old-sha',
+              recordedAt: '2026-11-30T08:00:00.000Z',
+            },
+          ],
+        },
+        error: '',
+      },
+    })
+    expect(
+      first(unmatched, (node) => node.type === 'button' && textOf(node) === 'history-task'),
+    ).toBeUndefined()
+    expect(textOf(unmatched)).toContain('history-task')
+    expect(onOpenTask).not.toHaveBeenCalled()
+  })
+
+  it('uses the loaded requirement identity when the detail wrapper has none', () => {
+    const onOpenTask = vi.fn()
+    const node = RequirementTests({
+      t: translate,
+      onOpenTask,
+      tasks: [task('task-1')],
+      reqDetail: {
+        phase: 'ready',
+        reqId: '',
+        data: {
+          reqId: 'req-001',
           artifacts: [
             {
               taskId: 'task-1',
