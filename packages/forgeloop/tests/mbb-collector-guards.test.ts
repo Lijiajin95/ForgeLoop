@@ -8,6 +8,7 @@ import {
   architectureSyncStatus,
   claimArchitectureWrite,
   libraryStamp,
+  queueArchitectureSync,
 } from '../src/records/architecture-mainline.js'
 import { syncArchitectureMainline } from '../src/runtime/architecture-collector.js'
 import type { CommandResult } from '../src/runtime/workspace.js'
@@ -160,6 +161,15 @@ function useCommands(
 
 function sync(signal: AbortSignal = new AbortController().signal) {
   return syncArchitectureMainline(repo, config(), tip, signal)
+}
+
+function succeedWithStage() {
+  workspaceMocks.runCommand.mockImplementation((_command: string, args: readonly string[]) => {
+    if (args[0]?.endsWith('architecture-evaluator.js') === true)
+      return Promise.resolve(ok([scanPoint(tipPoint)]))
+    writeStage(stagePath(args), 'moved')
+    return Promise.resolve(ok(summary()))
+  })
 }
 
 function tableCount(table: string, commit = tip) {
@@ -344,6 +354,95 @@ it('stores first-line process errors with redaction and rejects malformed collec
   )
   await expect(sync()).rejects.toBeInstanceOf(SyntaxError)
   expect(state()?.state).toBe('failed')
+  expect(repo.architectureMetrics.history(project)).toEqual([])
+  expect(canClaim()).toBe(true)
+})
+
+it('reports a stable collector failure when the process writes no stderr', async () => {
+  useTarget()
+  useCommands(() => fail(''))
+
+  await expect(sync()).rejects.toThrow('主线架构采集失败')
+  expect(state()).toMatchObject({ state: 'failed', error: '主线架构采集失败', attempts: 1 })
+})
+
+it('omits a reuse database argument when the records database has no file location', async () => {
+  repo.close()
+  repo = new Repository(Database.open(':memory:'))
+  useTarget()
+  const historyArgs: (readonly string[])[] = []
+  workspaceMocks.runCommand.mockImplementation((_command: string, args: readonly string[]) => {
+    if (args[0]?.endsWith('architecture-evaluator.js') === true)
+      return Promise.resolve(ok([scanPoint(tipPoint)]))
+    historyArgs.push([...args])
+    writeStage(stagePath(args), 'moved')
+    return Promise.resolve(ok(summary()))
+  })
+
+  await sync()
+  expect(historyArgs).toHaveLength(1)
+  expect(historyArgs[0]).not.toContain('--reuse-db')
+  expect(state()).toMatchObject({ state: 'ready', head: tip, total: 1, complete: 1 })
+})
+
+it('starts attempts from zero when a queued receipt has no attempt count', async () => {
+  queueArchitectureSync(repo.architectureP1.db, project, {
+    head: tip,
+    state: 'queued',
+    total: 1,
+    complete: 0,
+    updatedAt: '2026-03-04T00:00:00.000Z',
+  })
+  useTarget()
+  succeedWithStage()
+
+  await sync()
+  expect(state()).toMatchObject({ state: 'ready', head: tip, attempts: 0, total: 1, complete: 1 })
+})
+
+it('promotes a queued receipt to ready when complete details are already published', async () => {
+  useTarget()
+  succeedWithStage()
+  await sync()
+  const ready = state()
+  if (ready === undefined) throw new Error('expected ready state')
+  expect(ready).toMatchObject({ state: 'ready', head: tip, total: 1, complete: 1 })
+  queueArchitectureSync(repo.architectureP1.db, project, { ...ready, state: 'queued' })
+  expect(state()).toMatchObject({ state: 'queued', head: tip })
+  workspaceMocks.runCommand.mockReset()
+  workspaceMocks.runCommand.mockImplementation(() => {
+    throw new Error('不应重新采集')
+  })
+
+  await sync()
+  expect(workspaceMocks.runCommand).not.toHaveBeenCalled()
+  expect(state()).toMatchObject({
+    state: 'ready',
+    head: tip,
+    total: 1,
+    complete: 1,
+    attempts: 0,
+  })
+})
+
+it('rejects a published history whose commit order no longer matches the mainline chain', async () => {
+  useTarget()
+  succeedWithStage()
+  repo.architectureP1.db.exec(`
+    CREATE TRIGGER skew_commit_point_order AFTER INSERT ON architecture_commit_points
+    WHEN NEW.commit_sha = '${tip}'
+    BEGIN
+      UPDATE architecture_commit_points SET position = 5
+      WHERE project = NEW.project AND commit_sha = NEW.commit_sha;
+    END;`)
+
+  await expect(sync()).rejects.toThrow('主线发布校验未通过，缺少完整明细 ' + tip)
+  expect(state()).toMatchObject({
+    state: 'failed',
+    head: tip,
+    error: '主线发布校验未通过，缺少完整明细 ' + tip,
+  })
+  expect(repo.architectureP1.snapshots(project)).toEqual([])
   expect(repo.architectureMetrics.history(project)).toEqual([])
   expect(canClaim()).toBe(true)
 })

@@ -43,7 +43,11 @@ async function collect(job: Collection, script: string, args: string[]) {
     timeoutMs: 900_000,
   })
   job.signal.throwIfAborted()
-  if (result.code !== 0) throw new Error(result.stderr.trim().split('\n')[0] ?? '主线架构采集失败')
+  if (result.code !== 0) {
+    const first = result.stderr.trim().split('\n')[0]
+    if (first === undefined || first === '') throw new Error('主线架构采集失败')
+    throw new Error(first)
+  }
   return result.stdout
 }
 
