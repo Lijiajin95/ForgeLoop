@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -36,9 +37,23 @@ function evidence(): SuccessorEvidence {
       package_version: '0.0.2',
       tarball: '/tmp/fl-002.tgz',
     },
-    review: { verdict: 'pass', candidate_sha256: CANDIDATE },
-    verification: { verdict: 'pass', candidate_sha256: CANDIDATE },
-    admission: { decision: 'admit' },
+    review: {
+      verdict: 'pass',
+      candidate_sha256: CANDIDATE,
+      verification_sha256: BUILD,
+      requirement_version: 1,
+      report_sha256: 'f'.repeat(64),
+      report_ok: true,
+    },
+    verification: {
+      verdict: 'pass',
+      candidate_sha256: CANDIDATE,
+      verification_sha256: BUILD,
+      requirement_version: 1,
+      report_sha256: BUILD,
+      report_ok: true,
+    },
+    admission: { decision: 'admit', requirement_version: 1 },
     planVersion: 1,
     requirementVersionCount: 1,
   }
@@ -63,13 +78,63 @@ it('accepts matching FL-002 identities and names each mismatch', () => {
 
   const wrongReview = successorIdentityProblems(successor, {
     ...evidence(),
-    review: { verdict: 'block', candidate_sha256: CANDIDATE },
+    review: { ...evidence().review, verdict: 'block' },
   })
   expect(wrongReview).toEqual([expect.stringContaining('业务终审')])
 
   expect(successorIdentityProblems({ ...successor, buildSha: 'e'.repeat(64) }, evidence())).toEqual(
     [expect.stringContaining('buildSha')],
   )
+})
+
+it('rejects a business review bound to another verification, requirement version or report file', () => {
+  const base = evidence()
+  expect(
+    successorIdentityProblems(successor, {
+      ...base,
+      review: { ...base.review, verification_sha256: 'd'.repeat(64) },
+    }),
+  ).toEqual([expect.stringContaining('业务终审绑定的验证与当前验证不一致')])
+  expect(
+    successorIdentityProblems(successor, {
+      ...base,
+      review: { ...base.review, requirement_version: 2 },
+    }),
+  ).toEqual([expect.stringContaining('业务终审绑定的需求版本已过期')])
+  expect(
+    successorIdentityProblems(successor, {
+      ...base,
+      review: { ...base.review, report_ok: false },
+    }),
+  ).toEqual([expect.stringContaining('业务终审报告文件缺失或摘要不一致')])
+  expect(
+    successorIdentityProblems(successor, {
+      ...base,
+      review: undefined,
+    }),
+  ).toEqual([expect.stringContaining('没有针对最终候选的业务终审 pass')])
+})
+
+it('rejects verification bound to another requirement version or an unreadable report', () => {
+  const base = evidence()
+  expect(
+    successorIdentityProblems(successor, {
+      ...base,
+      verification: { ...base.verification, requirement_version: 2 },
+    }),
+  ).toEqual([expect.stringContaining('独立测试绑定的需求版本已过期')])
+  expect(
+    successorIdentityProblems(successor, {
+      ...base,
+      verification: { ...base.verification, report_ok: false },
+    }),
+  ).toEqual([expect.stringContaining('独立测试报告文件缺失或摘要不一致')])
+  expect(
+    successorIdentityProblems(successor, {
+      ...base,
+      admission: { decision: 'admit', requirement_version: 2 },
+    }),
+  ).toEqual([expect.stringContaining('系统准入绑定的需求版本已过期')])
 })
 
 it('requires a real tarball whose recomputed sha256 matches the candidate build', () => {
@@ -249,22 +314,37 @@ it('recognises a newly submitted requirement as accepted by the upgraded instanc
   }
 })
 
-it('reads the final candidate evidence by time, not by the per-candidate attempt number', () => {
+function successorRecordsDb(): { dir: string; path: string; db: DatabaseSync } {
   const dir = mkdtempSync(join(tmpdir(), 'forgeloop-upgrade-evidence-'))
   const path = join(dir, 'records.sqlite')
+  const db = new DatabaseSync(path)
+  db.exec(`
+    CREATE TABLE requirements (req_id TEXT, status TEXT);
+    CREATE TABLE requirement_versions (req_id TEXT);
+    CREATE TABLE requirement_code_candidates (req_id TEXT, plan_version INTEGER, candidate_version INTEGER, candidate_sha256 TEXT, requirement_version INTEGER, snapshot_commit TEXT);
+    CREATE TABLE requirement_commits (req_id TEXT, candidate_sha256 TEXT, commit_sha TEXT, committed_at TEXT);
+    CREATE TABLE requirement_candidate_builds (req_id TEXT, candidate_sha256 TEXT, artifact_sha256 TEXT, package_version TEXT, tarball TEXT, built_at TEXT);
+    CREATE TABLE requirement_verifications (req_id TEXT, plan_version INTEGER, candidate_sha256 TEXT, requirement_version INTEGER, verdict TEXT, report_path TEXT, report_sha256 TEXT, verified_at TEXT);
+    CREATE TABLE requirement_business_reviews (req_id TEXT, plan_version INTEGER, candidate_sha256 TEXT, requirement_version INTEGER, verification_sha256 TEXT, verdict TEXT, report_path TEXT, report_sha256 TEXT, reviewed_at TEXT);
+    CREATE TABLE requirement_admissions (req_id TEXT, decision TEXT, requirement_version INTEGER, created_at TEXT);
+    CREATE TABLE requirement_task_plans (req_id TEXT, plan_version INTEGER);
+  `)
+  return { dir, path, db }
+}
+
+function reportFile(dir: string, name: string, content: string): { path: string; sha256: string } {
+  const path = join(dir, name)
+  writeFileSync(path, content, 'utf8')
+  return { path, sha256: createHash('sha256').update(content).digest('hex') }
+}
+
+it('reads the final candidate evidence by time, not by the per-candidate attempt number', () => {
+  const { dir, path, db } = successorRecordsDb()
   try {
-    const db = new DatabaseSync(path)
-    db.exec(`
-      CREATE TABLE requirements (req_id TEXT, status TEXT);
-      CREATE TABLE requirement_versions (req_id TEXT);
-      CREATE TABLE requirement_code_candidates (req_id TEXT, plan_version INTEGER, candidate_version INTEGER, candidate_sha256 TEXT, requirement_version INTEGER, snapshot_commit TEXT);
-      CREATE TABLE requirement_commits (req_id TEXT, candidate_sha256 TEXT, commit_sha TEXT, committed_at TEXT);
-      CREATE TABLE requirement_candidate_builds (req_id TEXT, candidate_sha256 TEXT, artifact_sha256 TEXT, package_version TEXT, tarball TEXT, built_at TEXT);
-      CREATE TABLE requirement_verification_attempts (req_id TEXT, candidate_sha256 TEXT, attempt_number INTEGER, verdict TEXT, verified_at TEXT);
-      CREATE TABLE requirement_business_reviews (req_id TEXT, candidate_sha256 TEXT, verdict TEXT, reviewed_at TEXT);
-      CREATE TABLE requirement_admissions (req_id TEXT, decision TEXT, created_at TEXT);
-      CREATE TABLE requirement_task_plans (req_id TEXT, plan_version INTEGER);
-    `)
+    const verification3 = reportFile(dir, 'verification-3.json', '{"v":3}')
+    const verification4 = reportFile(dir, 'verification-4.json', '{"v":4}')
+    const review3 = reportFile(dir, 'review-3.json', '{"r":3}')
+    const review4 = reportFile(dir, 'review-4.json', '{"r":4}')
     db.exec(`
       INSERT INTO requirements VALUES ('req-3', 'committed');
       INSERT INTO requirement_versions VALUES ('req-3');
@@ -273,18 +353,57 @@ it('reads the final candidate evidence by time, not by the per-candidate attempt
       INSERT INTO requirement_code_candidates VALUES ('req-3', 1, 2, '${BUILD}', 1, 's2');
       INSERT INTO requirement_commits VALUES ('req-3', '${BUILD}', '${COMMIT}', '2026-12-18T11:07:52.000Z');
       INSERT INTO requirement_candidate_builds VALUES ('req-3', '${BUILD}', '${BUILD}', '0.0.2', '/tmp/fl-002.tgz', '2026-12-18T11:07:57.000Z');
-      INSERT INTO requirement_verification_attempts VALUES ('req-3', '${'1'.repeat(64)}', 1, 'pass', '2026-12-18T10:59:01.000Z');
-      INSERT INTO requirement_verification_attempts VALUES ('req-3', '${BUILD}', 1, 'pass', '2026-12-18T11:05:59.000Z');
-      INSERT INTO requirement_business_reviews VALUES ('req-3', '${'1'.repeat(64)}', 'pass', '2026-12-18T10:59:37.000Z');
-      INSERT INTO requirement_business_reviews VALUES ('req-3', '${BUILD}', 'pass', '2026-12-18T11:06:13.000Z');
-      INSERT INTO requirement_admissions VALUES ('req-3', 'admit', '2026-12-18T10:19:21.000Z');
+      INSERT INTO requirement_admissions VALUES ('req-3', 'admit', 1, '2026-12-18T10:19:21.000Z');
     `)
-    db.close()
-
+    db.prepare('INSERT INTO requirement_verifications VALUES (?,?,?,?,?,?,?,?)').run(
+      'req-3',
+      1,
+      '1'.repeat(64),
+      1,
+      'pass',
+      verification3.path,
+      verification3.sha256,
+      '2026-12-18T10:59:01.000Z',
+    )
+    db.prepare('INSERT INTO requirement_verifications VALUES (?,?,?,?,?,?,?,?)').run(
+      'req-3',
+      1,
+      BUILD,
+      1,
+      'pass',
+      verification4.path,
+      verification4.sha256,
+      '2026-12-18T11:05:59.000Z',
+    )
+    db.prepare('INSERT INTO requirement_business_reviews VALUES (?,?,?,?,?,?,?,?,?)').run(
+      'req-3',
+      1,
+      '1'.repeat(64),
+      1,
+      verification3.sha256,
+      'pass',
+      review3.path,
+      review3.sha256,
+      '2026-12-18T10:59:37.000Z',
+    )
+    db.prepare('INSERT INTO requirement_business_reviews VALUES (?,?,?,?,?,?,?,?,?)').run(
+      'req-3',
+      1,
+      BUILD,
+      1,
+      verification4.sha256,
+      'pass',
+      review4.path,
+      review4.sha256,
+      '2026-12-18T11:06:13.000Z',
+    )
     const evidence = readSuccessorEvidence(path, 'req-3')
     expect(evidence.candidate?.['candidate_sha256']).toBe(BUILD)
     expect(evidence.verification?.['candidate_sha256']).toBe(BUILD)
+    expect(evidence.verification?.['report_ok']).toBe(true)
     expect(evidence.review?.['candidate_sha256']).toBe(BUILD)
+    expect(evidence.review?.['verification_sha256']).toBe(verification4.sha256)
+    expect(evidence.review?.['report_ok']).toBe(true)
     expect(
       successorIdentityProblems(
         { commitSha: COMMIT, buildSha: BUILD, tarball: '/tmp/fl-002.tgz' },
@@ -292,6 +411,125 @@ it('reads the final candidate evidence by time, not by the per-candidate attempt
       ),
     ).toEqual([])
   } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('does not let the previous candidate review pass for the final candidate', () => {
+  const { dir, path, db } = successorRecordsDb()
+  try {
+    const verification3 = reportFile(dir, 'verification-3.json', '{"v":3}')
+    const verification4 = reportFile(dir, 'verification-4.json', '{"v":4}')
+    const review3 = reportFile(dir, 'review-3.json', '{"r":3}')
+    db.exec(`
+      INSERT INTO requirements VALUES ('req-4', 'committed');
+      INSERT INTO requirement_versions VALUES ('req-4');
+      INSERT INTO requirement_task_plans VALUES ('req-4', 1);
+      INSERT INTO requirement_code_candidates VALUES ('req-4', 1, 3, '${'3'.repeat(64)}', 1, 's3');
+      INSERT INTO requirement_code_candidates VALUES ('req-4', 1, 4, '${BUILD}', 1, 's4');
+      INSERT INTO requirement_commits VALUES ('req-4', '${BUILD}', '${COMMIT}', '2026-12-18T11:07:52.000Z');
+      INSERT INTO requirement_candidate_builds VALUES ('req-4', '${BUILD}', '${BUILD}', '0.0.2', '/tmp/fl-002.tgz', '2026-12-18T11:07:57.000Z');
+      INSERT INTO requirement_admissions VALUES ('req-4', 'admit', 1, '2026-12-18T10:19:21.000Z');
+    `)
+    db.prepare('INSERT INTO requirement_verifications VALUES (?,?,?,?,?,?,?,?)').run(
+      'req-4',
+      1,
+      '3'.repeat(64),
+      1,
+      'pass',
+      verification3.path,
+      verification3.sha256,
+      '2026-12-18T10:59:01.000Z',
+    )
+    db.prepare('INSERT INTO requirement_verifications VALUES (?,?,?,?,?,?,?,?)').run(
+      'req-4',
+      1,
+      BUILD,
+      1,
+      'pass',
+      verification4.path,
+      verification4.sha256,
+      '2026-12-18T11:05:59.000Z',
+    )
+    db.prepare('INSERT INTO requirement_business_reviews VALUES (?,?,?,?,?,?,?,?,?)').run(
+      'req-4',
+      1,
+      '3'.repeat(64),
+      1,
+      verification3.sha256,
+      'pass',
+      review3.path,
+      review3.sha256,
+      '2026-12-18T10:59:37.000Z',
+    )
+    const evidence = readSuccessorEvidence(path, 'req-4')
+    expect(evidence.review).toBeUndefined()
+    expect(evidence.verification?.['candidate_sha256']).toBe(BUILD)
+    const problems = successorIdentityProblems(
+      { commitSha: COMMIT, buildSha: BUILD, tarball: '/tmp/fl-002.tgz' },
+      evidence,
+    )
+    expect(problems).toEqual([expect.stringContaining('没有针对最终候选的业务终审 pass')])
+  } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('reads only review rows bound to the final candidate verification and requirement version', () => {
+  const { dir, path, db } = successorRecordsDb()
+  try {
+    const verification4 = reportFile(dir, 'verification-4.json', '{"v":4}')
+    const review4 = reportFile(dir, 'review-4.json', '{"r":4}')
+    db.exec(`
+      INSERT INTO requirements VALUES ('req-5', 'committed');
+      INSERT INTO requirement_versions VALUES ('req-5');
+      INSERT INTO requirement_versions VALUES ('req-5');
+      INSERT INTO requirement_task_plans VALUES ('req-5', 1);
+      INSERT INTO requirement_code_candidates VALUES ('req-5', 1, 4, '${BUILD}', 2, 's4');
+      INSERT INTO requirement_commits VALUES ('req-5', '${BUILD}', '${COMMIT}', '2026-12-18T11:07:52.000Z');
+      INSERT INTO requirement_candidate_builds VALUES ('req-5', '${BUILD}', '${BUILD}', '0.0.2', '/tmp/fl-002.tgz', '2026-12-18T11:07:57.000Z');
+      INSERT INTO requirement_admissions VALUES ('req-5', 'admit', 1, '2026-12-18T10:19:21.000Z');
+    `)
+    db.prepare('INSERT INTO requirement_verifications VALUES (?,?,?,?,?,?,?,?)').run(
+      'req-5',
+      1,
+      BUILD,
+      1,
+      'pass',
+      verification4.path,
+      verification4.sha256,
+      '2026-12-18T11:05:59.000Z',
+    )
+    db.prepare('INSERT INTO requirement_business_reviews VALUES (?,?,?,?,?,?,?,?,?)').run(
+      'req-5',
+      1,
+      BUILD,
+      1,
+      verification4.sha256,
+      'pass',
+      review4.path,
+      review4.sha256,
+      '2026-12-18T11:06:13.000Z',
+    )
+    const evidence = readSuccessorEvidence(path, 'req-5')
+    expect(evidence.verification).toBeUndefined()
+    expect(evidence.review).toBeUndefined()
+    expect(evidence.admission).toBeUndefined()
+    const problems = successorIdentityProblems(
+      { commitSha: COMMIT, buildSha: BUILD, tarball: '/tmp/fl-002.tgz' },
+      evidence,
+    )
+    expect(problems).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('最新验证'),
+        expect.stringContaining('业务终审'),
+        expect.stringContaining('系统准入'),
+      ]),
+    )
+  } finally {
+    db.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

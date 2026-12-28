@@ -1248,6 +1248,7 @@ function buildRecordViews(input: RecordViewsInput): {
       businessReviewRecord,
       currentCandidateSha256,
       verificationRecord,
+      verificationFresh,
     ),
     candidateView: buildCandidateView(
       plan ? repository.candidateBuild(requirement.reqId, plan.planVersion) : null,
@@ -1262,6 +1263,7 @@ function buildBusinessReviewView(
   record: ReturnType<Repository['businessReview']>,
   candidateSha256: string,
   verificationRecord: ReturnType<Repository['verification']>,
+  verificationFresh: boolean,
 ): BoardBusinessReviewView | null {
   if (!record) return null
   const parsed = bestEffortValue(() => parseJsonObject(record.reportJson), {})
@@ -1270,6 +1272,7 @@ function buildBusinessReviewView(
   return {
     verdict: record.verdict,
     fresh:
+      verificationFresh &&
       candidateSha256 !== '' &&
       record.candidateSha256 === candidateSha256 &&
       verificationRecord !== null &&

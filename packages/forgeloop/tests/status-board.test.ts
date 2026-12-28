@@ -1608,13 +1608,29 @@ describe('board projections with partial and historical records', () => {
       repository.recordTaskPlan(plan(reqId))
       deliver(reqId, 't1')
       deliver(reqId, 't2')
-      seedVerification(reqId)
+      const candidateSha256 = seedVerification(reqId)
+      const verified = requireValue(repository.verification(reqId, 1))
+      repository.recordBusinessReview({
+        requirementId: reqId,
+        planVersion: 1,
+        requirementVersion: 1,
+        candidateSha256,
+        verificationSha256: verified.reportSha256,
+        verdict: 'pass',
+        reportJson: '{"verdict":"pass"}',
+        reportPath: join(dir, 'stale-review.json'),
+        reportSha256: 'sha',
+        sessionId: 'session-business',
+        reviewedAt: NOW,
+      })
       expect(board().requirements[0]?.verification?.fresh).toBe(true)
+      expect(board().requirements[0]?.businessReview?.fresh).toBe(true)
       database
         .prepare('UPDATE requirement_task_artifacts SET task_id=? WHERE req_id=? AND task_id=?')
         .run('obsolete', reqId, taskId)
       const view = requireValue(board().requirements[0])
       expect(view.verification?.fresh).toBe(false)
+      expect(view.businessReview?.fresh).not.toBe(true)
       expect(view.progress.delivered).toBe(1)
     },
   )

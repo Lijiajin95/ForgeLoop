@@ -51,12 +51,7 @@ import {
   safeDiagnostic,
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
-import {
-  currentVerification,
-  prepareSelfWorkspace,
-  linkDependencies,
-  workspaceRefusal,
-} from './real-self-workspace.ts'
+import { prepareSelfWorkspace, linkDependencies, workspaceRefusal } from './real-self-workspace.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
@@ -67,8 +62,10 @@ import { REAL_SELF_CHECK_SCRIPT, configureProjectHooks } from './real-self-check
 import * as taskDelivery from './real-self-task-delivery.ts'
 import {
   DELIVERED_TASK_STATES,
+  describeSnapshot,
   planRequirementVersion,
-  taskRunCounts,
+  readSnapshot,
+  type Snapshot,
 } from './real-self-snapshot.ts'
 
 requireVerificationContainer()
@@ -773,129 +770,6 @@ function queryCount(
   params: readonly (string | number)[] = [],
 ): number {
   return rowNumber(queryOne(db, sql, params), 'count')
-}
-
-interface Snapshot {
-  readonly requirement?: Row | undefined
-  readonly analysisCount: number
-  readonly admission?: Row | undefined
-  readonly planCount: number
-  readonly planVersion: number
-  readonly planRequirementVersion: number
-  readonly requirementVersionCount: number
-  readonly tasksTotal: number
-  readonly tasksCompleted: number
-  readonly codeCandidateCount: number
-  readonly verification?: Row | undefined
-  readonly review?: Row | undefined
-  readonly commit?: Row | undefined
-  readonly build?: Row | undefined
-  readonly intent?: Row | undefined
-  readonly handoff?: Row | undefined
-}
-
-function readSnapshot(dbPath: string, reqId: string): Snapshot {
-  const db = openDatabase(dbPath)
-  try {
-    const latestPlan = queryOne(
-      db,
-      'SELECT plan_version, plan FROM requirement_task_plans WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
-      [reqId],
-    )
-    const planVersion = rowNumber(latestPlan, 'plan_version')
-    const runs = queryAll(
-      db,
-      'SELECT plan_version, state FROM requirement_task_runs WHERE req_id = ?',
-      [reqId],
-    ).map((run) => ({
-      planVersion: rowNumber(run, 'plan_version'),
-      state: rowString(run, 'state'),
-    }))
-    const counts = taskRunCounts(runs, planVersion)
-    return {
-      requirement: queryOne(db, 'SELECT * FROM requirements WHERE req_id = ?', [reqId]),
-      analysisCount: queryCount(
-        db,
-        'SELECT COUNT(*) AS count FROM requirement_analyses WHERE req_id = ?',
-        [reqId],
-      ),
-      admission: queryOne(
-        db,
-        'SELECT * FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
-        [reqId],
-      ),
-      planCount: queryCount(
-        db,
-        'SELECT COUNT(*) AS count FROM requirement_task_plans WHERE req_id = ?',
-        [reqId],
-      ),
-      planVersion,
-      planRequirementVersion: planRequirementVersion(rowString(latestPlan, 'plan')),
-      requirementVersionCount: queryCount(
-        db,
-        'SELECT COUNT(*) AS count FROM requirement_versions WHERE req_id = ?',
-        [reqId],
-      ),
-      tasksTotal: counts.total,
-      tasksCompleted: counts.completed,
-      codeCandidateCount: queryCount(
-        db,
-        'SELECT COUNT(*) AS count FROM requirement_code_candidates WHERE req_id = ?',
-        [reqId],
-      ),
-      verification: currentVerification(db, reqId),
-      review: queryOne(
-        db,
-        'SELECT * FROM requirement_business_reviews WHERE req_id = ? ORDER BY reviewed_at DESC LIMIT 1',
-        [reqId],
-      ),
-      commit: queryOne(
-        db,
-        'SELECT * FROM requirement_commits WHERE req_id = ? ORDER BY committed_at DESC LIMIT 1',
-        [reqId],
-      ),
-      build: queryOne(
-        db,
-        'SELECT * FROM requirement_candidate_builds WHERE req_id = ? ORDER BY built_at DESC LIMIT 1',
-        [reqId],
-      ),
-      intent: queryOne(
-        db,
-        'SELECT * FROM deployment_intents WHERE requirement_id = ? ORDER BY created_at DESC LIMIT 1',
-        [reqId],
-      ),
-      handoff: queryOne(
-        db,
-        'SELECT state, detail FROM delivery_handoffs WHERE req_id = ? AND state IN (?, ?) ORDER BY updated_at DESC LIMIT 1',
-        [reqId, 'build_failed', 'deploy_failed'],
-      ),
-    }
-  } finally {
-    db.close()
-  }
-}
-
-function describeSnapshot(snapshot: Snapshot): string {
-  return JSON.stringify({
-    status: rowString(snapshot.requirement, 'status'),
-    analyses: snapshot.analysisCount,
-    admission: rowString(snapshot.admission, 'decision'),
-    plans: snapshot.planCount,
-    planVersion: snapshot.planVersion,
-    requirementVersion: snapshot.requirementVersionCount,
-    tasks: `${snapshot.tasksCompleted}/${snapshot.tasksTotal}`,
-    candidates: snapshot.codeCandidateCount,
-    verification: rowString(snapshot.verification, 'verdict'),
-    review: rowString(snapshot.review, 'verdict'),
-    commit: rowString(snapshot.commit, 'commit_sha').slice(0, 12),
-    build: rowString(snapshot.build, 'artifact_sha256').slice(0, 12),
-    intent: rowString(snapshot.intent, 'state'),
-    handoff: rowString(snapshot.handoff, 'state'),
-    blocked:
-      rowString(snapshot.requirement, 'status') === 'blocked'
-        ? safeDiagnostic(rowString(snapshot.requirement, 'blocked_reason'))
-        : '',
-  })
 }
 
 const TERMINAL_INTENT_STATES = new Set([

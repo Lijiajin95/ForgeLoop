@@ -1,3 +1,8 @@
+import { DatabaseSync } from 'node:sqlite'
+import { safeDiagnostic } from './real-self-evidence.ts'
+import { isRecord } from './support/runtime.ts'
+import { currentCandidateEvidence, currentVerification, type Row } from './real-self-workspace.ts'
+
 export const DELIVERED_TASK_STATES: ReadonlySet<string> = new Set(['delivered'])
 
 export interface TaskRunCountRow {
@@ -32,4 +37,161 @@ export function planRequirementVersion(planJson: string): number {
   } catch {
     return 0
   }
+}
+
+function asRow(value: unknown): Row | undefined {
+  return isRecord(value) ? value : undefined
+}
+
+function rowString(row: Row | undefined, key: string): string {
+  const value = row?.[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function rowNumber(row: Row | undefined, key: string): number {
+  const value = row?.[key]
+  if (typeof value === 'number') return value
+  if (typeof value === 'string') {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  return 0
+}
+
+function queryOne(
+  db: DatabaseSync,
+  sql: string,
+  params: readonly (string | number)[] = [],
+): Row | undefined {
+  return asRow(db.prepare(sql).get(...params))
+}
+
+function queryAll(db: DatabaseSync, sql: string, params: readonly (string | number)[] = []): Row[] {
+  return db
+    .prepare(sql)
+    .all(...params)
+    .map((row) => asRow(row))
+    .filter((row): row is Row => row !== undefined)
+}
+
+function queryCount(
+  db: DatabaseSync,
+  sql: string,
+  params: readonly (string | number)[] = [],
+): number {
+  return rowNumber(queryOne(db, sql, params), 'count')
+}
+
+export interface Snapshot {
+  readonly requirement?: Row | undefined
+  readonly analysisCount: number
+  readonly admission?: Row | undefined
+  readonly planCount: number
+  readonly planVersion: number
+  readonly planRequirementVersion: number
+  readonly requirementVersionCount: number
+  readonly tasksTotal: number
+  readonly tasksCompleted: number
+  readonly codeCandidateCount: number
+  readonly verification?: Row | undefined
+  readonly review?: Row | undefined
+  readonly commit?: Row | undefined
+  readonly build?: Row | undefined
+  readonly intent?: Row | undefined
+  readonly handoff?: Row | undefined
+}
+
+export function readSnapshot(dbPath: string, reqId: string): Snapshot {
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    const latestPlan = queryOne(
+      db,
+      'SELECT plan_version, plan FROM requirement_task_plans WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
+      [reqId],
+    )
+    const planVersion = rowNumber(latestPlan, 'plan_version')
+    const requirementVersion = planRequirementVersion(rowString(latestPlan, 'plan'))
+    const runs = queryAll(
+      db,
+      'SELECT plan_version, state FROM requirement_task_runs WHERE req_id = ?',
+      [reqId],
+    ).map((run) => ({
+      planVersion: rowNumber(run, 'plan_version'),
+      state: rowString(run, 'state'),
+    }))
+    const counts = taskRunCounts(runs, planVersion)
+    const evidence = currentCandidateEvidence(db, reqId, planVersion, requirementVersion)
+    const attempt = evidence === undefined ? undefined : currentVerification(db, reqId)
+    const verification =
+      evidence !== undefined &&
+      evidence.verificationReportSha256 !== '' &&
+      attempt !== undefined &&
+      rowString(attempt, 'candidate_sha256') === evidence.candidateSha256 &&
+      rowString(attempt, 'report_sha256') === evidence.verificationReportSha256
+        ? attempt
+        : undefined
+    return {
+      requirement: queryOne(db, 'SELECT * FROM requirements WHERE req_id = ?', [reqId]),
+      analysisCount: queryCount(
+        db,
+        'SELECT COUNT(*) AS count FROM requirement_analyses WHERE req_id = ?',
+        [reqId],
+      ),
+      admission: queryOne(
+        db,
+        'SELECT * FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
+        [reqId],
+      ),
+      planCount: queryCount(
+        db,
+        'SELECT COUNT(*) AS count FROM requirement_task_plans WHERE req_id = ?',
+        [reqId],
+      ),
+      planVersion,
+      planRequirementVersion: requirementVersion,
+      requirementVersionCount: queryCount(
+        db,
+        'SELECT COUNT(*) AS count FROM requirement_versions WHERE req_id = ?',
+        [reqId],
+      ),
+      tasksTotal: counts.total,
+      tasksCompleted: counts.completed,
+      codeCandidateCount: queryCount(
+        db,
+        'SELECT COUNT(*) AS count FROM requirement_code_candidates WHERE req_id = ?',
+        [reqId],
+      ),
+      verification,
+      review: verification === undefined ? undefined : evidence?.review,
+      commit: evidence?.commit,
+      build: evidence?.build,
+      intent: evidence?.intent,
+      handoff: evidence?.handoff,
+    }
+  } finally {
+    db.close()
+  }
+}
+
+export function describeSnapshot(snapshot: Snapshot): string {
+  return JSON.stringify({
+    status: rowString(snapshot.requirement, 'status'),
+    analyses: snapshot.analysisCount,
+    admission: rowString(snapshot.admission, 'decision'),
+    plans: snapshot.planCount,
+    planVersion: snapshot.planVersion,
+    requirementVersion: snapshot.requirementVersionCount,
+    tasks: `${snapshot.tasksCompleted}/${snapshot.tasksTotal}`,
+    candidates: snapshot.codeCandidateCount,
+    verification: rowString(snapshot.verification, 'verdict'),
+    review: rowString(snapshot.review, 'verdict'),
+    commit: rowString(snapshot.commit, 'commit_sha').slice(0, 12),
+    build: rowString(snapshot.build, 'artifact_sha256').slice(0, 12),
+    intent: rowString(snapshot.intent, 'state'),
+    handoff: rowString(snapshot.handoff, 'state'),
+    blocked:
+      rowString(snapshot.requirement, 'status') === 'blocked'
+        ? safeDiagnostic(rowString(snapshot.requirement, 'blocked_reason'))
+        : '',
+  })
 }

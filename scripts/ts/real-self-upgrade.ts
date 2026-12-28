@@ -48,13 +48,54 @@ export function readSuccessorEvidence(dbPath: string, reqId: string): SuccessorE
     const latestPlan = db
       .prepare('SELECT MAX(plan_version) AS n FROM requirement_task_plans WHERE req_id = ?')
       .get(reqId)
+    const planVersion = countOf(isRow(latestPlan) ? latestPlan['n'] : 0)
+    const requirementVersionCount = countOf(isRow(count) ? count['n'] : 0)
+    const candidate = rowOfQuery(
+      db,
+      'SELECT candidate_version, candidate_sha256, requirement_version, plan_version, snapshot_commit FROM requirement_code_candidates WHERE req_id = ? ORDER BY plan_version DESC, candidate_version DESC LIMIT 1',
+      reqId,
+    )
+    const candidateSha256 = text(candidate?.['candidate_sha256'])
+    const candidatePlanVersion = countOf(candidate?.['plan_version'])
+    const candidateRequirementVersion = countOf(candidate?.['requirement_version'])
+    const currentCandidate =
+      candidateSha256 !== '' &&
+      candidatePlanVersion === planVersion &&
+      candidateRequirementVersion === requirementVersionCount
+    const verificationRow = currentCandidate
+      ? db
+          .prepare(
+            `SELECT verdict, candidate_sha256, requirement_version, report_path, report_sha256
+             FROM requirement_verifications
+             WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ? AND requirement_version = ?`,
+          )
+          .get(reqId, planVersion, candidateSha256, requirementVersionCount)
+      : undefined
+    const verification = isRow(verificationRow)
+      ? { ...verificationRow, report_ok: reportFileOk(verificationRow) }
+      : undefined
+    const reviewRow = currentCandidate
+      ? db
+          .prepare(
+            `SELECT verdict, candidate_sha256, requirement_version, verification_sha256,
+                    report_path, report_sha256
+             FROM requirement_business_reviews
+             WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ? AND requirement_version = ?`,
+          )
+          .get(reqId, planVersion, candidateSha256, requirementVersionCount)
+      : undefined
+    const review = isRow(reviewRow)
+      ? { ...reviewRow, report_ok: reportFileOk(reviewRow) }
+      : undefined
+    const admissionRow = db
+      .prepare(
+        `SELECT decision, requirement_version FROM requirement_admissions
+         WHERE req_id = ? AND requirement_version = ? ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(reqId, requirementVersionCount)
     return {
       requirement: rowOfQuery(db, 'SELECT * FROM requirements WHERE req_id = ?', reqId),
-      candidate: rowOfQuery(
-        db,
-        'SELECT candidate_version, candidate_sha256, requirement_version, plan_version, snapshot_commit FROM requirement_code_candidates WHERE req_id = ? ORDER BY candidate_version DESC LIMIT 1',
-        reqId,
-      ),
+      candidate,
       commit: rowOfQuery(
         db,
         'SELECT candidate_sha256, commit_sha, committed_at FROM requirement_commits WHERE req_id = ? ORDER BY committed_at DESC LIMIT 1',
@@ -65,26 +106,25 @@ export function readSuccessorEvidence(dbPath: string, reqId: string): SuccessorE
         'SELECT candidate_sha256, artifact_sha256, package_version, tarball, built_at FROM requirement_candidate_builds WHERE req_id = ? ORDER BY built_at DESC LIMIT 1',
         reqId,
       ),
-      review: rowOfQuery(
-        db,
-        'SELECT verdict, candidate_sha256 FROM requirement_business_reviews WHERE req_id = ? ORDER BY reviewed_at DESC LIMIT 1',
-        reqId,
-      ),
-      verification: rowOfQuery(
-        db,
-        'SELECT verdict, candidate_sha256 FROM requirement_verification_attempts WHERE req_id = ? ORDER BY verified_at DESC, attempt_number DESC LIMIT 1',
-        reqId,
-      ),
-      admission: rowOfQuery(
-        db,
-        'SELECT decision FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
-        reqId,
-      ),
-      planVersion: countOf(isRow(latestPlan) ? latestPlan['n'] : 0),
-      requirementVersionCount: countOf(isRow(count) ? count['n'] : 0),
+      review,
+      verification,
+      admission: isRow(admissionRow) ? admissionRow : undefined,
+      planVersion,
+      requirementVersionCount,
     }
   } finally {
     db.close()
+  }
+}
+
+function reportFileOk(row: UpgradeRow): boolean {
+  const path = text(row['report_path'])
+  const sha = text(row['report_sha256'])
+  if (path === '' || sha === '' || !existsSync(path)) return false
+  try {
+    return createHash('sha256').update(readFileSync(path)).digest('hex') === sha
+  } catch {
+    return false
   }
 }
 
@@ -112,25 +152,67 @@ function candidateIdentityProblems(evidence: SuccessorEvidence): string[] {
   return problems
 }
 
-function verificationIdentityProblems(evidence: SuccessorEvidence): string[] {
-  const problems: string[] = []
+function verificationProblems(evidence: SuccessorEvidence): string[] {
   const sha = text(evidence.candidate?.['candidate_sha256'])
+  const verification = evidence.verification
   if (
-    text(evidence.verification?.['verdict']) !== 'pass' ||
-    text(evidence.verification?.['candidate_sha256']) !== sha
+    verification === undefined ||
+    text(verification['verdict']) !== 'pass' ||
+    text(verification['candidate_sha256']) !== sha
   ) {
-    problems.push('FL-002 最新验证不是针对最终候选的 pass')
+    return ['FL-002 最新验证不是针对最终候选的 pass']
   }
-  if (
-    text(evidence.review?.['verdict']) !== 'pass' ||
-    text(evidence.review?.['candidate_sha256']) !== sha
-  ) {
-    problems.push('FL-002 最新业务终审不是针对最终候选的 pass')
+  const problems: string[] = []
+  if (countOf(verification['requirement_version']) !== evidence.requirementVersionCount) {
+    problems.push('FL-002 独立测试绑定的需求版本已过期')
   }
-  if (text(evidence.admission?.['decision']) !== 'admit') {
-    problems.push('FL-002 没有 admit 的系统准入记录')
+  if (verification['report_ok'] !== true) {
+    problems.push('FL-002 独立测试报告文件缺失或摘要不一致')
+  }
+  if (text(verification['report_sha256']) === '') {
+    problems.push('FL-002 独立测试记录缺少可核对的报告摘要')
   }
   return problems
+}
+
+function reviewProblems(evidence: SuccessorEvidence): string[] {
+  const sha = text(evidence.candidate?.['candidate_sha256'])
+  const review = evidence.review
+  if (
+    review === undefined ||
+    text(review['verdict']) !== 'pass' ||
+    text(review['candidate_sha256']) !== sha
+  ) {
+    return ['FL-002 没有针对最终候选的业务终审 pass']
+  }
+  const problems: string[] = []
+  if (countOf(review['requirement_version']) !== evidence.requirementVersionCount) {
+    problems.push('FL-002 业务终审绑定的需求版本已过期')
+  }
+  if (text(review['verification_sha256']) !== text(evidence.verification?.['report_sha256'])) {
+    problems.push('FL-002 业务终审绑定的验证与当前验证不一致')
+  }
+  if (review['report_ok'] !== true) {
+    problems.push('FL-002 业务终审报告文件缺失或摘要不一致')
+  }
+  return problems
+}
+
+function admissionProblems(evidence: SuccessorEvidence): string[] {
+  if (text(evidence.admission?.['decision']) !== 'admit') {
+    return ['FL-002 没有 admit 的系统准入记录']
+  }
+  return countOf(evidence.admission?.['requirement_version']) !== evidence.requirementVersionCount
+    ? ['FL-002 系统准入绑定的需求版本已过期']
+    : []
+}
+
+function verificationIdentityProblems(evidence: SuccessorEvidence): string[] {
+  return [
+    ...verificationProblems(evidence),
+    ...reviewProblems(evidence),
+    ...admissionProblems(evidence),
+  ]
 }
 
 function summaryIdentityProblems(successor: UpgradeRow, evidence: SuccessorEvidence): string[] {

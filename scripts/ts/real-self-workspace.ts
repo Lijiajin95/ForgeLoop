@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   existsSync,
@@ -11,7 +12,7 @@ import {
 import { dirname, join } from 'node:path'
 import { isRecord } from './support/runtime.ts'
 
-type Row = Record<string, unknown>
+export type Row = Record<string, unknown>
 export function prepareSelfWorkspace(source: string, project: string) {
   const cwd = realpathSync(project)
   const modules = join(dirname(cwd), 'node_modules')
@@ -56,6 +57,154 @@ export function currentVerification(db: DatabaseSync, reqId: string): Row | unde
     .get(reqId)
   if (!row || parse(row['report_json'])?.['candidateVersion'] !== row['candidate_version']) return
   return row
+}
+
+function reportDigestMatches(row: Row | undefined): boolean {
+  const path = row?.['report_path']
+  const sha = row?.['report_sha256']
+  if (typeof path !== 'string' || path === '' || typeof sha !== 'string' || sha === '') return false
+  if (!existsSync(path)) return false
+  try {
+    return createHash('sha256').update(readFileSync(path)).digest('hex') === sha
+  } catch {
+    return false
+  }
+}
+
+function rowFor(
+  db: DatabaseSync,
+  sql: string,
+  params: readonly (string | number)[],
+): Row | undefined {
+  const row = db.prepare(sql).get(...params)
+  return isRecord(row) ? row : undefined
+}
+
+function candidateShaFor(
+  db: DatabaseSync,
+  reqId: string,
+  planVersion: number,
+  requirementVersion: number,
+): string | undefined {
+  const candidate = rowFor(
+    db,
+    `SELECT plan_version, candidate_sha256, requirement_version FROM requirement_code_candidates
+     WHERE req_id = ? ORDER BY plan_version DESC, candidate_version DESC LIMIT 1`,
+    [reqId],
+  )
+  if (
+    candidate === undefined ||
+    candidate['plan_version'] !== planVersion ||
+    candidate['requirement_version'] !== requirementVersion
+  ) {
+    return undefined
+  }
+  const sha = candidate['candidate_sha256']
+  return typeof sha === 'string' && /^[a-f0-9]{64}$/u.test(sha) ? sha : undefined
+}
+
+interface CandidateKey {
+  readonly reqId: string
+  readonly planVersion: number
+  readonly candidateSha256: string
+  readonly requirementVersion: number
+}
+
+function verificationRowFor(db: DatabaseSync, key: CandidateKey): Row | undefined {
+  const row = rowFor(
+    db,
+    `SELECT verdict, report_path, report_sha256 FROM requirement_verifications
+     WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ? AND requirement_version = ?`,
+    [key.reqId, key.planVersion, key.candidateSha256, key.requirementVersion],
+  )
+  return row !== undefined && reportDigestMatches(row) ? row : undefined
+}
+
+function reviewRowFor(
+  db: DatabaseSync,
+  key: CandidateKey,
+  verificationSha256: string,
+): Row | undefined {
+  const row = rowFor(
+    db,
+    `SELECT * FROM requirement_business_reviews
+     WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ?
+       AND requirement_version = ? AND verification_sha256 = ?`,
+    [key.reqId, key.planVersion, key.candidateSha256, key.requirementVersion, verificationSha256],
+  )
+  return row !== undefined && reportDigestMatches(row) ? row : undefined
+}
+
+function artifactIntent(db: DatabaseSync, reqId: string, build: Row | undefined): Row | undefined {
+  const artifactSha256 =
+    build !== undefined && typeof build['artifact_sha256'] === 'string'
+      ? build['artifact_sha256']
+      : ''
+  if (artifactSha256 === '') return undefined
+  return rowFor(
+    db,
+    `SELECT * FROM deployment_intents
+     WHERE requirement_id = ? AND artifact_sha256 = ?
+     ORDER BY created_at DESC LIMIT 1`,
+    [reqId, artifactSha256],
+  )
+}
+
+export interface CandidateEvidence {
+  readonly candidateSha256: string
+  readonly verificationReportSha256: string
+  readonly review?: Row | undefined
+  readonly commit?: Row | undefined
+  readonly build?: Row | undefined
+  readonly intent?: Row | undefined
+  readonly handoff?: Row | undefined
+}
+
+/** 只返回当前方案/需求版本下最新候选、且报告摘要仍可核对的记录。 */
+export function currentCandidateEvidence(
+  db: DatabaseSync,
+  reqId: string,
+  planVersion: number,
+  requirementVersion: number,
+): CandidateEvidence | undefined {
+  const candidateSha256 = candidateShaFor(db, reqId, planVersion, requirementVersion)
+  if (candidateSha256 === undefined) return undefined
+  const key: CandidateKey = { reqId, planVersion, candidateSha256, requirementVersion }
+  const verification = verificationRowFor(db, key)
+  if (verification === undefined) return { candidateSha256, verificationReportSha256: '' }
+  const verificationReportSha256 =
+    typeof verification['report_sha256'] === 'string' ? verification['report_sha256'] : ''
+  const review =
+    verification['verdict'] === 'pass' ? reviewRowFor(db, key, verificationReportSha256) : undefined
+  const commit = rowFor(
+    db,
+    `SELECT * FROM requirement_commits
+     WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ?`,
+    [reqId, planVersion, candidateSha256],
+  )
+  const build = rowFor(
+    db,
+    `SELECT * FROM requirement_candidate_builds
+     WHERE req_id = ? AND plan_version = ? AND candidate_sha256 = ? AND verification_sha256 = ?`,
+    [reqId, planVersion, candidateSha256, verificationReportSha256],
+  )
+  const intent = artifactIntent(db, reqId, build)
+  const handoff = rowFor(
+    db,
+    `SELECT * FROM delivery_handoffs
+     WHERE req_id = ? AND candidate_sha256 = ?
+     ORDER BY updated_at DESC LIMIT 1`,
+    [reqId, candidateSha256],
+  )
+  return {
+    candidateSha256,
+    verificationReportSha256,
+    ...(review === undefined ? {} : { review }),
+    ...(commit === undefined ? {} : { commit }),
+    ...(build === undefined ? {} : { build }),
+    ...(intent === undefined ? {} : { intent }),
+    ...(handoff === undefined ? {} : { handoff }),
+  }
 }
 
 function workspaceDenied(message: Row): boolean {
