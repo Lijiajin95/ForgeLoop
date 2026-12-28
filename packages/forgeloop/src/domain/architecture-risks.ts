@@ -1621,15 +1621,16 @@ type OrderedObservation = {
 }
 
 function orderedObservations<T extends OrderedObservation>(observations: readonly T[]): T[] | null {
-  const ranked = observations.filter((observation) => observation.order !== null)
+  const ranked = observations.filter(
+    (observation): observation is T & { readonly order: number } => observation.order !== null,
+  )
   if (ranked.length === observations.length) {
-    const sorted = [...observations].sort((left, right) => (left.order ?? 0) - (right.order ?? 0))
+    const sorted = [...ranked].sort((left, right) => left.order - right.order)
     const orders = new Set<number>()
     const commits = new Set<string>()
     for (const observation of sorted) {
-      const order = observation.order ?? 0
-      if (orders.has(order)) return null
-      orders.add(order)
+      if (orders.has(observation.order)) return null
+      orders.add(observation.order)
       if (observation.commit !== null) {
         if (commits.has(observation.commit)) return null
         commits.add(observation.commit)
