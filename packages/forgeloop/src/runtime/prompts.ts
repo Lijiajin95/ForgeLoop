@@ -11,6 +11,7 @@ import { VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL } from './verificat
 import { BUSINESS_CONTEXT_DOC } from '../domain/analysis.js'
 import type { ClarificationAnswer, ClarificationQuestion } from '../domain/analysis.js'
 import { ACCEPTANCE_EVIDENCE_CONTRACT, ATTRIBUTION_CONTRACT } from './attribution.js'
+import { businessReviewEvidenceWindow } from './service-helpers.js'
 
 export { ACCEPTANCE_EVIDENCE_CONTRACT } from './attribution.js'
 
@@ -1195,6 +1196,7 @@ export function businessReviewPrompt(input: {
   verificationPlan?: VerificationPlan
   candidateSha256: string
   commands: readonly BusinessReviewCommandFact[]
+  evidenceTool?: string
 }): string {
   const tasks = input.plan.tasks
     .map(
@@ -1254,7 +1256,7 @@ ${tasks}
 ${input.verificationPlan ? `同一会话执行的测试方案：\n${verificationPlanContext(input.verificationPlan)}\n\n` : ''}候选身份：${input.candidateSha256}
 
 同一会话通过工具实际执行的命令（真实退出码与输出，不是测试 Agent 的结论）：
-${commands || '（没有可用的测试命令输出）'}
+${commands || '（没有可用的测试命令输出）'}${businessReviewEvidenceHint(input.evidenceTool)}
 
 ${ACCEPTANCE_EVIDENCE_CONTRACT}
 
@@ -1317,6 +1319,48 @@ ${ATTRIBUTION_CONTRACT}
 - verdict=pass 时 blocking 必须为空；verdict=block 时至少一条 blocking。
 - 这是测试 Agent 的业务判断，不是所有者验收；不要声称或伪造所有者批准。
 - 只输出 JSON。`
+}
+
+function businessReviewEvidenceHint(evidenceTool: string | undefined): string {
+  return evidenceTool === undefined
+    ? ''
+    : `\n\n如需查看被截断命令的完整输出，可调用 ${evidenceTool} 按 label 读取（只读）。`
+}
+
+export const BUSINESS_REVIEW_PROMPT_BUDGET_CHARS = 320_000
+
+export type BusinessReviewRawCommand = Omit<BusinessReviewCommandFact, 'logTail'> & {
+  readonly output: string
+}
+
+const BUSINESS_REVIEW_EVIDENCE_WINDOWS = [4000, 2000, 1000, 500, 200, 0] as const
+
+export function boundedBusinessReviewPrompt(input: {
+  readonly requirement: Requirement
+  readonly analysis: RequirementAnalysis
+  readonly plan: TaskPlan
+  readonly verificationPlan?: VerificationPlan
+  readonly candidateSha256: string
+  readonly commands: readonly BusinessReviewRawCommand[]
+  readonly evidenceTool?: string
+}):
+  | {
+      readonly ok: true
+      readonly prompt: string
+      readonly commands: readonly BusinessReviewCommandFact[]
+    }
+  | { readonly ok: false; readonly chars: number } {
+  let chars = 0
+  for (const window of BUSINESS_REVIEW_EVIDENCE_WINDOWS) {
+    const commands = input.commands.map((command) => {
+      const { output, ...rest } = command
+      return { ...rest, logTail: businessReviewEvidenceWindow(output, window) }
+    })
+    const prompt = businessReviewPrompt({ ...input, commands })
+    chars = prompt.length
+    if (chars <= BUSINESS_REVIEW_PROMPT_BUDGET_CHARS) return { ok: true, prompt, commands }
+  }
+  return { ok: false, chars }
 }
 
 export {

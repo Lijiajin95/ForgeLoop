@@ -26,6 +26,7 @@ import type { PlanReview } from '../src/domain/verification.js'
 import type { OperationResult } from '../src/runtime/operation-result.js'
 import { requireValue } from './support/runtime.js'
 import { asyncResult } from './support/runtime.js'
+import { BUSINESS_REVIEW_PROMPT_BUDGET_CHARS } from '../src/runtime/prompts.js'
 
 /**
  * 覆盖率门禁补充：独立测试与业务终审的门禁行为。
@@ -1476,6 +1477,27 @@ describe('executeBusinessReview', () => {
     expect(outcome.state).toBe('failed')
     expect(outcome.detail).toContain('证据无法在验证输出中核对')
     expect(repo.businessReview(REQ_ID, 1)?.verdict).toBe('block')
+  })
+})
+
+describe('executeBusinessReview context budget', () => {
+  it('blocks without running the model when the review prompt exceeds the context budget', async () => {
+    const built = setup({
+      business: (request) => agentResult(request, '{}'),
+    })
+    seedPassingVerification(built)
+    const db = Database.open(join(project, '.forgeloop', 'records.sqlite'))
+    db.handle
+      .prepare('UPDATE requirement_versions SET text = ? WHERE req_id = ?')
+      .run('需'.repeat(BUSINESS_REVIEW_PROMPT_BUDGET_CHARS + 20_000), REQ_ID)
+    db.close()
+    const outcome = await built.pipeline.executeBusinessReview(REQ_ID, signal)
+    expect(outcome.state).toBe('failed')
+    expect(outcome.detail).toContain('上下文预算')
+    expect(built.businessPrompts).toHaveLength(0)
+    expect(statusOf()).toBe('blocked')
+    expect(blockedReasonOf()).toContain('上下文预算')
+    expect(repo.failureRounds(REQ_ID).map((round) => round.stage)).toEqual(['business_review'])
   })
 })
 

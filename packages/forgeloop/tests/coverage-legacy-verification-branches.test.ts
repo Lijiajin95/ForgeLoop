@@ -13,6 +13,7 @@ import type { Requirement, RequirementAnalysis } from '../src/domain/requirement
 import { runFormalTest } from '../src/runtime/formal-test.js'
 import { VerificationCheckRegistry } from '../src/runtime/verification-checks.js'
 import type { AgentOpenRequest, AgentSession } from '../src/runtime/agent-runner.js'
+import { BUSINESS_REVIEW_PROMPT_BUDGET_CHARS } from '../src/runtime/prompts.js'
 import {
   arrayFieldOf,
   parseJsonRecord,
@@ -1315,5 +1316,36 @@ describe('verification context bounds and recovery', () => {
     expect(opened.value.sessionId).toBe('session-plan')
     await opened.value.close()
     expect(closedSessionIds).toContain('session-plan')
+  })
+})
+
+describe('verification context budget', () => {
+  beforeEach(() => {
+    state.controls = validControls()
+  })
+
+  it('blocks without sending a business review that exceeds the context budget', async () => {
+    responses = [{ status: 'completed', text: '' }]
+    const outcome = await verify(
+      undefined,
+      '需'.repeat(BUSINESS_REVIEW_PROMPT_BUDGET_CHARS + 20_000),
+    )
+    expect(outcome).toMatchObject({
+      state: 'block',
+      failureKind: 'test_error',
+      repairRecommended: false,
+    })
+    expect(outcome.detail).toContain('上下文预算')
+    expect(sentSessionIds).toEqual(['session-verify'])
+    expect(businessReviews).toHaveLength(0)
+    expect(failureRounds).toHaveLength(1)
+    expect(recordOf(failureRounds[0])['stage']).toBe('business_review')
+    const dir = dirname(requireValue(outcome.verification).reportPath)
+    const sidecar = parseJsonRecord(
+      readFileSync(join(dir, 'business-review-error.json'), 'utf8'),
+      '业务验收错误',
+    )
+    expect(sidecar['failureKind']).toBe('test_error')
+    expect(sidecar['detail']).toContain('上下文预算')
   })
 })

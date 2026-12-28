@@ -27,7 +27,11 @@ import { FAILURE_BUSINESS_REVIEW, FAILURE_VERIFICATION } from '../domain/countin
 import type { Repository, VerificationRecord } from '../records/repository.js'
 import type { AgentRunner } from './agent-runner.js'
 import type { runFormalTest } from './formal-test.js'
-import { businessReviewPrompt, verificationPrompt } from './prompts.js'
+import {
+  BUSINESS_REVIEW_PROMPT_BUDGET_CHARS,
+  boundedBusinessReviewPrompt,
+  verificationPrompt,
+} from './prompts.js'
 import {
   VERIFICATION_MATERIAL_DIR,
   verificationMaterials,
@@ -1140,17 +1144,34 @@ export class VerificationPipeline {
     const factsResult = reviewFacts(verification.reportPath)
     if (!factsResult.ok) return { state: 'failed', detail: factsResult.detail }
     const facts = factsResult.facts
+    const bounded = boundedBusinessReviewPrompt({
+      requirement,
+      analysis,
+      plan,
+      candidateSha256,
+      commands: facts.map(({ logTail, ...fact }) => ({ ...fact, output: logTail })),
+    })
+    if (!bounded.ok) {
+      const detail = `业务终审未取得结论（上下文超限，context_overflow）：输入 ${bounded.chars} 字符超过上下文预算 ${BUSINESS_REVIEW_PROMPT_BUDGET_CHARS}；未发送给模型`
+      this.deps.repo.setStatus(reqId, 'blocked', detail)
+      this.deps.repo.recordFailureRound(reqId, {
+        roundId: `business-review-budget-${plan.planVersion}-${candidateSha256.slice(0, 12)}-${this.deps.now()}`,
+        stage: FAILURE_BUSINESS_REVIEW,
+        summary: detail.slice(0, 1000),
+        occurredAt: this.deps.now(),
+      })
+      return { state: 'failed', detail }
+    }
 
     const dir = join(verification.evidenceDir, 'business-review')
     mkdirSync(dir, { recursive: true })
     const turn = await this.runBusinessReviewTurn({
       reqId,
-      requirement,
-      analysis,
+      source: requirement.source,
       plan,
       verification,
       candidateSha256,
-      facts,
+      prompt: bounded.prompt,
       dir,
       signal,
       sessionId,
@@ -1254,12 +1275,11 @@ export class VerificationPipeline {
 
   private async runBusinessReviewTurn(input: {
     reqId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
+    source: string
     plan: TaskPlan
     verification: VerificationRecord
     candidateSha256: string
-    facts: Parameters<typeof businessReviewPrompt>[0]['commands']
+    prompt: string
     dir: string
     signal: AbortSignal
     sessionId?: string | undefined
@@ -1272,19 +1292,13 @@ export class VerificationPipeline {
       const run = await this.deps.runner.run({
         role: AGENT_VERIFY,
         cwd: input.dir,
-        prompt: businessReviewPrompt({
-          requirement: input.requirement,
-          analysis: input.analysis,
-          plan: input.plan,
-          candidateSha256: input.candidateSha256,
-          commands: input.facts,
-        }),
+        prompt: input.prompt,
         permission: 'workspace-write',
         timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
         transcriptPath: join(input.dir, 'business-review.jsonl'),
         signal: input.signal,
         tools: 'none',
-        source: input.requirement.source,
+        source: input.source,
         workKey: `business-review:${input.reqId}:v${input.plan.planVersion}:${input.candidateSha256}`,
         attempt: 1,
         phase: 'business-review',

@@ -46,7 +46,11 @@ import { VerificationAgent } from '../agents/verification-agent.js'
 import type { VerificationSession } from '../agents/verification-agent.js'
 import type { AgentOpenRequest, AgentRunResult, AgentSession } from './agent-runner.js'
 import type { CandidateFile } from './integration.js'
-import { businessReviewPrompt, verificationExecutionPrompt } from './prompts.js'
+import {
+  BUSINESS_REVIEW_PROMPT_BUDGET_CHARS,
+  boundedBusinessReviewPrompt,
+  verificationExecutionPrompt,
+} from './prompts.js'
 import {
   alignVerificationSession,
   openVerificationSession,
@@ -55,16 +59,13 @@ import {
 import { verificationPreparationPrompt } from './verification-preparation-prompt.js'
 import {
   VERIFICATION_CHECK_TOOL,
+  VERIFICATION_EVIDENCE_TOOL,
   VerificationCheckRegistry,
   verificationMaterialsDigest,
   type VerificationCheckRecord,
   type VerificationCheckSnapshot,
 } from './verification-checks.js'
-import {
-  VERIFICATION_MATERIAL_DIR,
-  businessReviewEvidenceWindow,
-  workspaceChanges,
-} from './service-helpers.js'
+import { VERIFICATION_MATERIAL_DIR, workspaceChanges } from './service-helpers.js'
 import { requireGit, runCommand } from './workspace.js'
 import { blockingOf } from './review-facts.js'
 
@@ -432,16 +433,6 @@ export class LegacyVerification {
   }): Promise<
     | {
         ok: true
-        facts: Array<{
-          label: string
-          argv: readonly string[]
-          exitCode: number | null
-          logTail: string
-          logPath: string
-          logSha256: string
-          candidateSha256: string
-          attemptId: string
-        }>
         review: BusinessReview
         businessRun: Awaited<ReturnType<AgentSession['send']>>
         issues: readonly string[]
@@ -459,25 +450,38 @@ export class LegacyVerification {
       }
   > {
     const { runs, verification } = input
-    const facts = runs.map((item) => ({
-      label: item.label,
-      argv: item.argv,
-      exitCode: item.exitCode,
-      logTail: businessReviewEvidenceWindow(item.output),
-      logPath: item.logPath,
-      logSha256: item.logSha256,
-      candidateSha256: input.candidate.candidateSha256,
-      attemptId: input.attemptId,
-    }))
-    const businessStarted = Date.now()
-    const basePrompt = businessReviewPrompt({
+    const bounded = boundedBusinessReviewPrompt({
       requirement: input.requirement,
       analysis: input.analysis,
       plan: input.plan,
       verificationPlan: input.verificationPlan,
       candidateSha256: input.candidate.candidateSha256,
-      commands: facts,
+      evidenceTool: VERIFICATION_EVIDENCE_TOOL,
+      commands: runs.map((item) => ({
+        label: item.label,
+        argv: item.argv,
+        exitCode: item.exitCode,
+        output: item.output,
+        logPath: item.logPath,
+        logSha256: item.logSha256,
+        candidateSha256: input.candidate.candidateSha256,
+        attemptId: input.attemptId,
+      })),
     })
+    if (!bounded.ok) {
+      const detail = `业务验收未取得结论（上下文超限，context_overflow）：输入 ${bounded.chars} 字符超过上下文预算 ${BUSINESS_REVIEW_PROMPT_BUDGET_CHARS}；未发送给模型`
+      const kind = 'test_error'
+      this.recordBusinessReviewError({
+        ...input,
+        verification,
+        detail,
+        kind,
+        blocking: [detail],
+      })
+      return this.businessReviewBlock(detail, verification, kind)
+    }
+    const businessStarted = Date.now()
+    const basePrompt = bounded.prompt
     const first = await this.sendBusinessReviewTurn({
       input,
       basePrompt,
@@ -519,7 +523,7 @@ export class LegacyVerification {
       businessRun = retried.run
       issues = retried.issues
     }
-    return { ok: true, facts, review, businessRun, issues }
+    return { ok: true, review, businessRun, issues }
   }
 
   private validateReview(
