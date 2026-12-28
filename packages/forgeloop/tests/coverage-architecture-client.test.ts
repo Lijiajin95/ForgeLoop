@@ -1147,15 +1147,17 @@ describe('Architecture label edge cases', () => {
       ...snapshot,
       semantic: { ...semantic, candidates: undefined },
     })
+    const reader = withReader(read)
     const view = mount(() =>
       ArchitectureP1Section({
         t: en,
         selected: last,
-        reader: withReader(read),
+        reader,
         revision: '1',
       }),
     )
     await view.advance()
+    expect(view.attr('data-p1-semantic', 'true').text).toContain('Formal responsibility readings')
     expect(
       view.elements.some((element) => element.props['data-semantic-review'] !== undefined),
     ).toBe(false)

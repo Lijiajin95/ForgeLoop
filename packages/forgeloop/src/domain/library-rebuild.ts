@@ -953,6 +953,7 @@ interface ExcerptRepair {
 
 interface CandidateRepair {
   index: number
+  entry: Record<string, unknown>
   id: string
   title: string
   summary: string
@@ -1023,7 +1024,7 @@ function repairFor(
   const needsTopics = topics === undefined || (Array.isArray(topics) && topics.length === 0)
   const excerpts = excerptRepairs(row['evidence'], materials)
   return needsTopics || excerpts.length
-    ? [{ index, id, title, summary, needsTopics, excerpts }]
+    ? [{ index, entry: row, id, title, summary, needsTopics, excerpts }]
     : []
 }
 
@@ -1114,8 +1115,7 @@ export function prepareRebuildCorrection(
           dropped.add(request.index)
           continue
         }
-        const entry = asRecord(candidates[request.index])
-        if (entry) applyFields(entry, request, patch, materials)
+        applyFields(request.entry, request, patch, materials)
       }
       const kept =
         dropped.size === 0 ? candidates : candidates.filter((_, index) => !dropped.has(index))

@@ -20,6 +20,7 @@ interface RiskRowInput {
   readonly thresholds?: unknown
   readonly evidence?: unknown
   readonly files?: unknown
+  readonly commits?: unknown
 }
 
 interface FunctionRowInput {
@@ -62,6 +63,7 @@ function insertRisk(db: Database, project: string, commit: string, input: RiskRo
     thresholds: input.thresholds,
     evidence: input.evidence,
     files: input.files,
+    commits: input.commits,
   }
   db.handle
     .prepare(
@@ -238,4 +240,18 @@ it('ignores non-string expiry metadata and keeps the history readable', () => {
     counts: { observed: 0, incomparable: 0 },
     events: [],
   })
+})
+
+it('uses a recorded expired commit to classify a rolling risk exit', () => {
+  const project = 'expiry'
+  const kind = 'high-churn-shared-module'
+  const thresholds = { fanIn: 1 }
+  insertRisk(db, project, 'a', { kind, status: 'new', commits: ['old'], thresholds })
+  insertRisk(db, project, 'b', { kind, status: 'resolved', files: ['src/a.ts'], thresholds })
+  insertFile(db, project, 'b', 'src/a.ts')
+  const result = readRiskHistory(db.handle, project, [
+    snapshot('a', null, scoped(kind)),
+    snapshot('b', 'a', scoped(kind), { productionChanged: false, expiredCommit: 'old' }),
+  ])
+  expect(result.events.at(-1)).toMatchObject({ state: 'resolved', reason: 'window-roll' })
 })

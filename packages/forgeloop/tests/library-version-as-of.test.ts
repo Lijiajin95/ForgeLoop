@@ -126,6 +126,46 @@ describe('as-of library version evidence', () => {
     })
   })
 
+  it('falls back to an older confirmed revision when the newest is an unconfirmed draft', () => {
+    publish('rules.confirmed-draft', 10, {
+      status: 'confirmed',
+      source: 'owner-confirm:test',
+      text: 'confirmed',
+    })
+    publish('rules.confirmed-draft', 12, {
+      status: 'draft',
+      source: 'code:proposal',
+      text: 'draft',
+    })
+
+    expect(entryAt('rules.confirmed-draft', 13)).toMatchObject({
+      status: 'confirmed',
+      versions: [{ version: 1, status: 'confirmed' }],
+    })
+  })
+
+  it('reports a damaged older revision instead of returning the newer draft', () => {
+    const confirmed = publish('rules.damaged-older', 10, {
+      status: 'confirmed',
+      source: 'owner-confirm:test',
+      text: 'confirmed',
+    })
+    publish('rules.damaged-older', 12, {
+      status: 'draft',
+      source: 'code:proposal',
+      text: 'draft',
+    })
+    publish('rules.damaged-older', 15, {
+      status: 'draft',
+      source: 'code:later',
+      text: 'later draft',
+    })
+    rmSync(confirmed.path)
+    const result = at(13)
+    expect(result.library.find((item) => item.id === 'rules.damaged-older')).toBeUndefined()
+    expect(result.diagnostics).toEqual(['rules.damaged-older · version-body-missing'])
+  })
+
   it('reports an unverifiable historical revision instead of falling back to a draft', () => {
     const first = publish('rules.damaged', 10, {
       status: 'confirmed',
