@@ -1149,3 +1149,51 @@ describe('business review attribution routing', () => {
     expect(statuses.at(-1)?.[1]).toBe('committed')
   })
 })
+
+describe('advance verification repair cap', () => {
+  it('stops a legacy block without attribution after the configured repair rounds', async () => {
+    const pipeline = makePipeline()
+    let repairs = 0
+    pipeline['verifyCandidate'] = () =>
+      Promise.resolve({
+        state: 'block',
+        detail: '业务验收未给出具体项',
+        blocking: [],
+        verification: verificationRecordOf('pass'),
+      })
+    pipeline['repairCandidate'] = () => {
+      repairs += 1
+      return Promise.resolve({ ok: true })
+    }
+    pipeline['finalizeCandidate'] = () => Promise.resolve(candidate())
+    const outcome = await pipeline['verifyContinuousCandidate'](
+      continuousInput({
+        reqId: 'req-1',
+        requirement: requirementOf(),
+        analysis,
+        plan,
+        candidate: candidate(),
+        workspace: root,
+        workspaceInfo: {
+          workspace: root,
+          baselineCommit: 'b'.repeat(40),
+          snapshotCommit: 's'.repeat(40),
+          fresh: false,
+        },
+        session: fakeSession('session-1'),
+        verification: fakeVerificationSession('v'),
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(outcome).toEqual({
+      state: 'failed',
+      detail: '测试未通过且自动修复达到 3 轮上限',
+    })
+    expect(repairs).toBe(4)
+    expect(statuses.at(-1)).toEqual([
+      'req-1',
+      'blocked',
+      '测试未通过且自动修复达到 3 轮上限；将自动重试',
+    ])
+  })
+})
