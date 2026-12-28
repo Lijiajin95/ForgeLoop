@@ -147,15 +147,14 @@ function growth(
 
 function priorSnapshot(current: Snapshot, previous: Snapshot | undefined) {
   if (previous === undefined) return undefined
-  const chained =
-    typeof current.parent === 'string' &&
-    current.parent !== '' &&
-    current.parent === previous.sha &&
-    previous.sha !== current.sha
-  if (chained) return { snapshot: previous, chained: true }
-  if (Date.parse(previous.committedAt) < Date.parse(current.committedAt))
-    return { snapshot: previous, chained: false }
-  return undefined
+  if (previous.sha === current.sha) return undefined
+  if (current.parent === undefined)
+    return Date.parse(previous.committedAt) < Date.parse(current.committedAt)
+      ? { snapshot: previous, chained: false }
+      : undefined
+  if (typeof current.parent !== 'string' || current.parent === '') return undefined
+  if (current.parent !== previous.sha) return undefined
+  return { snapshot: previous, chained: true }
 }
 
 export function riskEvidence(

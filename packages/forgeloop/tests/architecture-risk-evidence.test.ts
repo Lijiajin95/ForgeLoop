@@ -187,3 +187,197 @@ it('prefers the verified first-parent chain when the timestamps run backwards an
   expect(repeated.stateMachines?.[0]?.observations).toHaveLength(1)
   expect(repeated.coordinators?.[0]?.observations).toHaveLength(1)
 })
+
+const SHA_A = 'a'.repeat(40)
+const SHA_B = 'b'.repeat(40)
+const SHA_C = 'c'.repeat(40)
+const AT = '2026-12-28T12:00:00.000Z'
+const EARLIER = '2026-12-28T11:00:00.000Z'
+const PARENT_ACTIONS = ['start', 'retry', 'stop'] as const
+const CHILD_ACTIONS = ['start', 'retry', 'stop', 'pause', 'resume'] as const
+
+function coordinatorSnapshot(input: {
+  readonly sha: string
+  readonly at: string
+  readonly parent?: string | null
+  readonly branches: number
+  readonly actions: readonly string[]
+}) {
+  return {
+    sha: input.sha,
+    committedAt: input.at,
+    ...(input.parent === undefined ? {} : { parent: input.parent }),
+    signals: [
+      ...files,
+      {
+        path: 'src/coordinator.ts',
+        errors: [],
+        actions: [...input.actions],
+        machines: [{ name: 'run:task.state', branches: input.branches }],
+        guards: [],
+      },
+    ],
+  }
+}
+
+function growthFindings(result: ReturnType<typeof detectArchitectureRisks>) {
+  return result.findings.filter((item) =>
+    ['growing-state-machine', 'coordinator-absorbing-responsibilities'].includes(item.kind),
+  )
+}
+
+function growthInput(
+  current: ReturnType<typeof coordinatorSnapshot>,
+  previous: ReturnType<typeof coordinatorSnapshot> | undefined,
+) {
+  const source = riskEvidence(current, previous, mapped().mappings)
+  return {
+    source,
+    result: detectArchitectureRisks({
+      ...source,
+      commit: current.sha,
+      observedAt: current.committedAt,
+    }),
+  }
+}
+
+it('reproduces the synthetic parent-conflict cases: a wrong parent or repeated SHA never forms growth observations', () => {
+  const child = coordinatorSnapshot({
+    sha: SHA_C,
+    at: AT,
+    parent: SHA_B,
+    branches: 6,
+    actions: CHILD_ACTIONS,
+  })
+  const verifiedParent = coordinatorSnapshot({
+    sha: SHA_B,
+    at: AT,
+    branches: 4,
+    actions: PARENT_ACTIONS,
+  })
+  const verified = growthInput(child, verifiedParent)
+  expect(verified.source.stateMachines?.[0]?.observations).toMatchObject([
+    { commit: SHA_B, branchCount: 4, order: 0 },
+    { commit: SHA_C, branchCount: 6, order: 1 },
+  ])
+  expect(verified.source.coordinators?.[0]?.observations).toMatchObject([
+    { commit: SHA_B, order: 0 },
+    { commit: SHA_C, order: 1 },
+  ])
+  expect(verified.result.findings.map((item) => item.kind)).toEqual(
+    expect.arrayContaining(['growing-state-machine', 'coordinator-absorbing-responsibilities']),
+  )
+
+  const conflictingParents = [
+    coordinatorSnapshot({ sha: SHA_A, at: EARLIER, branches: 4, actions: PARENT_ACTIONS }),
+    coordinatorSnapshot({ sha: SHA_A, at: AT, branches: 4, actions: PARENT_ACTIONS }),
+    coordinatorSnapshot({ sha: SHA_C, at: EARLIER, branches: 4, actions: PARENT_ACTIONS }),
+  ]
+  for (const wrong of conflictingParents) {
+    const rejected = growthInput(child, wrong)
+    expect(rejected.source.stateMachines?.[0]?.observations).toHaveLength(1)
+    expect(rejected.source.coordinators?.[0]?.observations).toHaveLength(1)
+    expect(growthFindings(rejected.result)).toEqual([])
+    expect(
+      rejected.result.assessments.find((item) => item.kind === 'growing-state-machine'),
+    ).toMatchObject({ evaluated: false, active: null, reason: '没有状态机具备足够的观测点' })
+    expect(
+      rejected.result.assessments.find(
+        (item) => item.kind === 'coordinator-absorbing-responsibilities',
+      ),
+    ).toMatchObject({ evaluated: false, active: null, reason: '没有协调器具备足够的观测点' })
+    expect(rejected.result.exclusions).toEqual(
+      expect.arrayContaining([
+        {
+          kind: 'growing-state-machine',
+          object: 'src/coordinator.ts#run:task.state',
+          reason: '观测点不足: 1 < 2',
+        },
+        {
+          kind: 'coordinator-absorbing-responsibilities',
+          object: 'src/coordinator.ts',
+          reason: '观测点不足: 1 < 2',
+        },
+      ]),
+    )
+  }
+})
+
+it('treats an explicit root commit and a legacy snapshot without parent as different contracts', () => {
+  const parent = coordinatorSnapshot({
+    sha: SHA_B,
+    at: EARLIER,
+    branches: 4,
+    actions: PARENT_ACTIONS,
+  })
+  const root = coordinatorSnapshot({
+    sha: SHA_C,
+    at: AT,
+    parent: null,
+    branches: 6,
+    actions: CHILD_ACTIONS,
+  })
+  const explicitRoot = growthInput(root, parent)
+  expect(explicitRoot.source.stateMachines?.[0]?.observations).toHaveLength(1)
+  expect(explicitRoot.source.coordinators?.[0]?.observations).toHaveLength(1)
+  expect(growthFindings(explicitRoot.result)).toEqual([])
+  expect(
+    explicitRoot.result.assessments.find((item) => item.kind === 'growing-state-machine'),
+  ).toMatchObject({ evaluated: false, reason: '没有状态机具备足够的观测点' })
+
+  const emptyParent = growthInput({ ...root, parent: '' }, parent)
+  expect(emptyParent.source.stateMachines?.[0]?.observations).toHaveLength(1)
+  expect(emptyParent.source.coordinators?.[0]?.observations).toHaveLength(1)
+  expect(growthFindings(emptyParent.result)).toEqual([])
+
+  const legacy = coordinatorSnapshot({
+    sha: SHA_C,
+    at: AT,
+    branches: 6,
+    actions: CHILD_ACTIONS,
+  })
+  const legacyOrdered = growthInput(legacy, parent)
+  expect(legacyOrdered.source.stateMachines?.[0]?.observations).toMatchObject([
+    { commit: SHA_B, branchCount: 4 },
+    { commit: SHA_C, branchCount: 6 },
+  ])
+  expect(legacyOrdered.source.stateMachines?.[0]?.observations).toHaveLength(2)
+  expect(legacyOrdered.result.findings.map((item) => item.kind)).toEqual(
+    expect.arrayContaining(['growing-state-machine', 'coordinator-absorbing-responsibilities']),
+  )
+
+  const legacyRepeated = growthInput(legacy, {
+    ...parent,
+    sha: SHA_C,
+  })
+  expect(legacyRepeated.source.stateMachines?.[0]?.observations).toHaveLength(1)
+  expect(growthFindings(legacyRepeated.result)).toEqual([])
+})
+
+it('treats a verified first-parent pair without growth as an evaluated zero, not missing evidence', () => {
+  const stableParent = coordinatorSnapshot({
+    sha: SHA_B,
+    at: AT,
+    branches: 6,
+    actions: CHILD_ACTIONS,
+  })
+  const child = coordinatorSnapshot({
+    sha: SHA_C,
+    at: AT,
+    parent: SHA_B,
+    branches: 6,
+    actions: CHILD_ACTIONS,
+  })
+  const { source, result } = growthInput(child, stableParent)
+  expect(source.stateMachines?.[0]?.observations).toHaveLength(2)
+  expect(source.coordinators?.[0]?.observations).toHaveLength(2)
+  expect(growthFindings(result)).toEqual([])
+  expect(result.assessments.find((item) => item.kind === 'growing-state-machine')).toMatchObject({
+    evaluated: true,
+    active: 0,
+    reason: null,
+  })
+  expect(
+    result.assessments.find((item) => item.kind === 'coordinator-absorbing-responsibilities'),
+  ).toMatchObject({ evaluated: true, active: 0, reason: null })
+})

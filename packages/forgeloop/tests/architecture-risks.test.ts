@@ -1642,3 +1642,68 @@ describe('同秒观测：只按已核实的顺序判断增长', () => {
     )
   })
 })
+
+describe('异常父提交与重复提交：不可核实的观测顺序保持未知', () => {
+  it('rejects duplicated non-empty commits in time-ordered observations instead of counting growth', () => {
+    const at = commitDay(0)
+    const later = commitDay(1)
+    const sha = 'c'.repeat(40)
+    const result = detectArchitectureRisks({
+      observedAt,
+      stateMachines: [
+        {
+          machine: 'duplicated-commit-time-ordered',
+          observations: [
+            { at, branchCount: 4, commit: sha },
+            { at: later, branchCount: 6, commit: sha },
+          ],
+        },
+      ],
+      coordinators: [
+        {
+          coordinator: 'src/coordinator.ts',
+          observations: [
+            { at, responsibilities: ['a', 'b', 'c'], commit: sha },
+            { at: later, responsibilities: ['a', 'b', 'c', 'd', 'e'], commit: sha },
+          ],
+        },
+      ],
+    })
+    expect(result.findings).toEqual([])
+    expect(assessmentOf(result, 'growing-state-machine').evaluated).toBe(false)
+    expect(assessmentOf(result, 'coordinator-absorbing-responsibilities').evaluated).toBe(false)
+    expect(result.exclusions).toContainEqual({
+      kind: 'growing-state-machine',
+      object: 'duplicated-commit-time-ordered',
+      reason: '观测顺序无法核实',
+    })
+    expect(result.exclusions).toContainEqual({
+      kind: 'coordinator-absorbing-responsibilities',
+      object: 'src/coordinator.ts',
+      reason: '观测顺序无法核实',
+    })
+  })
+
+  it('keeps historical observations without commit identity time-ordered when timestamps differ', () => {
+    const result = detectArchitectureRisks({
+      observedAt,
+      stateMachines: [
+        {
+          machine: 'legacy-without-commit',
+          observations: [
+            { at: commitDay(1), branchCount: 6 },
+            { at: commitDay(0), branchCount: 4 },
+          ],
+        },
+      ],
+    })
+    const finding = onlyFinding(result, 'growing-state-machine')
+    expect(finding.commits).toEqual([])
+    expect(finding.evidence).toMatchObject({
+      firstBranchCount: 4,
+      lastBranchCount: 6,
+      growth: 2,
+    })
+    expect(assessmentOf(result, 'growing-state-machine').evaluated).toBe(true)
+  })
+})

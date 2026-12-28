@@ -1640,8 +1640,14 @@ function orderedObservations<T extends OrderedObservation>(observations: readonl
   }
   if (ranked.length > 0) return null
   const sorted = [...observations].sort((left, right) => compareText(left.at, right.at))
+  const commits = new Set<string>()
   for (let index = 1; index < sorted.length; index += 1) {
     if (sorted[index - 1]?.at === sorted[index]?.at) return null
+  }
+  for (const observation of sorted) {
+    if (observation.commit === null) continue
+    if (commits.has(observation.commit)) return null
+    commits.add(observation.commit)
   }
   return sorted
 }
