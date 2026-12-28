@@ -1331,8 +1331,9 @@ describe('continuous four-Agent flow', () => {
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('自动修复达到 3 轮上限')
-    expect(runtime.repo.failureRounds(reqId).length).toBeGreaterThanOrEqual(3)
+    expect(advance.detail).toContain('测试未通过（undetermined）')
+    expect(advance.detail).toContain('未要求研发修改代码')
+    expect(runtime.repo.getRequirement(reqId)?.status).toBe('blocked')
   }, 300_000)
 
   it('blocks when the business acceptance reports a real failure', async () => {
@@ -1344,7 +1345,8 @@ describe('continuous four-Agent flow', () => {
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('自动修复达到 3 轮上限')
+    expect(advance.detail).toContain('测试未通过（undetermined）')
+    expect(advance.detail).toContain('未要求研发修改代码')
   }, 300_000)
 
   it('does not duplicate an advance request that is already queued', async () => {
