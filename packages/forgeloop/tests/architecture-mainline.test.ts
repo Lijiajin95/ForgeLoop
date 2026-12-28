@@ -8,6 +8,7 @@ import { Repository } from '../src/records/repository.js'
 import {
   architectureSyncStatus,
   claimArchitectureWrite,
+  queueArchitectureSync,
 } from '../src/records/architecture-mainline.js'
 import { syncArchitectureMainline } from '../src/runtime/architecture-collector.js'
 import { MainlineMonitor } from '../src/runtime/architecture-mainline.js'
@@ -284,6 +285,32 @@ it('invalidates the whole method scope after a policy change', async () => {
   expect(version(one)).not.toBe(old)
   expect(repo.architectureP1.files(project, one)[0]).toMatchObject({ layer: 'service' })
   expect(state()).toMatchObject({ state: 'ready', cacheHits: 0, complete: 4 })
+}, 60000)
+
+it('promotes complete mainline details to ready without collecting them again', async () => {
+  const [, , tip] = setup()
+  await sync(tip)
+  const ready = state()
+  if (ready === undefined) throw new Error('expected ready state')
+  expect(ready).toMatchObject({ state: 'ready', head: tip, total: 3, complete: 3 })
+  const evaluated = version(tip)
+  const monitor = new MainlineMonitor(repo, config())
+  const now = Date.now()
+
+  await monitor.check(now)
+  expect(state()).toEqual(ready)
+  queueArchitectureSync(repo.architectureP1.db, project, { ...ready, state: 'queued' })
+  expect(state()).toMatchObject({ state: 'queued', head: tip })
+  await monitor.check(now + 1000)
+  expect(state()).toMatchObject({
+    state: 'ready',
+    head: tip,
+    total: ready.total,
+    complete: ready.complete,
+    lastSuccessAt: ready.lastSuccessAt,
+  })
+  expect(version(tip)).toBe(evaluated)
+  await monitor.stop()
 }, 60000)
 
 it('prevents an expired writer from committing or releasing its successor and ignores a stopped monitor', async () => {
