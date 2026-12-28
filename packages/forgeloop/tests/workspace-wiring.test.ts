@@ -1,11 +1,11 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply, waitForWorkspaceMode } from '../src/index.js'
 import { projectDir, resolveConfig, type RawConfig } from '../src/config.js'
 import { UNBOUND_WORKSPACE_MESSAGE, installSessionSurface } from '../src/session/index.js'
-import type { WorkspaceIdentity } from '../src/runtime/workspace-tenants.js'
+import { workspaceProjectName, type WorkspaceIdentity } from '../src/runtime/workspace-tenants.js'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import {
   booleanFieldOf,
@@ -136,6 +136,52 @@ function host(
     },
   }
   return { ctx, tools, routes }
+}
+
+interface HostWorkspaceRecord {
+  readonly id: string
+  readonly title?: string
+  readonly path?: string
+  readonly defaultEnvironmentId?: string
+}
+
+function hostWorkspaceRegistry(options: {
+  readonly listed?: readonly HostWorkspaceRecord[]
+  readonly resolved: (cwd: string) => HostWorkspaceRecord | undefined
+  readonly mainDirectory?: (id: string) => unknown
+  readonly cwd: string
+}) {
+  const hosted = host()
+  const get = hosted.ctx['get']
+  hosted.ctx['get'] = (name: string): unknown => {
+    if (name === 'workspaceRegistry') {
+      return {
+        list: () => [...(options.listed ?? [])],
+        resolveByPath: (path: string) => Promise.resolve(options.resolved(path)),
+        ...(options.mainDirectory === undefined
+          ? {}
+          : { environments: { mainDirectory: options.mainDirectory } }),
+      }
+    }
+    if (name === 'sessions') return { get: () => ({ header: { cwd: options.cwd } }) }
+    const result: unknown =
+      typeof get === 'function' ? Reflect.apply(get, hosted.ctx, [name]) : undefined
+    return result
+  }
+  return hosted
+}
+
+function workspaceProjectPathOf(id: string, workspacePath: string): string {
+  return projectDir(
+    resolveConfig(
+      { ...rawConfig(), project: workspaceProjectName(id), projectPath: workspacePath },
+      dir,
+    ),
+  )
+}
+
+function boardWorkspacePath(payload: Record<string, unknown>): string {
+  return stringFieldOf(recordOf(recordOf(payload['value'])['workspace']), 'path')
 }
 
 function rawConfig(): RawConfig {
@@ -800,6 +846,187 @@ it('resolves DSH 0.4 workspaces from the default environment directory', async (
   })
   expect(board.status).toBe(200)
   expect(boardProject(board.payload)).toBe('ws-v4')
+})
+
+it('refuses a DSH 0.4 workspace whose default environment directory is missing', async () => {
+  const cwd = join(dir, 'session-cwd')
+  mkdirSync(cwd, { recursive: true })
+  const workspace = {
+    id: 'v4-missing',
+    title: 'Missing',
+    defaultEnvironmentId: 'env-missing',
+  }
+  const hosted = hostWorkspaceRegistry({
+    listed: [workspace],
+    resolved: () => workspace,
+    mainDirectory: () => '',
+    cwd,
+  })
+  apply(hosted.ctx, rawConfig())
+
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'dsh4-missing',
+  })
+
+  expect(board.status).toBe(403)
+  expect(errorCode(board.payload)).toBe('workspace_unbound')
+  expect(existsSync(workspaceProjectPathOf(workspace.id, cwd))).toBe(false)
+})
+
+it('refuses a DSH 0.4 workspace whose default environment directory lookup throws', async () => {
+  const cwd = join(dir, 'session-cwd-throws')
+  mkdirSync(cwd, { recursive: true })
+  const workspace = {
+    id: 'v4-throws',
+    title: 'Throws',
+    defaultEnvironmentId: 'env-throws',
+  }
+  const hosted = hostWorkspaceRegistry({
+    listed: [workspace],
+    resolved: () => workspace,
+    mainDirectory: () => {
+      throw new Error('EnvironmentUnknownError')
+    },
+    cwd,
+  })
+  apply(hosted.ctx, rawConfig())
+
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'dsh4-throws',
+  })
+
+  expect(board.status).toBe(403)
+  expect(errorCode(board.payload)).toBe('workspace_unbound')
+  expect(existsSync(workspaceProjectPathOf(workspace.id, cwd))).toBe(false)
+})
+
+it('refuses a DSH 0.4 workspace whose default environment directory is not a path', async () => {
+  const cwd = join(dir, 'session-cwd-invalid')
+  mkdirSync(cwd, { recursive: true })
+  const workspace = {
+    id: 'v4-invalid',
+    title: 'Invalid',
+    defaultEnvironmentId: 'env-invalid',
+  }
+  const hosted = hostWorkspaceRegistry({
+    listed: [workspace],
+    resolved: () => workspace,
+    mainDirectory: () => ({ path: cwd }),
+    cwd,
+  })
+  apply(hosted.ctx, rawConfig())
+
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'dsh4-invalid',
+  })
+
+  expect(board.status).toBe(403)
+  expect(errorCode(board.payload)).toBe('workspace_unbound')
+  expect(existsSync(workspaceProjectPathOf(workspace.id, cwd))).toBe(false)
+})
+
+it('binds a session in a workspace subdirectory to the resolved workspace root', async () => {
+  const root = join(dir, 'project-with-subdir')
+  const cwd = join(root, 'packages', 'nested')
+  mkdirSync(cwd, { recursive: true })
+  const workspace = {
+    id: 'v4-subdir',
+    title: 'Subdir',
+    defaultEnvironmentId: 'env-subdir',
+  }
+  const hosted = hostWorkspaceRegistry({
+    listed: [],
+    resolved: () => workspace,
+    mainDirectory: (id) => (id === 'env-subdir' ? root : ''),
+    cwd,
+  })
+  apply(hosted.ctx, rawConfig())
+
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'dsh4-subdir',
+  })
+
+  expect(board.status).toBe(200)
+  expect(boardProject(board.payload)).toBe('ws-v4-subdir')
+  expect(boardWorkspacePath(board.payload)).toBe(root)
+})
+
+it('refuses a session in another project even when the registry resolves its cwd to a workspace', async () => {
+  const projectA = join(dir, 'project-a')
+  const projectB = join(dir, 'project-b')
+  mkdirSync(projectA, { recursive: true })
+  mkdirSync(projectB, { recursive: true })
+  const workspace = {
+    id: 'v4-cross',
+    title: 'Cross',
+    defaultEnvironmentId: 'env-cross',
+  }
+  const hosted = hostWorkspaceRegistry({
+    listed: [workspace],
+    resolved: () => workspace,
+    mainDirectory: () => projectA,
+    cwd: projectB,
+  })
+  apply(hosted.ctx, rawConfig())
+
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'dsh4-cross',
+  })
+
+  expect(board.status).toBe(403)
+  expect(errorCode(board.payload)).toBe('workspace_unbound')
+})
+
+it('resolves a DSH 0.4 workspace by default environment when it was not preloaded', async () => {
+  const root = join(dir, 'project-late')
+  mkdirSync(root, { recursive: true })
+  const workspace = {
+    id: 'v4-late',
+    title: 'Late',
+    defaultEnvironmentId: 'env-late',
+  }
+  const hosted = hostWorkspaceRegistry({
+    listed: [],
+    resolved: (cwd) => (cwd === root ? workspace : undefined),
+    mainDirectory: (id) => (id === 'env-late' ? root : ''),
+    cwd: root,
+  })
+  apply(hosted.ctx, rawConfig())
+
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'dsh4-late',
+  })
+
+  expect(board.status).toBe(200)
+  expect(boardProject(board.payload)).toBe('ws-v4-late')
+  expect(boardWorkspacePath(board.payload)).toBe(root)
+})
+
+it('resolves a legacy workspace by its path when it was not preloaded', async () => {
+  const root = join(dir, 'legacy-late')
+  mkdirSync(root, { recursive: true })
+  const workspace = { id: 'legacy-late', title: 'Legacy', path: root }
+  const hosted = hostWorkspaceRegistry({
+    listed: [],
+    resolved: (cwd) => (cwd === root ? workspace : undefined),
+    cwd: root,
+  })
+  apply(hosted.ctx, rawConfig())
+
+  const board = await call(requireValue(hosted.routes[0]), {
+    endpoint: 'board',
+    sessionId: 'legacy-late',
+  })
+
+  expect(board.status).toBe(200)
+  expect(boardProject(board.payload)).toBe('ws-legacy-late')
+  expect(boardWorkspacePath(board.payload)).toBe(root)
 })
 
 it('rejects a tool request when the workspace registry disappears after discovery', async () => {

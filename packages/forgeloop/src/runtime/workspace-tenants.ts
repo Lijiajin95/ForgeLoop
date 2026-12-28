@@ -101,7 +101,8 @@ export class WorkspaceTenants {
     const known = this.tenantOfCwd(cwd)
     if (known) return known
     const workspace = await this.options.workspaces.byPath(cwd)
-    return workspace ? this.ensure(workspace) : undefined
+    if (!workspace || !containsPath(workspace.path, cwd)) return undefined
+    return this.ensure(workspace)
   }
 
   forRequirement(reqId: string): Tenant | undefined {

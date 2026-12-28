@@ -133,7 +133,7 @@ function workspaceSourceOf(registry: AnyRecord) {
       try {
         const record = asRecord(await Reflect.apply(byPath, registry, [path]))
         if (record === undefined) return undefined
-        return workspaceIdentityOf(record, workspacePathOf(registry, record) || path)
+        return workspaceIdentityOf(record, workspacePathOf(registry, record))
       } catch {
         return undefined
       }
