@@ -238,22 +238,36 @@ afterEach(async () => {
 })
 
 describe('plugin wiring with DSH workspaces', () => {
-  it.each([{ origin: 'subagent' }, { parentSession: 'human-session' }])(
-    'refuses child submissions even in a bound workspace with header %j',
-    async (header) => {
-      const hosted = host({ workspaces: [workspace('a')] })
-      apply(hosted.ctx, rawConfig())
-      const submit = requireValue(
-        hosted.tools.find((tool) => tool.name === 'forgeloop_submit_requirement'),
-      )
-      const session = { id: 'child-session', header: { ...header, cwd: workspace('a').path } }
-      const result = toolStatus(
-        await submit.execute({ text: '创建新需求' }, { agent: { session } }),
-      )
-      expect(result.ok).toBe(false)
-      expect(result.text).toContain('子 Agent 会话不能提交新需求')
-    },
-  )
+  it('accepts a DSH 0.4 rewind session with lineage', async () => {
+    const hosted = host({ workspaces: [workspace('a')] })
+    apply(hosted.ctx, rawConfig())
+    const submit = requireValue(
+      hosted.tools.find((tool) => tool.name === 'forgeloop_submit_requirement'),
+    )
+    const header = { origin: 'rewind', parentSession: 'source', cwd: workspace('a').path }
+    const session = { id: 'human-session', header }
+    const result = toolStatus(
+      await submit.execute({ text: '需求：展示停滞原因与最后进展' }, { agent: { session } }),
+    )
+    expect(result.ok).toBe(true)
+  })
+
+  it.each([
+    { origin: 'subagent' },
+    { parentSession: 'human-session' },
+    { origin: 'side', parentSession: 'source' },
+    { origin: 'rewind', parentSession: 'child', delegationDepth: 1 },
+  ])('refuses child submissions even in a bound workspace with header %j', async (header) => {
+    const hosted = host({ workspaces: [workspace('a')] })
+    apply(hosted.ctx, rawConfig())
+    const submit = requireValue(
+      hosted.tools.find((tool) => tool.name === 'forgeloop_submit_requirement'),
+    )
+    const session = { id: 'child-session', header: { ...header, cwd: workspace('a').path } }
+    const result = toolStatus(await submit.execute({ text: '创建新需求' }, { agent: { session } }))
+    expect(result.ok).toBe(false)
+    expect(result.text).toContain('子 Agent 会话不能提交新需求')
+  })
 
   it('preloads registered workspaces into isolated record directories', async () => {
     const hosted = host({ workspaces: [workspace('a'), workspace('b')] })

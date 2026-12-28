@@ -116,6 +116,14 @@ export interface SessionIntakeOptions {
   readonly presetOf?: ((agent: AgentViewLike) => string | undefined) | undefined
 }
 
+export function isRestrictedSession(header: AnyRecord): boolean {
+  const origin = header['origin']
+  const depth = header['delegationDepth']
+  if (origin === 'subagent' || (depth !== undefined && depth !== 0)) return true
+  if (origin === 'rewind') return false
+  return typeof header['parentSession'] === 'string' && header['parentSession'] !== ''
+}
+
 export function isForgeLoopSession(
   agent: AgentViewLike | undefined,
   presetOf?: (agent: AgentViewLike) => string | undefined,
@@ -123,8 +131,7 @@ export function isForgeLoopSession(
   if (!agent) return false
   const header = agent.session?.header
   if (!header) return false
-  if (header['origin'] === 'subagent') return false
-  if (typeof header['parentSession'] === 'string' && header['parentSession'] !== '') return false
+  if (isRestrictedSession(header)) return false
   const current = presetOf?.(agent)
   if (current === FORGELOOP_PRESET_ID) return true
   // 宿主可能因 preset 未组合出插件而回退到标准组合；创建时声明的业务 preset 仍应接管输入。

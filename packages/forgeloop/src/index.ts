@@ -11,6 +11,7 @@ import {
   createScopedBoardFetch,
   type BoardScopeSource,
 } from './runtime/board-route.js'
+import { isRestrictedSession } from './session/intake.js'
 import { installSessionSurface, type SessionTenantSource } from './session/index.js'
 import { installRecoveredPublisher } from './session/recovery.js'
 import { installStagePublisher } from './session/stage-progress.js'
@@ -324,9 +325,7 @@ function toolScopeFor(
     runtime: runtime.runtime,
     config: runtime.config,
     ...(typeof session?.['id'] === 'string' ? { sessionId: session['id'] } : {}),
-    ...(header['origin'] === 'subagent' || typeof header['parentSession'] === 'string'
-      ? { subagent: true }
-      : {}),
+    ...(isRestrictedSession(header) ? { subagent: true } : {}),
   }
 }
 

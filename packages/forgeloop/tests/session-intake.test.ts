@@ -671,6 +671,14 @@ describe('session intake failure paths', () => {
     ).toBe(false)
   })
 
+  it('recognizes top-level DSH 0.4 rewind sessions', () => {
+    const header = { agentPreset: 'forgeloop', origin: 'rewind', parentSession: 'source' }
+    expect(isForgeLoopSession({ session: { header } })).toBe(true)
+    expect(isForgeLoopSession({ session: { header: { ...header, delegationDepth: 1 } } })).toBe(
+      false,
+    )
+  })
+
   it('keeps intercepting when the host falls back to the standard composition', () => {
     expect(
       isForgeLoopSession(
