@@ -1,5 +1,11 @@
 /** Deterministic, side-effect-free evolution hotspot and frequency-weighted propagation cost metrics. */
 
+import {
+  propagationStatistics,
+  type EvolutionPropagationFile,
+  type DependentExposure,
+} from './architecture-propagation.ts'
+export type { EvolutionPropagationFile } from './architecture-propagation.ts'
 import { reachablePaths } from './architecture-reachability.ts'
 
 export type EvolutionFileClass = 'production' | 'test' | 'build' | 'generated' | 'docs' | 'other'
@@ -1621,22 +1627,6 @@ export function evaluateEvolutionWindow(input: EvolutionHotspotInput): Evolution
   }
 }
 
-export interface EvolutionPropagationFile {
-  readonly rank: number
-  readonly path: string
-  readonly modificationFrequency: number
-  readonly weight: number
-  readonly normalizedWeight: number
-  readonly impactedFileCount: number | null
-  readonly exposure: number | null
-  readonly highFrequency: boolean
-  readonly highImpact: boolean | null
-  readonly highFrequencyHighImpact: boolean
-  readonly commitShas: readonly string[]
-  readonly impactedFiles: readonly string[]
-  readonly businessCriticality: number | null
-}
-
 export interface EvolutionBusinessCriticality {
   readonly status: 'provided' | 'absent'
   readonly weights: Readonly<Record<string, number>>
@@ -1649,39 +1639,6 @@ export interface EvolutionPropagationGraphInfo {
   readonly complete: boolean
   readonly moduleCount: number | null
   readonly uncoveredFileCount: number | null
-}
-
-interface DependentExposure {
-  readonly path: string
-  readonly dependentCount: number
-  readonly modificationFrequency: number
-  readonly exposure: number
-}
-
-function dependentExposure(
-  files: readonly EvolutionPropagationFile[],
-  graph: PreparedGraph,
-  limit: number,
-  activity: EvolutionActivity,
-) {
-  const deleted = new Set(
-    activity.identities.filter((row) => row.lastKind === 'delete').map((row) => row.currentPath),
-  )
-  const counts = new Map<string, number>()
-  for (const dependencies of graph.impacts.values()) {
-    for (const dependency of dependencies) counts.set(dependency, (counts.get(dependency) ?? 0) + 1)
-  }
-  let total = 0
-  const rows = files.map(({ path, modificationFrequency, weight, normalizedWeight }) => {
-    const dependentCount = deleted.has(path) ? 0 : (counts.get(path) ?? 0)
-    total += normalizedWeight * dependentCount
-    return { path, modificationFrequency, dependentCount, exposure: weight * dependentCount }
-  })
-  rows.sort((a, b) => b.exposure - a.exposure || compareText(a.path, b.path))
-  return {
-    normalizedDependentExposure: total / (graph.nodes.size - 1),
-    topDependents: rows.slice(0, limit),
-  }
 }
 
 export interface EvolutionPropagationReport {
@@ -1747,21 +1704,6 @@ function businessCriticalityForIdentity(
   return null
 }
 
-function comparePropagationFiles(
-  left: EvolutionPropagationFile,
-  right: EvolutionPropagationFile,
-): number {
-  if (left.exposure !== null || right.exposure !== null) {
-    if (left.exposure === null) return 1
-    if (right.exposure === null) return -1
-    if (right.exposure !== left.exposure) return right.exposure - left.exposure
-  }
-  if (right.modificationFrequency !== left.modificationFrequency) {
-    return right.modificationFrequency - left.modificationFrequency
-  }
-  return compareText(left.path, right.path)
-}
-
 interface PropagationMissingInput {
   readonly window: EvolutionWindowSummary
   readonly thresholds: EvolutionThresholds & { readonly source: string }
@@ -1796,92 +1738,6 @@ function propagationMissingReport(input: PropagationMissingInput): EvolutionProp
     topDependents: [],
     topExposure: [],
     topHighFrequencyHighImpact: [],
-  }
-}
-
-interface PropagationBuildContext {
-  readonly activity: EvolutionActivity
-  readonly graphEnd: SnapshotPoint<PreparedGraph> | null
-  readonly thresholds: EvolutionThresholds
-  readonly effectiveCommitCount: number
-  readonly totalFrequency: number
-  readonly business: EvolutionBusinessCriticality
-}
-
-function buildPropagationFile(
-  identity: IdentityState,
-  context: PropagationBuildContext,
-): EvolutionPropagationFile {
-  const frequency = identity.commitShas.size
-  const weight = frequency / context.effectiveCommitCount
-  const normalizedWeight = frequency / context.totalFrequency
-  let impactedFiles: readonly string[] = []
-  let impactedFileCount: number | null = null
-  if (context.graphEnd !== null) {
-    if (identity.lastKind === 'delete') {
-      impactedFileCount = 0
-    } else {
-      const impacts = context.graphEnd.value.impacts.get(identity.currentPath)
-      if (impacts !== undefined) {
-        impactedFiles = impacts
-        impactedFileCount = impacts.length
-      }
-    }
-  }
-  const highFrequency = frequency >= context.thresholds.highFrequencyMinChanges
-  const highImpact =
-    impactedFileCount === null
-      ? null
-      : impactedFileCount >= context.thresholds.highPropagationMinImpact
-  return {
-    rank: 0,
-    path: identity.currentPath,
-    modificationFrequency: frequency,
-    weight,
-    normalizedWeight,
-    impactedFileCount,
-    exposure: impactedFileCount === null ? null : weight * impactedFileCount,
-    highFrequency,
-    highImpact,
-    highFrequencyHighImpact: highFrequency && highImpact === true,
-    commitShas: [...identity.commitShas],
-    impactedFiles,
-    businessCriticality: businessCriticalityForIdentity(context.business.weights, identity),
-  }
-}
-
-function propagationAggregates(
-  files: readonly EvolutionPropagationFile[],
-  moduleCount: number | null,
-  effectiveCommitCount: number,
-  totalFrequency: number,
-) {
-  const weightSum = totalFrequency / effectiveCommitCount
-  const normalizedWeightSum = files.reduce((sum, file) => sum + file.normalizedWeight, 0)
-  let totalExposure = 0
-  let weightedAverageImpact = 0
-  for (const file of files) {
-    if (file.impactedFileCount === null || file.exposure === null) {
-      return {
-        covered: false,
-        weightSum,
-        normalizedWeightSum,
-        totalExposure: null,
-        weightedAverageImpact: null,
-        normalizedWeightedPropagationCost: null,
-      }
-    }
-    totalExposure += file.exposure
-    weightedAverageImpact += file.normalizedWeight * file.impactedFileCount
-  }
-  return {
-    covered: true,
-    weightSum,
-    normalizedWeightSum,
-    totalExposure,
-    weightedAverageImpact,
-    normalizedWeightedPropagationCost:
-      moduleCount !== null && moduleCount > 1 ? weightedAverageImpact / (moduleCount - 1) : null,
   }
 }
 
@@ -1936,58 +1792,41 @@ export function evaluateWeightedPropagationCost(
       reasons: [missingReason],
     })
   }
-  const totalFrequency = activity.identities.reduce(
-    (sum, identity) => sum + identity.commitShas.size,
-    0,
-  )
   const moduleCount = graphEnd === null ? null : graphEnd.value.nodes.size
-  const context: PropagationBuildContext = {
-    activity,
-    graphEnd,
-    thresholds,
+  const { covered, measured, ...statistics } = propagationStatistics({
+    changes: activity.identities.map((identity) => ({
+      path: identity.currentPath,
+      deleted: identity.lastKind === 'delete',
+      commitShas: identity.commitShas,
+      businessCriticality: businessCriticalityForIdentity(business.weights, identity),
+    })),
+    impacts: graphEnd?.value.impacts ?? null,
     effectiveCommitCount,
-    totalFrequency,
-    business,
-  }
-  const files = activity.identities
-    .map((identity) => buildPropagationFile(identity, context))
-    .sort(comparePropagationFiles)
-    .map((file, index) => ({ ...file, rank: index + 1 }))
-  const aggregates = propagationAggregates(files, moduleCount, effectiveCommitCount, totalFrequency)
-  const measured =
-    aggregates.covered && graphEnd !== null && aggregates.normalizedWeightedPropagationCost !== null
+    thresholds,
+    topLimit,
+  })
   return {
     algorithmVersion: WEIGHTED_PROPAGATION_ALGORITHM_VERSION,
     status: measured ? 'measured' : 'partial',
     missingReasons: propagationMissingReasons({
       graphEndRaw,
-      covered: aggregates.covered,
+      covered,
       moduleCount,
     }),
     window: resolved,
     thresholds,
     effectiveProductionCommitCount: effectiveCommitCount,
-    weightSum: aggregates.weightSum,
+    ...statistics,
     weightSumMayExceedOne: true,
-    normalizedWeightSum: aggregates.normalizedWeightSum,
-    totalExposure: aggregates.totalExposure,
-    weightedAverageImpact: aggregates.weightedAverageImpact,
-    normalizedWeightedPropagationCost: aggregates.normalizedWeightedPropagationCost,
     graph: {
       snapshotCommit: graphEndRaw?.commit ?? null,
       complete: graphEndRaw?.value.complete ?? false,
       moduleCount,
       uncoveredFileCount:
-        graphEnd === null ? null : files.filter((file) => file.impactedFileCount === null).length,
+        graphEnd === null
+          ? null
+          : statistics.files.filter((file) => file.impactedFileCount === null).length,
     },
     businessCriticality: business,
-    files,
-    ...(measured
-      ? dependentExposure(files, graphEnd.value, topLimit, activity)
-      : { normalizedDependentExposure: null, topDependents: [] }),
-    topExposure: files.filter((file) => file.exposure !== null).slice(0, topLimit),
-    topHighFrequencyHighImpact: files
-      .filter((file) => file.highFrequency && file.highFrequencyHighImpact)
-      .slice(0, topLimit),
   }
 }

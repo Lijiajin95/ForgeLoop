@@ -31,6 +31,7 @@ export function analysisScope(policy: string, project: string, root: string) {
       './architecture-source-facts.ts',
       './architecture-observed-source.ts',
       '../../../packages/forgeloop/src/domain/architecture-evolution.ts',
+      '../../../packages/forgeloop/src/domain/architecture-propagation.ts',
       '../../../packages/forgeloop/src/domain/architecture-reachability.ts',
       '../../../packages/forgeloop/src/domain/architecture-declarations.ts',
       '../../../packages/forgeloop/src/domain/architecture-risks.ts',
