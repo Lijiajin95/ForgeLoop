@@ -1319,6 +1319,27 @@ describe('part-04 requirement detail', () => {
     ).toBe('detail.error')
   })
 
+  it('keeps a prior analysis available under an explicit historical heading', () => {
+    const versions = [
+      { version: 1, text: '第一版' },
+      { version: 2, text: '第二版' },
+    ]
+    const analysis = { requirementVersion: 1, goal: '旧版目标' }
+    const detail = { phase: 'ready', reqId: 'r', data: { versions, analysis }, error: '' }
+    const node = RequirementDetail({ t, detail })
+    const history = oneClass(node, 'flb-prior-analysis')
+    expect(textOf(history)).toContain('detail.priorAnalysis')
+    expect(textOf(history)).toContain('旧版目标')
+    expect(textOf(history)).not.toContain('第二版')
+    const updated = {
+      ...detail,
+      data: { versions, analysis: { ...analysis, requirementVersion: 2, goal: '新版目标' } },
+    }
+    const current = RequirementDetail({ t, detail: updated })
+    expect(matchingClass(current, 'flb-prior-analysis')).toHaveLength(0)
+    expect(textOf(current)).toContain('新版目标')
+  })
+
   it('renders every section of a full record', () => {
     const onOpenTask = vi.fn()
     const node = RequirementDetail({

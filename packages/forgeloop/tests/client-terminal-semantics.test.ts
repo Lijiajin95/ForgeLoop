@@ -643,6 +643,13 @@ describe('summary rail and quality verdict', () => {
 })
 
 describe('requirement focus', () => {
+  it('does not infer an analysis failure merely because retry is available', () => {
+    const focus = exportsValue.__rules.requirementFocus
+    const pending = requirementView({ status: 'analysis_pending', actions: ['retry-analysis'] })
+    expect(focus(t, pending)).toEqual({ tone: 'idle', text: '当前版本正在等待分析' })
+    expect(focus(t, { ...pending, status: 'analysis_failed' })?.text).toBe('分析失败，可重新分析')
+  })
+
   it('summarizes the next action from status and available actions', () => {
     const focus = exportsValue.__rules.requirementFocus
     expect(focus(t, requirementView({ status: 'specified', actions: ['build'] }))).toMatchObject({

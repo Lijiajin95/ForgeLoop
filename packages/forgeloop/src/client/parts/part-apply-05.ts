@@ -460,11 +460,21 @@ function verificationKey(verification?: VerificationView) {
   return JSON.stringify([candidateSha256, verifiedAt, verdict, fresh])
 }
 
+function pendingAnalysisChanged(data: DetailDataView | null, current: RequirementView | null) {
+  return (
+    data !== null &&
+    'status' in data &&
+    data.status === 'analysis_pending' &&
+    current?.status !== 'analysis_pending'
+  )
+}
+
 function matchesDetail(
   detail: DetailStateView,
   activeRequirement: RequirementView | null,
   evidence: string,
 ) {
+  if (pendingAnalysisChanged(detail.data, activeRequirement)) return false
   const detailPlan = detail.data?.latestPlan?.planVersion
   const revision = detail.data?.requirement
   const detailVersion = revision?.version ?? detail.data?.versions?.at(-1)?.version
@@ -497,7 +507,7 @@ function useRequirementDetail(
       },
       (error) => setDetail({ ...errorPanel(null, error), reqId }),
     )
-  }, [reqId, version, planVersion, evidence, detailNonce])
+  }, [reqId, version, planVersion, activeRequirement?.status, evidence, detailNonce])
   return detail.reqId === '' || isCurrent ? detail : idleRequirementDetail()
 }
 

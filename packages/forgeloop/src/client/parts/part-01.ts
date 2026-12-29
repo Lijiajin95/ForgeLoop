@@ -218,6 +218,8 @@ function focusForStatus(t: Translator, status: string) {
 /** 需求焦点：把状态、动作与阻断归纳成一句话，放在标题下方。 */
 export function requirementFocus(t: Translator, requirement: RequirementView) {
   if (requirement.status === 'cancelled') return null
+  if (requirement.status === 'analysis_pending')
+    return { tone: 'idle', text: t('focus.pendingAnalysis') }
   return focusForAction(t, requirement.actions ?? []) ?? focusForStatus(t, requirement.status)
 }
 function coverageBelowThreshold(
@@ -276,10 +278,10 @@ export function businessPointRows(analysis: AnalysisView | null, planTasks: read
     .map((item: ItemView) => textOr(item.then, item.when ?? ''))
   return { rows, unlinked }
 }
-/**
- * 三列阶段状态：只根据已有记录判读，读取中、失败与无记录分别呈现。
- * 状态词与颜色由同一 tone 决定，不把未采集写成通过。
- */
+export function matchesAnalysisVersion(recorded: number | undefined, current: number) {
+  return recorded === current || (recorded === undefined && current === 1)
+}
+
 export function stageStatuses(
   t: Translator,
   requirement: RequirementView,
@@ -304,9 +306,15 @@ export function stageStatuses(
   }
   const analysis = data.analysis || null
   const activity = data.analysisActivity ?? []
-  const latestAttempt = activity[activity.length - 1] || null
+  const latestAttempt = activity.findLast((attempt) =>
+    matchesAnalysisVersion(attempt.requirementVersion, requirement.version),
+  )
   const product = (() => {
-    if (analysis) return { tone: 'success', label: t('stage.product.ready') }
+    if (analysis && matchesAnalysisVersion(analysis.requirementVersion, requirement.version)) {
+      return { tone: 'success', label: t('stage.product.ready') }
+    }
+    if (requirement.status === 'analysis_pending')
+      return { tone: 'idle', label: t('status.analysis_pending') }
     if (requirement.status === 'awaiting_clarification') {
       return { tone: 'warn', label: t('stage.product.clarify') }
     }
@@ -580,6 +588,7 @@ export const zh = {
   'focus.verify': '任务已交付，可运行验证',
   'focus.requeue': '任务失败后可重新执行',
   'focus.analyze': '分析失败，可重新分析',
+  'focus.pendingAnalysis': '当前版本正在等待分析',
   'focus.accepted': '已验收',
   'focus.committed': '已完成并提交',
   'focus.blocked': '需求被阻塞',
@@ -765,6 +774,7 @@ export const en = {
   'focus.verify': 'Tasks delivered; ready to verify',
   'focus.requeue': 'Task failed; retry when ready',
   'focus.analyze': 'Analysis failed; retry analysis',
+  'focus.pendingAnalysis': 'Waiting for analysis of this revision',
   'focus.accepted': 'Accepted',
   'focus.committed': 'Committed',
   'focus.blocked': 'Requirement blocked',

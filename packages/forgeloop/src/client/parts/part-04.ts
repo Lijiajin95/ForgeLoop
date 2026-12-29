@@ -1,5 +1,5 @@
 import { h } from './runtime'
-import { STAGE_ACTION_LABEL, stageActionsFor } from './part-01'
+import { STAGE_ACTION_LABEL, matchesAnalysisVersion, stageActionsFor } from './part-01'
 import { Chip, changeList, formatMoment, scalarText, shortSha } from './shared'
 export { heartbeatStale } from './shared'
 import { TASK_TONES } from './part-03'
@@ -1141,6 +1141,28 @@ function requestsSection(t: Translator, data: DetailDataView) {
   )
 }
 
+function requirementAnalysisSections(t: Translator, data: DetailDataView) {
+  const spec = requirementSpecSection(t, data, data.analysis ?? null)
+  const analysis = analysisSection(t, data.analysis, Boolean(spec))
+  const version = data.versions?.at(-1)?.version ?? data.requirement?.version
+  if (
+    data.analysis &&
+    version !== undefined &&
+    !matchesAnalysisVersion(data.analysis.requirementVersion, version)
+  ) {
+    return [
+      h(
+        'details',
+        { className: 'flb-prior-analysis' },
+        h('summary', null, t('detail.priorAnalysis')),
+        spec,
+        analysis,
+      ),
+    ]
+  }
+  return [spec, analysis]
+}
+
 export function RequirementDetail(props: {
   t: Translator
   detail?: DetailStateView | undefined
@@ -1166,11 +1188,9 @@ export function RequirementDetail(props: {
   if (detail.phase !== 'ready' || !detail.data) return loading
   const data = detail.data
   const board = new Map(props.tasks?.map((task) => [task.taskId, task]))
-  const spec = requirementSpecSection(t, data, data.analysis ?? null)
   const sections = [
     originalSection(t, data),
-    spec,
-    analysisSection(t, data.analysis, Boolean(spec)),
+    ...requirementAnalysisSections(t, data),
     planSection(t, data, board, props.onOpenTask),
     verificationSection(t, data),
     evidenceSection(t, data),

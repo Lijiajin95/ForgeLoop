@@ -1,6 +1,7 @@
 import { ReactRuntime, h } from './runtime'
 import {
   businessPointRows,
+  matchesAnalysisVersion,
   stageStatuses,
   stringList,
   verificationAnomaly,
@@ -927,12 +928,15 @@ export function StageBoard(props: StageBoardProps) {
   const bodies = {
     product:
       gate ??
-      stageProductSection(
-        t,
-        businessPointRows(data.analysis ?? null, planTasks),
-        selected,
-        props.onSelectPoint,
-      ),
+      (data.analysis &&
+      !matchesAnalysisVersion(data.analysis.requirementVersion, requirement.version)
+        ? h('div', { className: 'flb-muted' }, t('stage.product.previous'))
+        : stageProductSection(
+            t,
+            businessPointRows(data.analysis ?? null, planTasks),
+            selected,
+            props.onSelectPoint,
+          )),
     development: stageDevelopmentSection(props, stageTasks(planTasks, props.tasks), selected, data),
     verification: gate ?? h(StageVerificationBody, { t, detail }),
   }

@@ -244,12 +244,15 @@ describe('transient failure classification', () => {
       '需求已处于终态 cancelled',
       '研发自验证不足：缺少白盒或黑盒检查证据',
       'HTTP 400 invalid_request_error：bad parameter',
+      'HTTP 400 invalid_request_error：context_overflow_policy is not supported',
     ]) {
       expect(classifyFailure(reason), reason).toBe('fatal')
     }
     for (const reason of [
       '业务验收未取得结论：原生子 Agent 未正常完成：error（400: {"message":"[code=context_length_exceeded] Input is too long: the request exceeds the model\'s token context limit (1048568 tokens). Compact the conversation and retry."}）',
       'context_length_exceeded',
+      '测试未通过（context_overflow）：缺少本次验证结论',
+      'CONTEXT_OVERFLOW: upstream timeout',
       'maximum context length exceeded',
       '上下文超限（context_overflow）',
     ]) {

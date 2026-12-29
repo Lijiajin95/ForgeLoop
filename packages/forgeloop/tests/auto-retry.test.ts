@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { ForgeLoopRuntime } from '../src/runtime/service.js'
 import { resolveConfig, type RawConfig } from '../src/config.js'
 import {
+  FAILURE_BUSINESS_REVIEW,
   FAILURE_USER_ACCEPTANCE,
   FAILURE_VERIFICATION,
   type FailureStage,
@@ -105,6 +106,28 @@ afterEach(() => {
 })
 
 describe('automatic retry of blocking failures', () => {
+  it.each([
+    [FAILURE_VERIFICATION, '测试未通过（context_overflow）：缺少本次验证结论'],
+    [FAILURE_VERIFICATION, '测试未通过（test_error）：maximum context length exceeded'],
+    [FAILURE_BUSINESS_REVIEW, "Input exceeds the model's token context limit"],
+    [FAILURE_BUSINESS_REVIEW, 'context_overflow: upstream timeout'],
+  ] as const)('does not requeue %s after an exhausted context: %s', (stage, reason) => {
+    seedBlocked(stage, undefined, reason)
+    const failures = runtime.repo.failureRounds(REQ)
+    expect(runtime.autoQueueRequests('2026-11-03T00:01:00.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-04T00:00:00.000Z')).toEqual([])
+    expect(runtime.repo.pendingRequests(PROJECT)).toEqual([])
+    expect(runtime.repo.failureRounds(REQ)).toEqual(failures)
+  })
+
+  it('still retries a transport timeout during business review exactly once after backoff', () => {
+    seedBlocked(FAILURE_BUSINESS_REVIEW, undefined, '业务终审失败：upstream timeout')
+    expect(runtime.autoQueueRequests('2026-11-03T00:00:29.000Z')).toEqual([])
+    expect(runtime.autoQueueRequests('2026-11-03T00:00:30.000Z')).toEqual([REQ])
+    expect(runtime.autoQueueRequests('2026-11-04T00:00:00.000Z')).toEqual([])
+    expect(pendingSource()).toBe(autoRetrySource(1))
+  })
+
   it('requeues a retryable block only after the first backoff', () => {
     seedBlocked()
     expect(runtime.autoQueueRequests('2026-11-03T00:00:10.000Z')).toEqual([])
