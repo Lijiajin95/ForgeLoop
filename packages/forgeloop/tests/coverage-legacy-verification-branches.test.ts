@@ -1236,20 +1236,30 @@ describe('verification context bounds and recovery', () => {
     expect(failureRounds).toHaveLength(1)
     expect(businessReviews).toHaveLength(0)
   })
+})
 
-  it('advances the verification session generation from existing candidates', async () => {
-    repository?.recordCodeCandidate({
-      requirementId: 'req-1',
-      planVersion: 1,
-      candidateVersion: 2,
-      candidateSha256: 'c'.repeat(64),
-      requirementVersion: 1,
-      baselineCommit: 'b'.repeat(40),
-      snapshotCommit: 's'.repeat(40),
-      diffPath: join(root, 'candidate.diff'),
-      diffSha256: 'd'.repeat(64),
-      createdAt: '2026-11-03T10:00:00.000Z',
-    })
+describe('verification session generation', () => {
+  it.each([
+    { mode: 'early', expected: 3 },
+    { mode: 'deferred', expected: 2 },
+    { mode: 'stale', expected: 0 },
+    { mode: 'different digest', expected: 0 },
+    { mode: 'revised', expected: 0 },
+    { mode: 'missing', expected: 0 },
+  ])('binds the verification session to its $mode candidate', async ({ mode, expected }) => {
+    if (mode !== 'missing')
+      repository?.recordCodeCandidate({
+        requirementId: 'req-1',
+        planVersion: 1,
+        candidateVersion: 2,
+        candidateSha256: 'c'.repeat(64),
+        requirementVersion: mode === 'revised' ? 2 : 1,
+        baselineCommit: 'b'.repeat(40),
+        snapshotCommit: 's'.repeat(40),
+        diffPath: join(root, 'candidate.diff'),
+        diffSha256: 'd'.repeat(64),
+        createdAt: '2026-11-03T10:00:00.000Z',
+      })
     openAgentHandler = () => Promise.resolve(responseSession('session-plan'))
     responses = [
       {
@@ -1297,6 +1307,14 @@ describe('verification context bounds and recovery', () => {
     }
     const opened = await verification.openVerification({
       reqId: 'req-1',
+      ...(mode === 'early'
+        ? {}
+        : {
+            candidate: {
+              candidateVersion: mode === 'stale' ? 1 : 2,
+              candidateSha256: (mode === 'different digest' ? 'e' : 'c').repeat(64),
+            },
+          }),
       requirement,
       analysis,
       signal: new AbortController().signal,
@@ -1310,10 +1328,15 @@ describe('verification context bounds and recovery', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
       },
     })
+    if (expected === 0) {
+      expect(opened).toMatchObject({ ok: false, result: { state: 'block', verification: null } })
+      expect(openedRequests).toHaveLength(0)
+      return
+    }
     expect(opened.ok).toBe(true)
     if (!opened.ok) throw new Error('unreachable')
-    expect(opened.value.candidateVersion).toBe(3)
-    expect(openedRequests[0]?.workKey).toContain('candidate-3')
+    expect(opened.value.candidateVersion).toBe(expected)
+    expect(openedRequests[0]?.workKey).toContain('candidate-' + expected)
     expect(opened.value.sessionId).toBe('session-plan')
     await opened.value.close()
     expect(closedSessionIds).toContain('session-plan')

@@ -163,6 +163,7 @@ export class LegacyVerification {
   constructor(private readonly deps: LegacyVerificationDeps) {}
 
   async openVerification(input: {
+    candidate?: Pick<CandidateFile, 'candidateVersion' | 'candidateSha256'>
     reqId: string
     requirement: Requirement
     analysis: RequirementAnalysis
@@ -180,9 +181,25 @@ export class LegacyVerification {
         }
       }
   > {
+    if (input.candidate) {
+      const latest = this.deps.repo.latestCodeCandidate(input.reqId, input.plan.planVersion)
+      if (
+        !latest ||
+        latest.requirementVersion !== input.plan.requirementVersion ||
+        latest.candidateVersion !== input.candidate.candidateVersion ||
+        latest.candidateSha256 !== input.candidate.candidateSha256
+      ) {
+        const detail = '独立测试候选缺失或版本、摘要不匹配，不能建立验证会话'
+        return {
+          ok: false,
+          result: { state: 'block', detail, blocking: [detail], verification: null },
+        }
+      }
+    }
     const dir = verificationPlanDir(this.deps.config, input.reqId, input.plan.planVersion)
     mkdirSync(dir, { recursive: true })
     const candidateVersion =
+      input.candidate?.candidateVersion ??
       latestCandidateVersion(this.deps.repo, input.reqId, input.plan.planVersion) + 1
     let session: AgentSession
     try {
