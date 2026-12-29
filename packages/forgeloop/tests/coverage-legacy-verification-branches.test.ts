@@ -1324,6 +1324,40 @@ describe('verification context budget', () => {
     state.controls = validControls()
   })
 
+  it('corrects JSON and missing evidence in the same session without replaying the requirement', async () => {
+    const requirement = '仅在首次终审提供的材料'.repeat(15_000)
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: '{' },
+      { status: 'completed', text: businessReview({ acceptance: [] }) },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify(undefined, requirement)
+    expect(outcome.state).toBe('pass')
+    expect(sentSessionIds).toEqual(Array(4).fill('session-verify'))
+    expect(prompts[1]).toContain(requirement)
+    for (const prompt of prompts.slice(2)) {
+      expect(prompt).not.toContain('仅在首次终审提供的材料')
+      expect(prompt).toContain('c'.repeat(64))
+      expect(prompt.length).toBeLessThanOrEqual(320_000)
+    }
+  })
+
+  it('refuses oversized correction feedback before sending another model turn', async () => {
+    responses = [
+      { status: 'completed', text: '' },
+      { status: 'completed', text: JSON.stringify({ verdict: '坏'.repeat(320_000) }) },
+      { status: 'completed', text: businessReview() },
+    ]
+    const outcome = await verify()
+    expect(outcome).toMatchObject({ state: 'block', repairRecommended: false })
+    expect(outcome.detail).toContain('上下文预算')
+    expect(sentSessionIds).toEqual(['session-verify', 'session-verify'])
+    expect(openedRequests).toHaveLength(0)
+    expect(failureRounds).toHaveLength(1)
+    expect(businessReviews).toHaveLength(0)
+  })
+
   it('blocks without sending a business review that exceeds the context budget', async () => {
     responses = [{ status: 'completed', text: '' }]
     const outcome = await verify(
