@@ -128,6 +128,7 @@ export function sanitizedToolActivity(reason: string): string {
  * 提示词与模型输出带进上传工件。
  */
 export function safeDiagnostic(reason: string): string {
+  if (reason.includes('业务终审上下文超限')) return '业务终审上下文超限（context_overflow）'
   const selfCheck =
     /已尝试多次仍未通过自验，(末轮(?:研发回合未完成|未产生改动|读取工作区状态失败|候选改动为空|自验无退出码|自验退出码 -?[0-9]{1,10}))；现场保留，等待自动重试$/u.exec(
       reason,

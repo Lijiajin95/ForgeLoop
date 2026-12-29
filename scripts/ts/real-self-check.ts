@@ -1,7 +1,16 @@
 import { execFileSync } from 'node:child_process'
 
+export const SELF_CHECK_CONFIG = {
+  engineeringFacts: [
+    '插件源码位于 packages/forgeloop/src/，行为测试位于 packages/forgeloop/tests/，使用 TypeScript 与 Vitest。',
+    '按需求指定的命令，在项目根目录运行。每个任务的 test_command 均为 ["node","scripts/m1-check.mjs"]。',
+    '验收入口会自动选取变更的测试。保留工程门禁、脚本和依赖配置，只修改需求允许的文件。',
+  ],
+  formalTestTimeoutSeconds: 1200,
+}
+
 export const REAL_SELF_CHECK_SCRIPT = `#!/usr/bin/env node
-import { selfCheckTargets } from './ts/real-self-scope.ts'
+import { requireSelfCommitHook, selfCheckTargets } from './ts/real-self-scope.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -53,10 +62,12 @@ try {
     cwd: join(cwd, 'packages', 'forgeloop'),
     stdio: 'inherit',
   })
+  if (process.argv.includes('--prepare-commit')) requireSelfCommitHook(cwd)
   if (process.argv.includes('--commit')) {
     execFileSync(process.execPath, ['scripts/ts/check-repo.ts', '--fast'], { cwd, stdio: 'inherit' })
   }
 } catch (error) {
+  console.error('[m1-check] ' + (error instanceof Error ? error.message : String(error)))
   code = error && typeof error.status === 'number' && error.status > 0 ? error.status : 1
 } finally {
   if (created) {
