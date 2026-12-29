@@ -88,7 +88,7 @@ import { SessionRouting } from './session-routing.js'
 import { VerificationCheckRegistry, type VerificationCheckOutcome } from './verification-checks.js'
 import { OpsRuntime } from './ops.js'
 import { applyDiffFile } from './diff-apply.js'
-import { buildStatusBoard, type StatusBoardView } from './board.js'
+import { buildStatusBoard, planCommit, readTaskPlan, type StatusBoardView } from './board.js'
 import { pendingClarificationsOf, type PendingClarification } from './clarification-view.js'
 import { clarificationAnswerContext } from './clarification-answer.js'
 import { parseReviewDraft, REVIEW_PROMPT_VERSION } from '../domain/review.js'
@@ -1666,8 +1666,8 @@ ${answer}`
     const requirement = this.repo.getRequirement(reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${reqId}`)
     const view = asRecord(this.requirementView(requirement)) ?? {}
-    const committedSha = this.repo.latestCommit(reqId)?.candidateSha256 ?? ''
-    const plan = this.repo.latestTaskPlan(reqId)
+    const plan = readTaskPlan(this.repo, requirement)
+    const committedSha = planCommit(this.repo, plan)?.candidateSha256 ?? ''
     const artifacts = plan ? this.repo.taskArtifacts(reqId, plan.planVersion) : []
     const runs = plan ? this.repo.taskRuns(reqId, plan.planVersion) : []
     const delivered = new Set(artifacts.map((artifact) => artifact.taskId))
@@ -1677,7 +1677,11 @@ ${answer}`
       admissions: this.repo
         .admissionsFor(reqId)
         .filter((record) => record.requirementVersion === requirement.versions.length),
-      commits: this.repo.commitsFor(reqId),
+      commits: this.repo
+        .commitsFor(reqId)
+        .filter((record) =>
+          plan ? record.planVersion === plan.planVersion : requirement.versions.length === 1,
+        ),
     })
     const detail = {
       ...view,
@@ -1726,23 +1730,23 @@ ${answer}`
   showPlan(reqId: string, planVersion?: number): OperationResult {
     const requirement = this.repo.getRequirement(reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${reqId}`)
-    const plan =
-      planVersion === undefined
-        ? this.repo.latestTaskPlan(reqId)
-        : this.repo.taskPlan(reqId, planVersion)
+    const plan = readTaskPlan(this.repo, requirement, planVersion)
     if (!plan) return fail('plan_missing', `需求 ${reqId} 没有对应任务包`)
     const approval = this.repo.planApproval(reqId, plan.planVersion)
     return ok(`需求 ${reqId} 任务包 v${plan.planVersion}`, {
       plan,
       authorization: authorizePlan(plan, approval),
-      analysis: this.repo.latestAnalysis(reqId),
+      analysis:
+        this.repo
+          .analyses(reqId)
+          .findLast((entry) => entry.requirementVersion === plan.requirementVersion) ?? null,
     })
   }
 
   evidence(reqId: string): OperationResult {
     const requirement = this.repo.getRequirement(reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${reqId}`)
-    const plan = this.repo.latestTaskPlan(reqId)
+    const plan = readTaskPlan(this.repo, requirement)
     if (!plan) return fail('plan_missing', `需求 ${reqId} 没有任务包`)
     const artifacts = this.repo.taskArtifacts(reqId, plan.planVersion)
     const evidence = plan.tasks.map((task) => ({

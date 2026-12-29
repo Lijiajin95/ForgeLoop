@@ -16,7 +16,6 @@ import {
   withPromptRequirementSource,
 } from './spec-fixture.js'
 import { runFormalTest } from '../src/runtime/formal-test.js'
-import { registerSmokeControl } from './control-fixture.js'
 import { parseJsonRecord, requireValue, stringFieldOf } from './support/runtime.js'
 import { asyncResult } from './support/runtime.js'
 
@@ -315,29 +314,6 @@ function fakeRunner(): AgentLike {
         return {
           sessionId: `session-fake-${request.role}`,
           async send(turn) {
-            // 测试会话在产物交付后通过工具逐条执行方案命令，程序按退出码判定。
-            if (request.role === 'verify' && turn.prompt.includes('你必须使用工具')) {
-              const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
-              const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
-                requireValue(match[1]).trim(),
-              )
-              for (const label of labels) {
-                const outcome = await runtime.runVerificationCheck(reqId, label)
-                if (!outcome.ok) throw new Error(outcome.text)
-              }
-              await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
-              return result(
-                {
-                  role: request.role,
-                  cwd: request.cwd,
-                  prompt: turn.prompt,
-                  permission: request.permission,
-                  timeoutMs: turn.timeoutMs,
-                  transcriptPath: turn.transcriptPath,
-                },
-                JSON.stringify({ executed: labels, summary: 'executed' }),
-              )
-            }
             return await run({
               ...request,
               prompt: turn.prompt,

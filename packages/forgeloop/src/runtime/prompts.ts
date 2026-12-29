@@ -7,7 +7,7 @@ import type { MonitorSnapshot } from './monitor.js'
 import { MalformedError } from '../domain/errors.js'
 import { inputKindOf, parseJsonLoose } from '../domain/requirement.js'
 import { hasStructuredSpec } from '../domain/spec.js'
-import { VERIFICATION_CHECK_TOOL, VERIFICATION_MATERIAL_TOOL } from './verification-checks.js'
+import { VERIFICATION_MATERIAL_TOOL } from './verification-checks.js'
 import { BUSINESS_CONTEXT_DOC } from '../domain/analysis.js'
 import type { ClarificationAnswer, ClarificationQuestion } from '../domain/analysis.js'
 import { ACCEPTANCE_EVIDENCE_CONTRACT, ATTRIBUTION_CONTRACT } from './attribution.js'
@@ -1158,10 +1158,7 @@ export function verificationExecutionPrompt(input: {
   readonly attemptId?: string
   readonly previousIssues?: readonly string[]
 }): string {
-  const labels = input.plan.scenarios.flatMap((scenario) =>
-    (scenario.checks ?? []).map((check) => check.label),
-  )
-  return `你是 ForgeLoop 的测试 Agent。研发产物已交付并固定在独立候选工作区。你必须使用工具 ${VERIFICATION_CHECK_TOOL} 逐条执行下面的测试方案；工具只在固定候选上执行方案里的 argv，并返回真实退出码与输出。
+  return `你是 ForgeLoop 的测试 Agent。候选已经固定。现在只准备测试材料，不得执行命令。材料准备结束后，运行时会冻结材料并按方案顺序执行全部登记命令，记录退出码与日志。
 
 需求身份：${input.reqId}
 测试会话：${input.sessionId ?? '（未知）'}
@@ -1175,17 +1172,14 @@ ${
     ? `\n同一候选上一次未通过的具体原因（必须逐条处理；测试材料问题就修正材料，实现问题就如实报告）：\n${input.previousIssues.map((issue) => `- ${issue}`).join('\n')}\n`
     : ''
 }
-执行要求：
-- **执行顺序固定**：先准备全部测试脚本与输入，再执行任何命令。第一条命令执行后不得再改 \`verification/\` 下的脚本或输入；否则同一次测试会因材料版本不一致而失效。
-- 需要验证脚本时，先用 ${VERIFICATION_MATERIAL_TOOL} 写到 \`verification/\` 下（例如 \`verification/check_doc.js\`，参数含 req_id、session_id、attempt_id、path、content），把本轮要用的脚本和输入一次性写完；不能用普通文件工具，也不能写候选源码。
-- 方案中的错误对照（\`expect_failure: true\`）必须真实返回非零；正向检查必须真实返回 0。两种检查都通过工具执行，不能用文字或静态阅读代替。
-- 对方案中的每个 label 各调用一次 ${VERIFICATION_CHECK_TOOL}，参数 req_id 为 "${input.reqId}"、session_id 为 "${input.sessionId ?? ''}"、attempt_id 为 "${input.attemptId ?? ''}"、label 为对应标签；不得跳过、合并、改写命令或临时新增命令。
-- 共 ${labels.length} 条命令：${labels.join('、')}。全部执行完再给出结论；工具报错时不要伪造输出，如实说明并以工具返回为准。
+材料要求：
+- 仅使用 ${VERIFICATION_MATERIAL_TOOL} 把方案引用的脚本与输入写到 \`verification/\` 下，参数含 req_id、session_id、attempt_id、path、content。一次备齐所有材料，执行开始后不能再修改。
+- 保留每条正向检查与错误对照。使用敏感性对照的旧方案必须保留登记的对照材料。不要改写命令、添加新命令或自行判定通过。
 - 验证脚本必须与候选工程一致：工程 \`package.json\` 有 \`"type": "module"\` 时用 ESM（\`import\`，或改用 \`.cjs\`）；不要在被当作 ESM 的 \`.js\` 里用 \`require\`，否则脚本自身就会报错、白跑一轮。
 - 候选工作区是已提交的固定快照，\`git status\` 应当干净；核对改动范围时使用 \`git show --stat HEAD\` 或与基线提交比较，不能期待未提交改动。
 - 不要修改任何候选文件，不要调用上述测试工具以外的工具。
 - ${ACCEPTANCE_EVIDENCE_CONTRACT.split('\n')[0]}（见下）\n\n${ACCEPTANCE_EVIDENCE_CONTRACT}
-- 完成后只输出一个 JSON 对象：{"executed": ["按实际执行顺序列出 label"], "summary": "一句话说明执行结果"}
+- 完成后只输出一个 JSON 对象：{"summary": "说明已准备的材料和仍缺少的输入"}
 - 只输出 JSON。`
 }
 

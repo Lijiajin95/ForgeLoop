@@ -28,10 +28,6 @@ import {
   decideVerificationOutcome,
 } from '../domain/verification-outcome.js'
 import {
-  describeVerificationToolActivity,
-  summarizeVerificationToolCalls,
-} from '../domain/verification-tool-activity.js'
-import {
   parseBusinessReview,
   validateBusinessReview,
   type BusinessReview,
@@ -43,7 +39,6 @@ import { asRecord, parseJsonObject } from '../domain/json.js'
 import { FAILURE_BUSINESS_REVIEW, FAILURE_VERIFICATION } from '../domain/counting.js'
 import type { Repository, VerificationRecord } from '../records/repository.js'
 import { VerificationAgent } from '../agents/verification-agent.js'
-import type { VerificationSession } from '../agents/verification-agent.js'
 import type { AgentOpenRequest, AgentRunResult, AgentSession } from './agent-runner.js'
 import type { CandidateFile } from './integration.js'
 import {
@@ -58,7 +53,6 @@ import {
 } from './verification-session.js'
 import { verificationPreparationPrompt } from './verification-preparation-prompt.js'
 import {
-  VERIFICATION_CHECK_TOOL,
   VERIFICATION_EVIDENCE_TOOL,
   VerificationCheckRegistry,
   verificationMaterialsDigest,
@@ -156,7 +150,6 @@ type LegacyExecutionOutcome =
       readonly controlOutcome: NonNullable<
         Awaited<ReturnType<VerificationCheckRegistry['executeControls']>>
       >
-      readonly toolActivity: string
       readonly agentNote: string
     }
   | {
@@ -170,6 +163,7 @@ export class LegacyVerification {
   constructor(private readonly deps: LegacyVerificationDeps) {}
 
   async openVerification(input: {
+    candidate?: Pick<CandidateFile, 'candidateVersion' | 'candidateSha256'>
     reqId: string
     requirement: Requirement
     analysis: RequirementAnalysis
@@ -187,9 +181,25 @@ export class LegacyVerification {
         }
       }
   > {
+    if (input.candidate) {
+      const latest = this.deps.repo.latestCodeCandidate(input.reqId, input.plan.planVersion)
+      if (
+        !latest ||
+        latest.requirementVersion !== input.plan.requirementVersion ||
+        latest.candidateVersion !== input.candidate.candidateVersion ||
+        latest.candidateSha256 !== input.candidate.candidateSha256
+      ) {
+        const detail = '独立测试候选缺失或版本、摘要不匹配，不能建立验证会话'
+        return {
+          ok: false,
+          result: { state: 'block', detail, blocking: [detail], verification: null },
+        }
+      }
+    }
     const dir = verificationPlanDir(this.deps.config, input.reqId, input.plan.planVersion)
     mkdirSync(dir, { recursive: true })
     const candidateVersion =
+      input.candidate?.candidateVersion ??
       latestCandidateVersion(this.deps.repo, input.reqId, input.plan.planVersion) + 1
     let session: AgentSession
     try {
@@ -992,6 +1002,18 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     return Promise.resolve({ ok: true, verification, failureKind: '', repairRecommended: false })
   }
 
+  private hasExecutionEvidence(dir: string): boolean {
+    if (existsSync(join(dir, 'verification-execution.jsonl'))) return true
+    const report = join(dir, 'verification.json')
+    if (!existsSync(report)) return false
+    try {
+      const commands = parseJsonObject(readFileSync(report, 'utf8'))['commands']
+      return !Array.isArray(commands) || commands.length > 0
+    } catch {
+      return true
+    }
+  }
+
   private recordVerificationPlanChange(input: {
     dir: string
     attempt: { number: number }
@@ -1014,7 +1036,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       failureKind: 'test_error',
     })
     if (!existsSync(previousPath)) {
-      if (!existsSync(join(previousDir, 'verification-execution.jsonl'))) return null
+      if (!this.hasExecutionEvidence(previousDir)) return null
       return block(
         '上一轮验证计划缺失，无法确认本次变更是否保留必要业务断言与覆盖；补证：恢复上一轮 verification-plan.json 后重试，或重新开始新的验证尝试',
       )
@@ -1292,62 +1314,19 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     return evidence
   }
 
-  private async ensureCommandsExecuted(input: {
-    sessionId: string
-    attemptId: string
-    reqId: string
-    dir: string
-    plan: VerificationPlan
-    token: string
-    session: VerificationSession
-    signal: AbortSignal
-    events: readonly Record<string, unknown>[]
-  }): Promise<{ ok: true } | { ok: false; detail: string }> {
-    const planned = input.plan.scenarios.flatMap((scenario) => scenario.checks ?? [])
-    const before = this.deps.checks.snapshot(input.reqId, input.token)
-    const executed = new Set((before?.runs ?? []).map((item) => item.label))
-    const activity = describeVerificationToolActivity(
-      summarizeVerificationToolCalls(input.events, VERIFICATION_CHECK_TOOL),
-      [...executed],
-      VERIFICATION_CHECK_TOOL,
-    )
-    const missing = planned
-      .filter((check) => !executed.has(check.label))
-      .map((check) => check.label)
-    if (missing.length === 0) return { ok: true }
-    const retry = await input.session.send({
-      prompt: [
-        '你还没有用测试工具执行下列命令，因此不能给出结论：',
-        `逐条调用 ${VERIFICATION_CHECK_TOOL}，每次使用下列一组完整参数：`,
-        ...missing.map((label) =>
-          JSON.stringify({
-            req_id: input.reqId,
-            session_id: input.sessionId,
-            attempt_id: input.attemptId,
-            label,
-          }),
-        ),
-        ...(before?.rejections ? [`本轮工具拒绝：${before.rejections.join('、')}`] : []),
-        `本轮工具活动：${activity}`,
-        '',
-        '请逐条调用测试工具执行它们（不要新写命令、不要只描述结果），执行完再给出结论。',
-      ].join('\n'),
-      timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-      transcriptPath: join(input.dir, 'verification-execution-retry.jsonl'),
-      signal: input.signal,
-    })
-    if (retry.status !== 'completed') {
-      return { ok: false, detail: `测试命令补充执行未完成：${retry.reason}；${activity}` }
-    }
-    return { ok: true }
-  }
-
   private preJudgeBlock(
     snapshot: VerificationCheckSnapshot,
     plan: VerificationPlan,
-    toolActivity: string,
     agentNote: string,
   ): { state: 'block'; detail: string; blocking: string[] } | null {
+    if (snapshot.runs.some((run) => run.aborted)) {
+      return {
+        state: 'block',
+        detail: '独立测试命令被停止；测试工作区可丢弃，可重新验证',
+        blocking: ['独立测试命令被停止'],
+      }
+    }
+    if (snapshot.integrityIssues.length > 0) return null
     const byLabel = new Map(snapshot.runs.map((run) => [run.label, run]))
     const missing = plan.scenarios
       .flatMap((scenario) => scenario.checks ?? [])
@@ -1355,16 +1334,9 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       .map((check) => check.label)
     if (missing.length > 0) {
       const refused = snapshot.rejections ? `本轮工具拒绝：${snapshot.rejections.join('、')}；` : ''
-      const note = agentNote === '' ? '' : `；测试 Agent 结论：${agentNote}`
-      const detail = `${refused}测试 Agent 没有通过工具执行方案中的命令：${missing.join('、')}；${toolActivity}${note}`
+      const note = agentNote === '' ? '' : `；材料准备说明：${agentNote}`
+      const detail = `${refused}验证计划缺少命令执行记录：${missing.join('、')}${note}`
       return { state: 'block', detail, blocking: [detail] }
-    }
-    if (snapshot.runs.some((run) => run.aborted)) {
-      return {
-        state: 'block',
-        detail: '独立测试命令被停止；测试工作区可丢弃，可重新验证',
-        blocking: ['独立测试命令被停止'],
-      }
     }
     return null
   }
@@ -1604,12 +1576,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
     const { snapshot, controlOutcome } = executed
     const recorded = snapshot
-    const preJudge = this.preJudgeBlock(
-      recorded,
-      verificationPlan,
-      executed.toolActivity,
-      executed.agentNote,
-    )
+    const preJudge = this.preJudgeBlock(recorded, verificationPlan, executed.agentNote)
     if (preJudge) {
       return this.recordBlockedAttempt({
         reqId: input.reqId,
@@ -1759,6 +1726,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
   }): Promise<LegacyExecutionOutcome> {
     const { request, workspace, dir, plan, session, attempt, workspaceHead } = context
     const handle = this.deps.checks.activate({
+      execution: 'runtime',
       reqId: request.reqId,
       candidateSha256: request.candidate.candidateSha256,
       workspace,
@@ -1772,57 +1740,43 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     })
     let snapshot: VerificationCheckSnapshot | null
     let controlOutcome: Awaited<ReturnType<VerificationCheckRegistry['executeControls']>>
-    const activityEvents: Record<string, unknown>[] = []
     let agentNote = ''
     const executionStarted = Date.now()
     try {
-      const run = await session.session.send({
-        prompt: verificationExecutionPrompt({
-          reqId: request.reqId,
-          candidateSha256: request.candidate.candidateSha256,
-          plan,
-          sessionId: session.sessionId,
-          attemptId: attempt.id,
-          previousIssues: this.previousVerificationIssues(
-            request.reqId,
-            request.plan,
-            request.candidate,
-          ),
-        }),
-        timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-        transcriptPath: join(dir, 'verification-execution.jsonl'),
-        signal: request.signal,
-        onActivity: (events) => activityEvents.push(...events),
-      })
-      agentNote = agentNoteOf(run.text)
-      if (run.status !== 'completed') {
-        const detail = `测试执行未取得结论：${run.reason}`
-        return {
-          ok: false,
-          detail,
-          failureKind: failureKindOf(detail),
-          runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
+      const commands = plan.scenarios.flatMap((scenario) => scenario.checks ?? [])
+      const needsMaterials =
+        !commands.some((check) => check.expectFailure) ||
+        commands.some((check) => check.argv.some((arg) => arg.includes(VERIFICATION_MATERIAL_DIR)))
+      if (needsMaterials && !request.signal.aborted) {
+        const run = await session.session.send({
+          prompt: verificationExecutionPrompt({
+            reqId: request.reqId,
+            candidateSha256: request.candidate.candidateSha256,
+            plan,
+            sessionId: session.sessionId,
+            attemptId: attempt.id,
+            previousIssues: this.previousVerificationIssues(
+              request.reqId,
+              request.plan,
+              request.candidate,
+            ),
+          }),
+          timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
+          transcriptPath: join(dir, 'verification-execution.jsonl'),
+          signal: request.signal,
+        })
+        agentNote = agentNoteOf(run.text)
+        if (run.status !== 'completed') {
+          const detail = `测试执行未取得结论：${run.reason}`
+          return {
+            ok: false,
+            detail,
+            failureKind: failureKindOf(detail),
+            runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
+          }
         }
       }
-      const executedRetry = await this.ensureCommandsExecuted({
-        sessionId: session.sessionId,
-        attemptId: attempt.id,
-        reqId: request.reqId,
-        dir,
-        plan,
-        token: handle.token,
-        session: session.session,
-        signal: request.signal,
-        events: activityEvents,
-      })
-      if (!executedRetry.ok) {
-        return {
-          ok: false,
-          detail: executedRetry.detail,
-          failureKind: failureKindOf(executedRetry.detail),
-          runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
-        }
-      }
+      await this.deps.checks.executePlan(request.reqId, handle.token)
       const controlsResult = await this.runSensitivityControls({
         reqId: request.reqId,
         workspace,
@@ -1874,11 +1828,6 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       snapshot,
       controlOutcome,
       agentNote,
-      toolActivity: describeVerificationToolActivity(
-        summarizeVerificationToolCalls(activityEvents, VERIFICATION_CHECK_TOOL),
-        snapshot.runs.map((run) => run.label),
-        VERIFICATION_CHECK_TOOL,
-      ),
     }
   }
 }

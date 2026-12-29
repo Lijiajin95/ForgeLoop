@@ -135,7 +135,6 @@ interface LegacyOptions {
       }
     | undefined
   phase?: { status: 'aborted' | 'timeout' | 'error'; reason: string }
-  skipCommands?: boolean
   formalTestTimeoutSeconds?: number
   signal?: AbortSignal
   diffPath?: string
@@ -318,73 +317,67 @@ async function makeLegacy(options: LegacyOptions = {}): Promise<LegacyFixture> {
       asyncResult(() => {
         closes += 1
       }),
-    send: async (turn: { prompt: string; transcriptPath: string }) => {
-      sent.push(turn.prompt)
-      if (turn.prompt.includes('做业务验收')) {
-        const business = options.business ?? { status: requireValue('completed') }
-        const reply = businessReplyOf(business)
-        return {
-          status: reply.status,
-          text: reply.text,
-          sessionId: 'session-legacy-verify',
-          reason: reply.reason,
-          transcriptPath: turn.transcriptPath,
-          durationMs: 1,
-          toolCalls: [],
-        }
-      }
-      if (options.phase) {
-        return {
-          status: options.phase.status,
-          text: '',
-          sessionId: 'session-legacy-verify',
-          reason: options.phase.reason,
-          transcriptPath: turn.transcriptPath,
-          durationMs: 1,
-          toolCalls: [],
-        }
-      }
-      if (options.controls === 'valid') {
-        mkdirSync(join(workspace, 'verification', 'controls'), { recursive: true })
-        writeFileSync(
-          join(workspace, 'verification', 'controls.json'),
-          JSON.stringify({
-            controls: [
-              {
-                label: 'ok',
-                patch: 'verification/controls/fault.patch',
-                expected_failure_output: CONTROL_FAILURE,
-              },
-            ],
-          }),
-          'utf8',
-        )
-        writeFileSync(
-          join(workspace, 'verification', 'controls', 'fault.patch'),
-          CONTROL_PATCH,
-          'utf8',
-        )
-      } else if (options.controls === 'malformed') {
-        mkdirSync(join(workspace, 'verification'), { recursive: true })
-        writeFileSync(join(workspace, 'verification', 'controls.json'), '{not json', 'utf8')
-      }
-      if (options.skipCommands !== true) {
-        for (const scenario of plan.scenarios) {
-          for (const check of scenario.checks ?? []) {
-            await checks.run(LEGACY_REQ, check.label)
+    send: (turn: { prompt: string; transcriptPath: string }) =>
+      asyncResult(() => {
+        sent.push(turn.prompt)
+        if (turn.prompt.includes('做业务验收')) {
+          const business = options.business ?? { status: requireValue('completed') }
+          const reply = businessReplyOf(business)
+          return {
+            status: reply.status,
+            text: reply.text,
+            sessionId: 'session-legacy-verify',
+            reason: reply.reason,
+            transcriptPath: turn.transcriptPath,
+            durationMs: 1,
+            toolCalls: [],
           }
         }
-      }
-      return {
-        status: 'completed',
-        text: '',
-        sessionId: 'session-legacy-verify',
-        reason: '',
-        transcriptPath: turn.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
-      }
-    },
+        if (options.phase) {
+          return {
+            status: options.phase.status,
+            text: '',
+            sessionId: 'session-legacy-verify',
+            reason: options.phase.reason,
+            transcriptPath: turn.transcriptPath,
+            durationMs: 1,
+            toolCalls: [],
+          }
+        }
+        if (options.controls === 'valid') {
+          mkdirSync(join(workspace, 'verification', 'controls'), { recursive: true })
+          writeFileSync(
+            join(workspace, 'verification', 'controls.json'),
+            JSON.stringify({
+              controls: [
+                {
+                  label: 'ok',
+                  patch: 'verification/controls/fault.patch',
+                  expected_failure_output: CONTROL_FAILURE,
+                },
+              ],
+            }),
+            'utf8',
+          )
+          writeFileSync(
+            join(workspace, 'verification', 'controls', 'fault.patch'),
+            CONTROL_PATCH,
+            'utf8',
+          )
+        } else if (options.controls === 'malformed') {
+          mkdirSync(join(workspace, 'verification'), { recursive: true })
+          writeFileSync(join(workspace, 'verification', 'controls.json'), '{not json', 'utf8')
+        }
+        return {
+          status: 'completed',
+          text: '',
+          sessionId: 'session-legacy-verify',
+          reason: '',
+          transcriptPath: turn.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        }
+      }),
   }
 
   const repo = {
@@ -665,14 +658,18 @@ describe('LegacyVerification candidate fixing and execution', () => {
     expect(built.failureRounds).toHaveLength(1)
   })
 
-  it('blocks when the agent skipped a planned command instead of inventing output', async () => {
-    const built = await makeLegacyFixture({ skipCommands: true })
+  it('executes the plan without model dispatch and blocks missing sensitivity evidence', async () => {
+    const built = await makeLegacyFixture({})
     const outcome = await built.verify()
     expect(outcome.state).toBe('block')
-    expect(outcome.detail).toBe('测试 Agent 没有通过工具执行方案中的命令：ok；本轮没有调用任何工具')
+    expect(outcome.detail).toContain('没有任何必过场景提供敏感性对照')
+    expect(
+      parseJsonRecord(requireValue(outcome.verification).reportJson)['commands'],
+    ).toMatchObject([{ label: 'ok', exitCode: 0 }])
     expect(outcome.verification?.failureKind).toBe('test_error')
     expect(built.verifications).toHaveLength(1)
-    expect(built.failureRounds).toHaveLength(1)
+    expect(outcome.repairRecommended).toBe(false)
+    expect(built.failureRounds).toHaveLength(0)
   })
 
   it('blocks a stopped validation command before any business verdict', async () => {

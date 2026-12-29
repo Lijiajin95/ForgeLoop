@@ -48,6 +48,10 @@ export interface TaskPlan {
   readonly createdAt: string
 }
 
+export function planForRevision(plan: TaskPlan | null | undefined, version: number) {
+  return plan?.requirementVersion === version ? plan : null
+}
+
 function requireNonEmpty(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) {
     throw new RuleViolationError(`任务包字段 ${field} 必须是非空字符串`)

@@ -1,4 +1,5 @@
 import type { Repository } from '../records/repository.js'
+import { planForRevision, type TaskPlan } from '../domain/task-plan.js'
 import type { ClarificationAnswer, ClarificationQuestion } from '../domain/analysis.js'
 import {
   classifySpecChange,
@@ -103,6 +104,9 @@ export function requirementDetailExtras(
 ): RequirementDetailExtras {
   const analyses = repository.analyses(reqId)
   const requirement = repository.getRequirement(reqId)
+  const version = requirement?.versions.length ?? 0
+  const plan = planForRevision(repository.latestTaskPlan(reqId), version)
+  const delivery = repository.installableDeliveryStore.latest(reqId)
   const latest = analyses.at(-1) ?? null
   const previous = analyses.length > 1 ? (analyses.at(-2) ?? null) : null
   const analysisAttempts = repository.analysisAttempts(reqId)
@@ -115,10 +119,8 @@ export function requirementDetailExtras(
     },
     specChanges: specChanges(previous, latest),
     changeImpact: classifySpecChange(previous, latest),
-    traceability: latest
-      ? specTraceability(analysisSpecOf(latest), repository.latestTaskPlan(reqId)?.tasks ?? [])
-      : [],
-    verificationTraceability: verificationTraceabilityOf(repository, reqId, latest),
+    traceability: latest ? specTraceability(analysisSpecOf(latest), plan?.tasks ?? []) : [],
+    verificationTraceability: verificationTraceabilityOf(repository, reqId, latest, plan),
     reviews: repository.reviews(reqId),
     assumptionResults: repository.assumptionResults(reqId),
     changeImpactHistory: repository.requirementHistoryStore.changeImpacts(reqId),
@@ -128,7 +130,7 @@ export function requirementDetailExtras(
     businessContext: repository.businessContextChanges(reqId),
     analysisInvalidations: repository.analysisInvalidations(reqId),
     documents: repository.documentsOf(reqId),
-    installableDelivery: repository.installableDeliveryStore.latest(reqId),
+    installableDelivery: delivery?.requirementVersion === version ? delivery : null,
     analysisActivity: analysisAttempts.slice(-STAGE_ACTIVITY_LIMIT).map((attempt) => ({
       requirementVersion: attempt.requirementVersion,
       attempt: attempt.attempt,
@@ -179,9 +181,9 @@ function verificationTraceabilityOf(
   repository: Repository,
   reqId: string,
   analysis: ReturnType<Repository['latestAnalysis']>,
+  plan: TaskPlan | null,
 ): readonly AcceptanceEvidenceRow[] {
   if (!analysis) return []
-  const plan = repository.latestTaskPlan(reqId)
   if (!plan) return []
   const review = repository.planReview(reqId, plan.planVersion)
   if (!review) return []
