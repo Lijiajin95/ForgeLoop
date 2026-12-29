@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { safeDiagnostic } from '../../../scripts/ts/real-self-evidence.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
 import {
   DELIVERED_TASK_STATES,
   planRequirementVersion,
+  describeSnapshot,
   readSnapshot,
   taskRunCounts,
 } from '../../../scripts/ts/real-self-snapshot.ts'
@@ -73,7 +75,9 @@ function snapshotDb(): { dir: string; path: string; db: DatabaseSync } {
   db.exec(`
     CREATE TABLE requirements (req_id TEXT, status TEXT, blocked_reason TEXT);
     CREATE TABLE requirement_analyses (req_id TEXT);
-    CREATE TABLE requirement_admissions (req_id TEXT, decision TEXT, created_at TEXT);
+    CREATE TABLE requirement_admissions (req_id TEXT, requirement_version INTEGER, decision TEXT, created_at TEXT);
+    CREATE TABLE service_requests (req_id TEXT, plan_version INTEGER, action TEXT, state TEXT, detail TEXT, created_at TEXT, resolved_at TEXT);
+    CREATE TABLE actions (task_id TEXT, state TEXT);
     CREATE TABLE requirement_task_plans (req_id TEXT, plan_version INTEGER, plan TEXT);
     CREATE TABLE requirement_task_runs (req_id TEXT, plan_version INTEGER, state TEXT);
     CREATE TABLE requirement_versions (req_id TEXT, version INTEGER);
@@ -219,6 +223,9 @@ function seedVersions(
     'build_failed',
     '旧候选失败',
     '2026-12-28T08:47:00.000Z',
+  )
+  db.exec(
+    "ALTER TABLE requirement_verification_attempts ADD COLUMN verified_at TEXT DEFAULT '2026-12-28T09:09:11.629Z'",
   )
   return { verification4, review4 }
 }
@@ -394,5 +401,65 @@ it('does not surface a pass when the verification report digest or file is missi
     expect(snapshot.review).toBeUndefined()
   } finally {
     missingFile.db.close()
+  }
+})
+
+it('only shows admission for the current revision even before a new plan exists', () => {
+  const { dir, path, db } = snapshotDb()
+  try {
+    seedVersions(db, dir, {})
+    const admit = db.prepare('INSERT INTO requirement_admissions VALUES (?, ?, ?, ?)')
+    admit.run(REQ, 1, 'admit', '2026-12-28T09:00:00Z')
+    expect(readSnapshot(path, REQ).admission?.['decision']).toBe('admit')
+    db.prepare('INSERT INTO requirement_versions VALUES (?,2)').run(REQ)
+    expect(readSnapshot(path, REQ).admission).toBeUndefined()
+    admit.run(REQ, 2, 'deny', '2026-12-28T09:02:00Z')
+    admit.run(REQ, 1, 'admit', '2026-12-28T09:03:00Z')
+    expect(readSnapshot(path, REQ).admission?.['decision']).toBe('deny')
+    expect(readSnapshot(path, REQ).review).toBeUndefined()
+  } finally {
+    db.close()
+  }
+})
+
+it('ends the wait only for a settled review overflow on the current verified candidate', () => {
+  const { dir, path, db } = snapshotDb()
+  try {
+    seedVersions(db, dir, {})
+    const log = () => readSnapshot(path, REQ)
+    const fail = '业务验收未取得结论：400 context_length_exceeded private-input'
+    const add = db.prepare('INSERT INTO service_requests VALUES (?,?,?,?,?,?,?)')
+    const created = '2026-12-28T08:57:40.191Z'
+    const ended = '2026-12-28T09:09:24.797Z'
+    add.run(REQ, 1, 'advance', 'failed', fail, created, ended)
+    expect(log().reviewExhausted).toBe(false)
+    db.prepare('DELETE FROM requirement_business_reviews WHERE candidate_sha256=?').run(CANDIDATE_4)
+    const stalled = log()
+    expect(stalled.reviewExhausted).toBe(true)
+    expect(describeSnapshot(stalled)).toContain('context_overflow')
+    expect(describeSnapshot(stalled)).not.toContain('private-input')
+    expect(safeDiagnostic('执行失败：业务终审上下文超限 private-input')).toBe(
+      '业务终审上下文超限（context_overflow）',
+    )
+    db.prepare("INSERT INTO actions VALUES (?,'started')").run(REQ)
+    expect(log().reviewExhausted).toBe(false)
+    db.prepare("UPDATE actions SET state='failed'").run()
+    add.run(REQ, 1, 'advance', 'pending', '', ended, '')
+    expect(log().reviewExhausted).toBe(false)
+    db.exec("DELETE FROM service_requests WHERE state='pending'")
+    const change = db.prepare('UPDATE service_requests SET plan_version=?, detail=?, resolved_at=?')
+    change.run(1, fail, created)
+    expect(log().reviewExhausted).toBe(false)
+    change.run(2, fail, ended)
+    expect(log().reviewExhausted).toBe(false)
+    change.run(1, '业务验收未取得结论：ECONNRESET', ended)
+    expect(log().reviewExhausted).toBe(false)
+    change.run(1, fail, ended)
+    db.prepare("UPDATE requirements SET status='blocked'").run()
+    expect(log().reviewExhausted).toBe(true)
+    db.prepare('INSERT INTO requirement_versions VALUES (?,2)').run(REQ)
+    expect(log().reviewExhausted).toBe(false)
+  } finally {
+    db.close()
   }
 })

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { classifyFailure } from '../../packages/forgeloop/src/domain/failure-classification.ts'
 import { safeDiagnostic } from './real-self-evidence.ts'
 import { isRecord } from './support/runtime.ts'
 import { currentCandidateEvidence, currentVerification, type Row } from './real-self-workspace.ts'
@@ -84,6 +85,7 @@ function queryCount(
 
 export interface Snapshot {
   readonly requirement?: Row | undefined
+  readonly reviewExhausted: boolean
   readonly analysisCount: number
   readonly admission?: Row | undefined
   readonly planCount: number
@@ -118,6 +120,41 @@ function verifiedAttempt(
   return attempt
 }
 
+function settledOverflow(
+  db: DatabaseSync,
+  reqId: string,
+  planVersion: number,
+  state: {
+    status: string
+    verification: Row | undefined
+    evidence: ReturnType<typeof currentCandidateEvidence>
+  },
+): boolean {
+  const { status, verification, evidence } = state
+  if (
+    (status !== 'verifying' && status !== 'blocked') ||
+    verification?.['verdict'] !== 'pass' ||
+    evidence?.review ||
+    evidence?.commit
+  )
+    return false
+  const verifiedAt = rowString(verification, 'verified_at')
+  const failure = queryOne(
+    db,
+    `
+    SELECT detail FROM service_requests
+    WHERE rowid=(SELECT rowid FROM service_requests WHERE req_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1)
+      AND state='failed' AND action='advance' AND plan_version IN (0,?)
+      AND julianday(resolved_at) >= julianday(?)
+      AND NOT EXISTS (SELECT 1 FROM service_requests WHERE req_id=? AND state IN ('pending','claimed'))
+      AND NOT EXISTS (SELECT 1 FROM actions WHERE task_id=? AND state='started')
+    `,
+    [reqId, planVersion, verifiedAt, reqId, reqId],
+  )
+  const detail = rowString(failure, 'detail')
+  return /业务(?:终审|验收)/u.test(detail) && classifyFailure(detail) === 'context_overflow'
+}
+
 export function readSnapshot(dbPath: string, reqId: string): Snapshot {
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
@@ -134,7 +171,8 @@ export function readSnapshot(dbPath: string, reqId: string): Snapshot {
     )
     const planVersion = rowNumber(latestPlan, 'plan_version')
     const requirementVersion = planRequirementVersion(rowString(latestPlan, 'plan'))
-    const current = requirementVersion > 0 && requirementVersion === rowNumber(versions, 'latest')
+    const latestVersion = rowNumber(versions, 'latest')
+    const current = requirementVersion > 0 && requirementVersion === latestVersion
     const runs = queryAll(
       db,
       'SELECT plan_version, state FROM requirement_task_runs WHERE req_id = ?',
@@ -148,18 +186,24 @@ export function readSnapshot(dbPath: string, reqId: string): Snapshot {
       ? currentCandidateEvidence(db, reqId, planVersion, requirementVersion)
       : undefined
     const verification = verifiedAttempt(db, reqId, evidence)
+    const requirement = queryOne(db, 'SELECT * FROM requirements WHERE req_id = ?', [reqId])
+    const status = rowString(requirement, 'status')
     return {
-      requirement: queryOne(db, 'SELECT * FROM requirements WHERE req_id = ?', [reqId]),
+      requirement,
+      reviewExhausted: settledOverflow(db, reqId, planVersion, { status, verification, evidence }),
       analysisCount: queryCount(
         db,
         'SELECT COUNT(*) AS count FROM requirement_analyses WHERE req_id = ?',
         [reqId],
       ),
-      admission: queryOne(
-        db,
-        'SELECT * FROM requirement_admissions WHERE req_id = ? ORDER BY created_at DESC LIMIT 1',
-        [reqId],
-      ),
+      admission:
+        latestVersion > 0
+          ? queryOne(
+              db,
+              'SELECT * FROM requirement_admissions WHERE req_id = ? AND requirement_version = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+              [reqId, latestVersion],
+            )
+          : undefined,
       planCount: queryCount(
         db,
         'SELECT COUNT(*) AS count FROM requirement_task_plans WHERE req_id = ?',
@@ -199,6 +243,7 @@ export function describeSnapshot(snapshot: Snapshot): string {
     candidates: snapshot.codeCandidateCount,
     verification: rowString(snapshot.verification, 'verdict'),
     review: rowString(snapshot.review, 'verdict'),
+    ...(snapshot.reviewExhausted ? { reviewFailure: 'context_overflow' } : {}),
     commit: rowString(snapshot.commit, 'commit_sha').slice(0, 12),
     build: rowString(snapshot.build, 'artifact_sha256').slice(0, 12),
     intent: rowString(snapshot.intent, 'state'),

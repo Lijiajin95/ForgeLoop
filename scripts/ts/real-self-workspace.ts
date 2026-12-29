@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { linkDependencyLayout } from '../../packages/forgeloop/src/runtime/workspace-modules.ts'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -315,23 +315,9 @@ export function workspaceRefusal(dbPath: string, reqId: string, row: Row | undef
 
 /** 依赖复用仓库现有的 node_modules，不复制记录、缓存或构建产物。 */
 export function linkDependencies(source: string, project: string): void {
-  const link = join(project, 'node_modules')
-  if (existsSync(link)) return
   const target = join(source, 'node_modules')
   if (!existsSync(target)) throw new Error(`仓库依赖不存在：${target}`)
-  if (process.platform === 'win32') {
-    const command = `mklink /J "${link}" "${target}"`
-    const result = spawnSync(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', command], {
-      encoding: 'utf8',
-      windowsVerbatimArguments: true,
-    })
-    if (result.status !== 0) {
-      throw new Error(
-        `建立 node_modules junction 失败（${command}）：${result.stderr || result.stdout || '无输出'}`,
-      )
-    }
-  } else {
-    symlinkSync(target, link, 'dir')
-  }
-  if (!existsSync(link)) throw new Error(`node_modules 链接没有建立：${link}`)
+  const error = linkDependencyLayout(source, project)
+  if (error) throw new Error(error)
+  if (!existsSync(join(project, 'node_modules'))) throw new Error('依赖目录没有建立')
 }

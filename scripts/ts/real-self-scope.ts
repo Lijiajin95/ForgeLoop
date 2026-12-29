@@ -1,15 +1,12 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** 门禁实现自身（token 预算、check-repo 等）不允许候选改写，否则可自抬门槛绕过提交检查。 */
-const PROTECTED_GATE_ROOTS: readonly string[] = ['scripts/ts/', 'scripts/ts']
-
-/** 需求声明的测试命令 scripts/m1-check.mjs 是项目基线文件，允许候选把新增行为测试纳入其中。 */
-export function addCheckScriptActiveRoot(profileText: string): string {
+export function protectSelfChecks(profileText: string): string {
   let parsed: unknown
   try {
     parsed = JSON.parse(profileText)
@@ -20,9 +17,30 @@ export function addCheckScriptActiveRoot(profileText: string): string {
   const listed = parsed['activeRoots']
   const roots = (Array.isArray(listed) ? listed : [])
     .filter((item): item is string => typeof item === 'string')
-    .filter((item) => !PROTECTED_GATE_ROOTS.includes(item))
-  if (!roots.includes('scripts/m1-check.mjs')) roots.push('scripts/m1-check.mjs')
+    .filter(
+      (item) =>
+        !/^(?:scripts|[.]githooks|justfile)(?:\/|$)/u.test(item.trim().replaceAll('\\', '/')),
+    )
+  if (!roots.some((root) => root.trim() !== '')) throw new Error('隔离验收缺少可用的项目文件范围')
   return `${JSON.stringify({ ...parsed, activeRoots: roots }, null, 2)}\n`
+}
+
+export function requireSelfCommitHook(project: string): void {
+  const git = (args: string[]) =>
+    execFileSync('git', args, { cwd: project, encoding: 'utf8', stdio: 'pipe' })
+  if (git(['config', '--get', 'core.hooksPath']).trim() !== '.githooks') {
+    throw new Error('隔离仓库 core.hooksPath 不匹配')
+  }
+  const path = join(project, '.githooks', 'pre-commit')
+  accessSync(path, constants.X_OK)
+  const baseline = git(['show', 'HEAD:.githooks/pre-commit'])
+  if (
+    !lstatSync(path).isFile() ||
+    readFileSync(path, 'utf8') !== baseline ||
+    !baseline.includes('commit-check-light')
+  ) {
+    throw new Error('提交门禁与隔离基线不一致')
+  }
 }
 
 export function selfCheckTargets(workspace: string, project: string): string[] {

@@ -1,12 +1,21 @@
 import { DatabaseSync } from 'node:sqlite'
 import { execFileSync } from 'node:child_process'
-import { realpathSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import {
+  lstatSync,
+  realpathSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import {
   currentVerification,
+  linkDependencies,
   prepareSelfWorkspace,
   workspaceRefusal,
 } from '../../../scripts/ts/real-self-workspace.ts'
@@ -46,6 +55,27 @@ beforeEach(() => {
   }
 })
 afterEach(() => rmSync(site, { recursive: true, force: true }))
+it('gives pnpm real task state directories without staging host dependency links', () => {
+  writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
+  linkDependencies(source, project)
+  const root = join(project, 'node_modules')
+  const local = join(project, 'packages', 'forgeloop', 'node_modules')
+  expect(lstatSync(root).isDirectory()).toBe(true)
+  expect(lstatSync(local).isDirectory()).toBe(true)
+  expect(realpathSync(join(root, 'typescript'))).toBe(join(source, 'node_modules', 'typescript'))
+  expect(realpathSync(join(local, 'pino'))).toBe(
+    join(source, 'packages/forgeloop/node_modules/pino'),
+  )
+  execFileSync('git', ['add', '-A'], { cwd: project })
+  expect(execFileSync('git', ['ls-files'], { cwd: project, encoding: 'utf8' }).trim()).toBe(
+    '.gitignore',
+  )
+})
+
+it('refuses missing dependencies before preparing the project', () => {
+  expect(() => linkDependencies(join(site, 'absent'), project)).toThrow(/依赖不存在/)
+})
+
 it('launches from the registered project and resolves both dependency levels in detached trees', () => {
   const launch = prepareSelfWorkspace(source, project)
   expect(
