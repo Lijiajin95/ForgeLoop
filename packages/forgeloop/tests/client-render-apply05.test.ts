@@ -771,6 +771,40 @@ function matchingToolbarPressed(node: unknown): boolean[] {
 }
 
 describe('requirement workbench handoff', () => {
+  it('reloads a pending analysis when this revision finishes without a plan change', async () => {
+    const board = makeBoard({
+      requirements: [makeRequirement({ version: 2, planVersion: null, status: 'specified' })],
+    })
+    const current = {
+      reqId: 'req-1',
+      status: 'specified',
+      versions: [{ version: 2 }],
+      analysis: { requirementVersion: 2, goal: '第二版' },
+    }
+    const calls = stubFetch({ board: () => board, detail: () => ({ data: current }) })
+    const node = render(
+      baseSeed({
+        feed: readyFeed(board),
+        selection: { kind: 'requirement', reqId: 'req-1', taskId: '', issueId: '' },
+        requirementDetail: emptyDetail({
+          phase: 'ready',
+          reqId: 'req-1',
+          data: {
+            status: 'analysis_pending',
+            versions: [{ version: 2 }],
+            analysis: { requirementVersion: 1, goal: '第一版' },
+          },
+        }),
+      }),
+    )
+    expect(oneType(node, StageBoard).props['detail']).toMatchObject({ data: null })
+    runEffects()
+    await flushMicrotasks()
+    expect(oneType(rerender(), StageBoard).props['detail']).toMatchObject({ data: current })
+    runEffects()
+    expect(calls.filter((call) => call.endpoint === 'detail')).toHaveLength(1)
+  })
+
   it('separates clarification from technical blockers and pending stops', () => {
     const req = makeRequirement({
       reqId: 'waiting',

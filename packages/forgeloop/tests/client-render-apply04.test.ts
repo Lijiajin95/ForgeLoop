@@ -519,6 +519,7 @@ function stageBoardFixture(): StageBoardFixture {
     error: '',
     data: {
       analysis: {
+        requirementVersion: 2,
         goal: '运维看板',
         businessPoints: [
           { id: 'BP-1', behavior: '展示告警' },
@@ -980,6 +981,64 @@ describe('ops pane', () => {
     expect(
       matchingClass(failing, 'flb-ops-metric').map((item) => propText(item, 'data-tone')),
     ).toEqual(['success', 'success', 'success', 'idle'])
+  })
+})
+
+describe('analysis revision on the stage board', () => {
+  it.each([1, undefined])(
+    'keeps old or unbound analysis out of the revised stage (%s)',
+    (revision) => {
+      const analysis = {
+        ...(revision === undefined ? {} : { requirementVersion: revision }),
+        businessPoints: [{ id: 'BP-1', behavior: '旧版业务要点' }],
+      }
+      const node = StageBoard(
+        boardProps({
+          requirement: {
+            reqId: 'req-1',
+            status: 'analysis_pending',
+            version: 2,
+            planVersion: null,
+          },
+          detail: {
+            phase: 'ready',
+            reqId: 'req-1',
+            error: '',
+            data: {
+              analysis,
+              analysisActivity: [{ attempt: 1, requirementVersion: 1, outcome: 'failed' }],
+            },
+          },
+        }),
+      )
+      expect(textOf(node)).not.toContain('stage.product.ready')
+      expect(textOf(node)).not.toContain('stage.product.failed')
+      expect(textOf(node)).not.toContain('旧版业务要点')
+      expect(textOf(node)).toContain('stage.product.previous')
+      expect(textOf(node)).toContain('stage.execution')
+    },
+  )
+
+  it('shows confirmed current analysis and ignores a failure from the previous version', () => {
+    const requirement = { reqId: 'req-1', status: 'specified', version: 2, planVersion: null }
+    const detail = {
+      phase: 'ready',
+      reqId: 'req-1',
+      error: '',
+      data: { analysisActivity: [{ attempt: 1, requirementVersion: 1, outcome: 'failed' }] },
+    }
+    expect(textOf(StageBoard(boardProps({ requirement, detail })))).not.toContain(
+      'stage.product.failed',
+    )
+    const analysis = {
+      requirementVersion: 2,
+      businessPoints: [{ id: 'BP-2', behavior: '新版业务要点' }],
+    }
+    const node = StageBoard(
+      boardProps({ requirement, detail: { ...detail, data: { ...detail.data, analysis } } }),
+    )
+    expect(textOf(node)).toContain('stage.product.ready')
+    expect(textOf(node)).toContain('新版业务要点')
   })
 })
 

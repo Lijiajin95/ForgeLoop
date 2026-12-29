@@ -161,6 +161,7 @@ export const workbenchEn = {
   'detail.specWhen': 'When',
   'detail.specThen': 'Then',
   'detail.specAnalysisRecord': 'Analysis records',
+  'detail.priorAnalysis': 'Historical analysis for a different or unconfirmed revision',
   'spec.basis.user_requirement': 'Explicit user requirement',
   'spec.basis.project_convention': 'Project convention',
   'spec.basis.external_material': 'External material',
@@ -277,6 +278,8 @@ export const workbenchEn = {
   'stage.development': 'Development',
   'stage.verification': 'Verification',
   'stage.product.ready': 'Spec ready',
+  'stage.product.previous':
+    'No analysis matches this revision yet. Open the requirement details for historical analysis.',
   'stage.product.failed': 'Analysis failed',
   'stage.product.clarify': 'Needs clarification',
   'stage.product.empty': 'No spec yet',
