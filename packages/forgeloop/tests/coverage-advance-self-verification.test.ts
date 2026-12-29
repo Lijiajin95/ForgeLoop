@@ -1511,6 +1511,18 @@ describe('candidate recovery evidence', () => {
     },
   )
 
+  it('does not open a deferred session if cancelled during candidate assembly', async () => {
+    const controller = new AbortController()
+    const pipeline = makePipeline({ onFinalize: () => controller.abort() })
+    const result = await pipeline.executeContinuousAdvance('req-1', controller.signal)
+    expect(result).toEqual({ state: 'failed', detail: '验证已取消' })
+    expect(openCalls).toBe(0)
+    expect(verifyInputs).toEqual([])
+    expect(commitCalls).toEqual([])
+    expect(failureRounds).toEqual([])
+    expect(statuses.map(([, status]) => status)).toEqual([DEVELOPING])
+  })
+
   it('discards a self-verification when the requirement changes during assembly', async () => {
     lowRiskDiff()
     devOutcomes = {
