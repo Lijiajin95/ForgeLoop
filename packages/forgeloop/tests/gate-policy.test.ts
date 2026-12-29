@@ -305,3 +305,50 @@ it('prepares the local verification base after packing the unchanged release can
   )
   expect(candidate).not.toContain('secrets.')
 })
+
+describe('isolated self-upgrade dispatch', () => {
+  const workflow = read('.github/workflows/release.yml')
+  const self = jobSection(workflow, 'real-self')
+  it('requires an explicit opt-in for both stages and prepares the pinned base before model access', () => {
+    expect(workflow).toMatch(/dual_upgrade:\n[^\n]*\n +type: boolean\n +default: false/)
+    expect(self).toContain('if: inputs.real_self || inputs.dual_upgrade')
+    expect(jobSection(workflow, 'real-host')).toContain(
+      'if: inputs.real_host && !inputs.dual_upgrade',
+    )
+    expect(self).toMatch(
+      /pnpm install --frozen-lockfile[\s\S]+just verify-image-build[\s\S]+OPENCODE_GO_API_KEY[\s\S]+just real-self-e2e/,
+    )
+    for (const key of ['SUCCESSOR', 'UPGRADE_CHECK']) {
+      expect(self).toContain(
+        'FORGELOOP_REAL_SELF_' + key + ": ${{ inputs.dual_upgrade && '1' || '0' }}",
+      )
+    }
+    expect(self.match(/just real-self-e2e/g)).toHaveLength(1)
+    expect(self).toContain('vars.ENABLE_REAL_HOST')
+    expect(self).toContain('github.event.repository.default_branch')
+  })
+
+  const allowed = {
+    SELF: 'true',
+    HOST: 'false',
+    GITHUB_RUN_ATTEMPT: '1',
+    ENABLED: 'true',
+    GITHUB_REF: 'refs/heads/main',
+    DEFAULT_BRANCH: 'main',
+  }
+  it.each([
+    { name: 'authorized first run', env: allowed, code: 0 },
+    { name: 'missing opt-in', env: { ...allowed, SELF: 'false' }, code: 1 },
+    { name: 'simultaneous host run', env: { ...allowed, HOST: 'true' }, code: 1 },
+    { name: 'rerun', env: { ...allowed, GITHUB_RUN_ATTEMPT: '2' }, code: 1 },
+    { name: 'disabled switch', env: { ...allowed, ENABLED: '' }, code: 1 },
+    { name: 'topic branch', env: { ...allowed, GITHUB_REF: 'refs/heads/topic' }, code: 1 },
+  ])('checks authorization for $name', ({ env, code }) => {
+    const script = stepScript(self, 'Check real-model authorization')
+    const result = spawnSync('bash', ['-c', script], {
+      env: { PATH: process.env['PATH'], ...env },
+      encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(code)
+  })
+})
