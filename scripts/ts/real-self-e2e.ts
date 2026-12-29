@@ -783,6 +783,10 @@ async function waitForDelivery(dbPath: string, reqId: string): Promise<Snapshot>
   let blockedSince: number | null = null
   while (Date.now() < deadline) {
     const snapshot = readSnapshot(dbPath, reqId)
+    if (snapshot.reviewExhausted)
+      throw new Error(
+        '业务终审上下文超限，推进请求已失败且没有待执行或运行中的动作（context_overflow）',
+      )
     const line = describeSnapshot(snapshot)
     if (line !== lastLine) {
       log(`进度：${line}`)
@@ -1333,6 +1337,10 @@ async function waitForSuccessor(dbPath: string, reqId: string): Promise<Snapshot
   let blockedSince: number | null = null
   while (Date.now() < deadline) {
     const snapshot = readSnapshot(dbPath, reqId)
+    if (snapshot.reviewExhausted)
+      throw new Error(
+        '业务终审上下文超限，推进请求已失败且没有待执行或运行中的动作（context_overflow）',
+      )
     const line = describeSnapshot(snapshot)
     if (line !== lastLine) {
       log(`升级后进度：${line}`)
