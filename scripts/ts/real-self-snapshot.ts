@@ -101,9 +101,32 @@ export interface Snapshot {
   readonly handoff?: Row | undefined
 }
 
+function verifiedAttempt(
+  db: DatabaseSync,
+  reqId: string,
+  evidence: ReturnType<typeof currentCandidateEvidence>,
+): Row | undefined {
+  if (evidence === undefined || evidence.verificationReportSha256 === '') return undefined
+  const attempt = currentVerification(db, reqId)
+  if (
+    !attempt ||
+    rowString(attempt, 'candidate_sha256') !== evidence.candidateSha256 ||
+    rowString(attempt, 'report_sha256') !== evidence.verificationReportSha256
+  ) {
+    return undefined
+  }
+  return attempt
+}
+
 export function readSnapshot(dbPath: string, reqId: string): Snapshot {
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
+    db.exec('BEGIN')
+    const versions = queryOne(
+      db,
+      'SELECT COUNT(*) AS count, MAX(version) AS latest FROM requirement_versions WHERE req_id = ?',
+      [reqId],
+    )
     const latestPlan = queryOne(
       db,
       'SELECT plan_version, plan FROM requirement_task_plans WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
@@ -111,6 +134,7 @@ export function readSnapshot(dbPath: string, reqId: string): Snapshot {
     )
     const planVersion = rowNumber(latestPlan, 'plan_version')
     const requirementVersion = planRequirementVersion(rowString(latestPlan, 'plan'))
+    const current = requirementVersion > 0 && requirementVersion === rowNumber(versions, 'latest')
     const runs = queryAll(
       db,
       'SELECT plan_version, state FROM requirement_task_runs WHERE req_id = ?',
@@ -119,17 +143,11 @@ export function readSnapshot(dbPath: string, reqId: string): Snapshot {
       planVersion: rowNumber(run, 'plan_version'),
       state: rowString(run, 'state'),
     }))
-    const counts = taskRunCounts(runs, planVersion)
-    const evidence = currentCandidateEvidence(db, reqId, planVersion, requirementVersion)
-    const attempt = evidence === undefined ? undefined : currentVerification(db, reqId)
-    const verification =
-      evidence !== undefined &&
-      evidence.verificationReportSha256 !== '' &&
-      attempt !== undefined &&
-      rowString(attempt, 'candidate_sha256') === evidence.candidateSha256 &&
-      rowString(attempt, 'report_sha256') === evidence.verificationReportSha256
-        ? attempt
-        : undefined
+    const counts = current ? taskRunCounts(runs, planVersion) : { total: 0, completed: 0 }
+    const evidence = current
+      ? currentCandidateEvidence(db, reqId, planVersion, requirementVersion)
+      : undefined
+    const verification = verifiedAttempt(db, reqId, evidence)
     return {
       requirement: queryOne(db, 'SELECT * FROM requirements WHERE req_id = ?', [reqId]),
       analysisCount: queryCount(
@@ -149,11 +167,7 @@ export function readSnapshot(dbPath: string, reqId: string): Snapshot {
       ),
       planVersion,
       planRequirementVersion: requirementVersion,
-      requirementVersionCount: queryCount(
-        db,
-        'SELECT COUNT(*) AS count FROM requirement_versions WHERE req_id = ?',
-        [reqId],
-      ),
+      requirementVersionCount: rowNumber(versions, 'count'),
       tasksTotal: counts.total,
       tasksCompleted: counts.completed,
       codeCandidateCount: queryCount(

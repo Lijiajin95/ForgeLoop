@@ -76,7 +76,7 @@ function snapshotDb(): { dir: string; path: string; db: DatabaseSync } {
     CREATE TABLE requirement_admissions (req_id TEXT, decision TEXT, created_at TEXT);
     CREATE TABLE requirement_task_plans (req_id TEXT, plan_version INTEGER, plan TEXT);
     CREATE TABLE requirement_task_runs (req_id TEXT, plan_version INTEGER, state TEXT);
-    CREATE TABLE requirement_versions (req_id TEXT);
+    CREATE TABLE requirement_versions (req_id TEXT, version INTEGER);
     CREATE TABLE requirement_code_candidates (req_id TEXT, plan_version INTEGER, candidate_version INTEGER, candidate_sha256 TEXT, requirement_version INTEGER);
     CREATE TABLE requirement_verifications (req_id TEXT, plan_version INTEGER, candidate_sha256 TEXT, requirement_version INTEGER, verdict TEXT, report_path TEXT, report_sha256 TEXT);
     CREATE TABLE requirement_verification_attempts (req_id TEXT, plan_version INTEGER, candidate_sha256 TEXT, requirement_version INTEGER, attempt_number INTEGER, report_json TEXT, report_path TEXT, report_sha256 TEXT, verdict TEXT);
@@ -115,7 +115,7 @@ function seedVersions(
     1,
     JSON.stringify({ requirement_version: options.planRequirementVersion ?? 1, tasks: [] }),
   )
-  db.prepare('INSERT INTO requirement_versions VALUES (?)').run(REQ)
+  db.prepare('INSERT INTO requirement_versions VALUES (?, ?)').run(REQ, 1)
   db.prepare('INSERT INTO requirement_code_candidates VALUES (?,?,?,?,?)').run(
     REQ,
     1,
@@ -222,6 +222,48 @@ function seedVersions(
   )
   return { verification4, review4 }
 }
+
+it('withdraws the old plan progress and delivery evidence immediately on revision', () => {
+  const { dir, path, db } = snapshotDb()
+  try {
+    seedVersions(db, dir, {})
+    db.prepare('INSERT INTO requirement_task_runs VALUES (?, 1, ?)').run(REQ, 'delivered')
+    db.prepare('DELETE FROM requirement_code_candidates WHERE candidate_sha256 = ?').run(
+      CANDIDATE_4,
+    )
+    const initial = readSnapshot(path, REQ)
+    expect(initial.tasksCompleted).toBe(1)
+    expect(initial.intent?.['state']).toBe('verified')
+    expect(initial.review?.['verdict']).toBe('pass')
+    db.prepare('INSERT INTO requirement_versions VALUES (?, 2)').run(REQ)
+    const revised = readSnapshot(path, REQ)
+    expect(revised.requirementVersionCount).toBe(2)
+    expect(revised.planRequirementVersion).toBe(1)
+    expect(revised.verification).toBeUndefined()
+    expect(revised.review).toBeUndefined()
+    expect(revised.commit).toBeUndefined()
+    expect(revised.build).toBeUndefined()
+    expect(revised.intent).toBeUndefined()
+    expect(revised.handoff).toBeUndefined()
+    expect(revised.tasksCompleted).toBe(0)
+    expect(revised.tasksTotal).toBe(0)
+  } finally {
+    db.close()
+  }
+})
+
+it('rejects a plan that cannot be bound to a recorded requirement version', () => {
+  const { dir, path, db } = snapshotDb()
+  try {
+    seedVersions(db, dir, {})
+    db.prepare('UPDATE requirement_versions SET version = 3 WHERE req_id = ?').run(REQ)
+    expect(readSnapshot(path, REQ).review).toBeUndefined()
+    db.prepare('DELETE FROM requirement_versions WHERE req_id = ?').run(REQ)
+    expect(readSnapshot(path, REQ).review).toBeUndefined()
+  } finally {
+    db.close()
+  }
+})
 
 it('does not present the previous candidate review pass for a newer candidate without a review', () => {
   const { dir, path, db } = snapshotDb()

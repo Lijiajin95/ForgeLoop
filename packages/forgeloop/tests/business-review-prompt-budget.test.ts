@@ -106,6 +106,26 @@ describe('boundedBusinessReviewPrompt', () => {
     expect(result.commands).toHaveLength(commands.length)
   })
 
+  it('keeps references without the raw log when only the zero-width window fits', () => {
+    const commands = Array.from({ length: 100 }, (_, index) =>
+      command('RAW-LOG'.repeat(1000), `run-${index}`),
+    )
+    const result = boundedBusinessReviewPrompt({
+      requirement: requirementWith('需'.repeat(270_000)),
+      analysis,
+      plan,
+      candidateSha256: 'b'.repeat(64),
+      commands,
+      evidenceTool: 'forgeloop_read_verification_evidence',
+    })
+    if (!result.ok) throw new Error(`evidence references should fit: ${result.chars}`)
+    expect(result.prompt.length).toBeLessThanOrEqual(320_000)
+    expect(result.prompt).not.toContain('RAW-LOG')
+    expect(result.prompt).toContain('中间省略 7000 字符')
+    expect(result.prompt).toContain('/tmp/run-99.log')
+    expect(result.prompt).toContain('forgeloop_read_verification_evidence')
+  })
+
   it('refuses to send a prompt that cannot fit the budget', () => {
     const result = boundedBusinessReviewPrompt({
       requirement: requirementWith('需'.repeat(BUSINESS_REVIEW_PROMPT_BUDGET_CHARS + 20_000)),

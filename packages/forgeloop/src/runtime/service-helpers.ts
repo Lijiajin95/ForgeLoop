@@ -129,7 +129,7 @@ export function verificationBlocking(reportJson: string): string {
 
 export function businessReviewEvidenceWindow(output: string, window = 4000): string {
   if (output.length <= window * 2) return output
-  return `${output.slice(0, window)}\n…（中间省略 ${output.length - window * 2} 字符）…\n${output.slice(-window)}`
+  return `${output.slice(0, window)}\n…（中间省略 ${output.length - window * 2} 字符）…\n${output.slice(output.length - window)}`
 }
 
 export const VERIFICATION_MATERIAL_DIR = 'verification/'
