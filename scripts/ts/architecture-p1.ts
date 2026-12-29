@@ -583,6 +583,12 @@ function complexityTotals(files: readonly FileComplexity[]) {
   }
 }
 
+type MeasuredRisks = ArchitectureRiskDetection & {
+  readonly semanticScope: ReturnType<typeof riskEvidence>['semanticScope']
+}
+
+const RISK_INPUTS = 'typescript-guards-and-declared-relationships-v2'
+
 function commitSeriesEntry(input: {
   readonly info: CommitInfo
   readonly facts: P1CommitFacts
@@ -596,7 +602,7 @@ function commitSeriesEntry(input: {
 }): {
   readonly entry: SeriesEntry
   readonly decoupling: StructuralDecouplingResult
-  readonly risks: ArchitectureRiskDetection
+  readonly risks: MeasuredRisks
 } {
   const files = input.facts.files ?? []
   const historyForRisk = changeHistory(input.windowCommits, input.windowIndex)
@@ -612,8 +618,9 @@ function commitSeriesEntry(input: {
     changeCount: historyForRisk.changeCount.get(fact.path) ?? 0,
     churn: historyForRisk.churn.get(fact.path) ?? 0,
   }))
+  const { semanticScope, ...riskInputs } = input.evidence
   const risks = detectArchitectureRisks({
-    ...input.evidence,
+    ...riskInputs,
     observedAt: input.info.committedAt,
     commit: input.info.sha,
     files: fileFacts,
@@ -646,13 +653,23 @@ function commitSeriesEntry(input: {
       riskNew: risks.findings.filter((finding) => finding.status === 'new').length,
     },
     decoupling,
-    risks,
+    risks: { ...risks, semanticScope },
   }
 }
 
-function riskSummaryOf(risks: ArchitectureRiskDetection) {
+function riskSummaryOf(risks: MeasuredRisks) {
+  const count = (kind: string) =>
+    risks.assessments.find((item) => item.kind === kind)?.active ?? null
   return {
-    evidenceVersion: 'typescript-guards-and-declared-relationships-v1',
+    evidenceVersion: RISK_INPUTS,
+    semanticScope: risks.semanticScope
+      ? {
+          ...risks.semanticScope,
+          componentThreshold: risks.thresholds.responsibilitySpreadComponents,
+          duplicateMatches: count('duplicated-business-rule'),
+          spreadMatches: count('cross-component-responsibility-spread'),
+        }
+      : null,
     status: risks.status,
     summary: risks.summary,
     kinds: countBy(risks.findings, (finding) => finding.kind),
@@ -681,14 +698,14 @@ function buildSeries(input: {
   readonly log: (line: string) => void
 }): {
   readonly series: readonly SeriesEntry[]
-  readonly riskHistory: ReadonlyMap<string, ArchitectureRiskDetection>
+  readonly riskHistory: ReadonlyMap<string, MeasuredRisks>
   readonly semantics: ReadonlyMap<string, SemanticMappingAnalysis>
   readonly refDecoupling: StructuralDecouplingResult | null
   readonly riskSummary: Record<string, unknown>
   readonly refRisks: ArchitectureRiskDetection | undefined
 } {
   const series: SeriesEntry[] = []
-  const riskHistory = new Map<string, ArchitectureRiskDetection>()
+  const riskHistory = new Map<string, MeasuredRisks>()
   const semantics = new Map<string, SemanticMappingAnalysis>()
   let previous: P1CommitFacts | undefined
   let previousDecoupling: StructuralDecouplingResult | undefined
@@ -925,7 +942,7 @@ interface PersistInput {
   readonly reports: ReturnType<typeof evaluateEvolutionWindow>[]
   readonly propagationReports: ReturnType<typeof evaluateWeightedPropagationCost>[]
   readonly series: readonly SeriesEntry[]
-  readonly riskHistory: ReadonlyMap<string, ArchitectureRiskDetection>
+  readonly riskHistory: ReadonlyMap<string, MeasuredRisks>
   readonly semantics: ReadonlyMap<string, SemanticMappingAnalysis>
   readonly refAggregate: ReturnType<typeof aggregateComplexity>
   readonly refDecoupling: StructuralDecouplingResult | null
@@ -1071,7 +1088,7 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
         algorithmVersion: P1_ALGORITHM_VERSION,
         riskAlgorithm: {
           ...ARCHITECTURE_RISK_ALGORITHM,
-          inputs: 'typescript-guards-and-declared-relationships-v1',
+          inputs: RISK_INPUTS,
         },
         riskThresholds: risk.thresholds,
         riskRows: risk.findings.length + risk.resolved.length + risk.unobserved.length,

@@ -1347,3 +1347,89 @@ describe('Risk history drill-down', () => {
     },
   )
 })
+
+it.each([zh, en])(
+  'shows measured semantic scope, zero matches, and missing evidence separately (%#)',
+  (t) => {
+    const cn = t === zh
+    const render = (semanticScope: unknown) =>
+      mount(() =>
+        ArchitectureP1Section({
+          t,
+          view: {
+            ...detail(),
+            riskSummary: {
+              evidenceVersion: 'typescript-guards-and-declared-relationships-v2',
+              summary: { active: 1 },
+              assessments: [],
+              semanticScope,
+            },
+          },
+        }),
+      ).text
+    const populated = render({
+      rules: [{ id: 'delivery.rule', files: ['engine/check.ts', 'web/check.ts'], conditions: 6 }],
+      capabilities: [
+        {
+          id: 'delivery',
+          components: ['domain', 'runtime', 'records'],
+          files: ['a.ts', 'b.ts', 'c.ts'],
+        },
+      ],
+      duplicateMatches: 0,
+      spreadMatches: 1,
+      componentThreshold: 3,
+    })
+    for (const label of [
+      'delivery.rule',
+      'engine/check.ts',
+      'web/check.ts',
+      'domain',
+      'runtime',
+      'records',
+      'c.ts',
+      ...(cn
+        ? ['重复条件组 0', '核对条件 6', '职责扩散候选 1', '组件阈值 3']
+        : [
+            'Duplicate condition groups 0',
+            'Conditions checked 6',
+            'Spread candidates 1',
+            'Component threshold 3',
+          ]),
+    ])
+      expect(populated).toContain(label)
+    const missing = render({
+      rules: [],
+      capabilities: [],
+      duplicateMatches: null,
+      spreadMatches: null,
+      componentThreshold: 3,
+    })
+    expect(missing).toContain(cn ? '缺少可比较的规则实现' : 'No comparable rule implementations')
+    expect(missing).toContain(cn ? '缺少完整的能力与组件映射' : 'No complete capability mappings')
+    expect(missing).not.toContain(cn ? '重复条件组 0' : 'Duplicate condition groups 0')
+    expect(render(null)).not.toContain(cn ? '业务语义覆盖' : 'Business semantic coverage')
+  },
+)
+
+it('does not treat invalid semantic counts or malformed evidence as measured zero', () => {
+  const view = mount(() =>
+    ArchitectureP1Section({
+      t: zh,
+      view: {
+        ...detail(),
+        riskSummary: {
+          summary: { active: 0 },
+          semanticScope: {
+            rules: [null, { id: 'old', files: [null, 3, 'valid.ts'], conditions: 1.1 }],
+            duplicateMatches: -1,
+          },
+        },
+      },
+    }),
+  )
+  expect(view.text).toContain('重复条件组 —')
+  expect(view.text).toContain('核对条件 —')
+  expect(view.text).toContain('valid.ts')
+  expect(view.text).not.toContain('重复条件组 0')
+})
