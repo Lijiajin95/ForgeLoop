@@ -1,6 +1,8 @@
 import { ReactRuntime, h } from './runtime'
 
 interface Review {
+  readonly ruleEligible?: boolean
+  readonly ruleImplementation?: boolean
   readonly id: string
   readonly version: number
   readonly path: string
@@ -16,6 +18,7 @@ interface Review {
 }
 
 interface Summary {
+  readonly multiFileRules?: number
   readonly candidates: readonly Review[]
   readonly confirmed: number
   readonly componentsPerCapability: number | null
@@ -80,6 +83,9 @@ function reviewSummary(zh: boolean, summary: Summary) {
       zh ? '已确认关系 ' : 'Confirmed mappings ',
       String(summary.confirmed),
       ' · ',
+      zh ? '多文件实现的规则 ' : 'Rules with multiple files ',
+      String(summary.multiFileRules ?? '—'),
+      ' · ',
       zh ? '每项能力涉及组件 ' : 'Components per capability ',
       summary.componentsPerCapability?.toFixed(2) ?? '—',
       ' · ',
@@ -95,6 +101,7 @@ function ReviewPanel(props: Props) {
   const [error, setError] = ReactRuntime.useState('')
   const [selected, setSelected] = ReactRuntime.useState('')
   const [busy, setBusy] = ReactRuntime.useState(false)
+  const [query, setQuery] = ReactRuntime.useState('')
   ReactRuntime.useEffect(() => {
     let active = true
     void send({ zh, reader, commit }, { action: 'list' }).then(
@@ -109,7 +116,6 @@ function ReviewPanel(props: Props) {
       active = false
     }
   }, [zh, reader, commit])
-  const item = summary?.candidates.find((row) => row.digest === selected) ?? summary?.candidates[0]
   const save = (change: Record<string, unknown>) => {
     setBusy(true)
     setError('')
@@ -117,11 +123,47 @@ function ReviewPanel(props: Props) {
       .then(setSummary, (reason: unknown) => setError(String(reason)))
       .finally(() => setBusy(false))
   }
-  if (!summary || !item)
+  if (!summary || summary.candidates.length === 0)
     return h(
       'p',
       { role: 'status' },
       error || (zh ? '等待可复核的关系' : 'Waiting for reviewable citations'),
+    )
+  const needle = query.trim().toLowerCase()
+  const rows = summary.candidates.filter((row) =>
+    [row.id, row.path, row.target].join(' ').toLowerCase().includes(needle),
+  )
+  const item = rows.find((row) => row.digest === selected) ?? rows[0]
+  const placeholder = zh ? '搜索条目或文件路径' : 'Search entries or file paths'
+  const filters = h(
+    'div',
+    { className: 'flb-arch-controls' },
+    h('input', {
+      type: 'search',
+      value: query,
+      disabled: busy,
+      placeholder,
+      'aria-label': placeholder,
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+        setQuery(e.currentTarget.value)
+        setError('')
+      },
+    }),
+    h(
+      'span',
+      { 'aria-live': 'polite' },
+      String(rows.length),
+      ' / ',
+      String(summary.candidates.length),
+    ),
+  )
+  if (!item)
+    return h(
+      'div',
+      null,
+      reviewSummary(zh, summary),
+      filters,
+      h('p', { role: 'status' }, zh ? '无匹配关系' : 'No matching mappings'),
     )
   const label = (row: Review) =>
     row.status === 'stale'
@@ -147,6 +189,7 @@ function ReviewPanel(props: Props) {
     'div',
     null,
     reviewSummary(zh, summary),
+    filters,
     h(
       'select',
       {
@@ -159,7 +202,7 @@ function ReviewPanel(props: Props) {
           setError('')
         },
       },
-      summary.candidates.map((row) =>
+      rows.map((row) =>
         h(
           'option',
           { key: row.digest, value: row.digest },
@@ -193,6 +236,7 @@ function Decision({
   const [component, group] = ReactRuntime.useState(item.component)
   const [capability, cap] = ReactRuntime.useState(item.capability)
   const [reason, note] = ReactRuntime.useState('')
+  const [asRule, setRule] = ReactRuntime.useState(item.ruleImplementation === true)
   const field = (label: string, value: string, write: (value: string) => void) =>
     h(
       'label',
@@ -214,6 +258,7 @@ function Decision({
         onClick: () =>
           save({
             action,
+            ...(action === 'confirm' && asRule ? { ruleImplementation: true } : {}),
             target,
             component,
             capability,
@@ -245,6 +290,30 @@ function Decision({
       field(zh ? '业务能力' : 'Capability', capability, cap),
       field(zh ? '复核依据' : 'Review reason', reason, note),
     ),
+    item.ruleEligible === true
+      ? h(
+          'label',
+          { className: 'flb-rel-note' },
+          h('input', {
+            type: 'checkbox',
+            disabled: busy,
+            checked: asRule,
+            onChange: () => setRule(!asRule),
+          }),
+          zh ? '此文件实现了该规则' : 'This file implements the rule',
+          ' · ',
+          item.id,
+          ' v',
+          String(item.version),
+          h(
+            'p',
+            null,
+            zh
+              ? '仅在核实文件中的规则判断后勾选。至少两个不同文件实现同一规则，才能检查重复条件。共同修改不足以证明重复。'
+              : 'Check only after verifying the rule in this file. Duplicate detection needs two distinct implementations of the same rule. Changing together is insufficient.',
+          ),
+        )
+      : null,
     h(
       'div',
       { className: 'flb-card-actions' },

@@ -115,9 +115,15 @@ function page(zh: boolean, read: Reader['read']) {
     return text
   }
   function find(tag: string, index = 0) {
-    const node = nodes.filter((n) => n.tag === tag)[index]
+    const node = nodes.filter((n) => n.tag === tag && n.props['type'] !== 'search')[index]
     if (!node) throw new Error('Missing ' + tag + ' ' + index)
     return node.props
+  }
+  function search(value: string) {
+    const search = nodes.find((n) => n.props['type'] === 'search')
+    if (!search?.props.onChange) throw new Error('Missing mapping search')
+    search.props.onChange({ currentTarget: { value } })
+    return render()
   }
   function change(value: string, index?: number) {
     const control = index === undefined ? find('select') : find('input', index)
@@ -139,7 +145,7 @@ function page(zh: boolean, read: Reader['read']) {
     await new Promise<void>((resolve) => setImmediate(resolve))
     return render()
   }
-  return { initial: render(), find, nodes, render, change, click, toggle, settle }
+  return { initial: render(), find, nodes, render, change, click, toggle, settle, search }
 }
 
 describe('Review architecture mappings', () => {
@@ -309,3 +315,59 @@ describe('Review architecture mappings', () => {
     expect(latest).toContain('Pending · rules.source')
   })
 })
+
+it.each([true, false])(
+  'keeps rule implementation opt-in and never submits it with a rejection (%#)',
+  async (zh) => {
+    const read = vi.fn<Reader['read']>().mockResolvedValue({
+      ...initial,
+      multiFileRules: 1,
+      candidates: [{ ...row, ruleEligible: true, ruleImplementation: false }, draft],
+    })
+    const ui = page(zh, read)
+    ui.toggle(true)
+    const text = await ui.settle()
+    expect(text).toContain(zh ? '多文件实现的规则 1' : 'Rules with multiple files 1')
+    expect(text).toContain(zh ? '此文件实现了该规则' : 'This file implements the rule')
+    expect(ui.find('input', 4)['checked']).toBe(false)
+    ui.change('engine', 1)
+    ui.change('delivery', 2)
+    ui.change('evidence', 3)
+    ui.find('input', 4).onChange?.({ currentTarget: { value: 'on' } })
+    ui.render()
+    expect(ui.find('input', 4)['checked']).toBe(true)
+    ui.click(0)
+    expect(read).toHaveBeenLastCalledWith(
+      endpoint,
+      expect.objectContaining({ ruleImplementation: true, action: 'confirm' }),
+    )
+    await ui.settle()
+    ui.click(1)
+    expect(read).toHaveBeenLastCalledWith(
+      endpoint,
+      expect.not.objectContaining({ ruleImplementation: true }),
+    )
+    await ui.settle()
+    ui.change(draft.digest)
+    expect(ui.nodes.filter((n) => n.props['type'] === 'checkbox')).toHaveLength(0)
+  },
+)
+
+it.each([true, false])(
+  'finds candidates by entry and implementation path and recovers from no results (%#)',
+  async (zh) => {
+    const read = vi
+      .fn<Reader['read']>()
+      .mockResolvedValue({ ...initial, candidates: [row, { ...draft, path: 'src/Other.ts' }] })
+    const ui = page(zh, read)
+    ui.toggle(true)
+    await ui.settle()
+    expect(ui.search(' other.TS ')).toContain('src/Other.ts')
+    expect(ui.find('select')['value']).toBe(draft.digest)
+    expect(ui.search('not-here')).toContain(zh ? '无匹配关系' : 'No matching mappings')
+    expect(ui.nodes.filter((n) => n.tag === 'button')).toHaveLength(0)
+    expect(ui.search('rules.source')).toContain('src/from.ts')
+    expect(ui.search('')).toContain('src/Other.ts')
+    expect(read).toHaveBeenCalledTimes(1)
+  },
+)

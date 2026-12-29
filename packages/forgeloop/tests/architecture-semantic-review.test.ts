@@ -7,6 +7,7 @@ import { Repository } from '../src/records/repository.js'
 import { publishLibraryEntry } from '../src/runtime/library-storage.js'
 import { semanticLibraryInput } from '../src/runtime/architecture-semantic-input.js'
 import { analyzeSemanticMapping } from '../src/domain/architecture-semantic-mapping.js'
+import { riskEvidence } from '../../../scripts/ts/support/architecture-risk-evidence.ts'
 import { reviewSemanticMapping } from '../src/runtime/architecture-semantic-review.js'
 
 const commit = 'a'.repeat(40)
@@ -29,12 +30,13 @@ function sample(date: string, inputs = commits, productionFiles = [file, revised
   })
   return analyzeSemanticMapping({ ...evidence, commits: inputs, productionFiles })
 }
-function publish(status: string) {
+function publish(status: string, paths = file, domain = 'rule') {
   const body =
     '<!-- library\n' +
     JSON.stringify({
       id: 'rules.entry',
       status,
+      domain,
       title: 'Entry',
       source: 'user:fixture',
       topics: ['delivery'],
@@ -44,7 +46,7 @@ function publish(status: string) {
     '\n-->\n\n[git] ' +
     commit +
     ' · ' +
-    file +
+    paths +
     ' · 2026-10-01'
   const result = publishLibraryEntry({
     recordsRoot,
@@ -238,4 +240,85 @@ it('ignores malformed candidate evidence and reports references without a librar
     ['rules.entry', 'confirmed', revised],
     [staleId, 'stale', revised],
   ])
+})
+
+it('makes shared implementations measurable only after two distinct files are explicitly reviewed', () => {
+  const inputs = [{ sha: commit, files: [file, revised] }]
+  publish('confirmed', file + ', ' + revised)
+  const data = sample(cutoff, inputs)
+  repo.architectureP1.replaceSemanticMapping(project, commit, data.algorithmVersion, data)
+  const candidates = read().candidates
+  expect(candidates).toHaveLength(2)
+  const [left, right] = candidates
+  if (!left || !right) throw new Error('missing review pair')
+  expect(left).toMatchObject({ ruleEligible: true, ruleImplementation: false })
+  const confirm = {
+    action: 'confirm',
+    revision: 0,
+    capability: 'delivery',
+    component: 'engine',
+    reason: 'fixture',
+    ruleImplementation: true,
+  }
+  const first = { ...confirm, digest: left.digest, target: left.path }
+  const second = { ...confirm, digest: right.digest, target: right.path }
+  expect(read(first)).toMatchObject({ confirmed: 1, multiFileRules: 0 })
+  expect(read({ ...second, target: left.path })).toMatchObject({ confirmed: 2, multiFileRules: 0 })
+  const updated = read({ ...second, revision: 2, component: 'adapter' })
+  expect(updated).toMatchObject({ confirmed: 2, multiFileRules: 1 })
+  expect(updated.candidates.every((c) => c.ruleImplementation)).toBe(true)
+  const evidence = (date: string) => {
+    const analysis = sample(date, inputs)
+    return riskEvidence(
+      {
+        sha: commit,
+        committedAt: date,
+        signals: [file, revised].map((path) => ({
+          path,
+          errors: [],
+          actions: [],
+          machines: [],
+          guards: [{ name: 'guard', line: 4, digest: 'd'.repeat(64) }],
+        })),
+      },
+      undefined,
+      analysis.mappings,
+    )
+  }
+  expect(evidence(cutoff).duplicatedRules).toBeUndefined()
+  expect(evidence(reviewAt).duplicatedRules).toHaveLength(1)
+  expect(evidence(reviewAt).responsibilitySpreads).toMatchObject([
+    { responsibility: 'delivery', components: ['adapter', 'engine'] },
+  ])
+  expect(read({ ...first, ruleImplementation: undefined, revision: 1 }).multiFileRules).toBe(0)
+  expect(evidence(reviewAt).duplicatedRules).toBeUndefined()
+  expect(
+    read({ action: 'reject', digest: right.digest, revision: 3, reason: 'incorrect' }).confirmed,
+  ).toBe(1)
+  expect(
+    sample(reviewAt, inputs).mappings.confirmedFormal.some((m) => m.from.kind === 'rule'),
+  ).toBe(false)
+})
+
+it('rejects a forged rule designation for a non-rule version without creating a review', () => {
+  publish('confirmed', file, 'goal')
+  const data = sample(cutoff)
+  repo.architectureP1.replaceSemanticMapping(project, commit, data.algorithmVersion, data)
+  const candidate = read().candidates[0]
+  if (!candidate) throw new Error('missing goal')
+  expect(candidate.ruleEligible).toBe(false)
+  const request = {
+    action: 'confirm',
+    digest: candidate.digest,
+    revision: 0,
+    target: file,
+    component: 'app',
+    capability: 'build',
+    reason: 'fixture',
+  }
+  expect(() => read({ ...request, ruleImplementation: true })).toThrow(/规则/)
+  expect(() => read({ ...request, ruleImplementation: 'true' })).toThrow(/规则/)
+  expect(() => read({ ...request, action: 'reject', ruleImplementation: true })).toThrow(/规则/)
+  expect(read().confirmed).toBe(0)
+  expect(read(request).confirmed).toBe(1)
 })

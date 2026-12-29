@@ -82,7 +82,9 @@ function candidatesAt(repo: Repository, context: Context, commit: string, now: s
         .digest('hex')
       const status = currentEntry(repo, context, key, now)
       const decision = latest.get(reviewKey(key))
-      return { digest, status, key, decision }
+      const ruleEligible =
+        status === 'confirmed' && repo.libraryStore.version(key.id, key.version)?.domain === 'rule'
+      return { digest, status, key, decision, ruleEligible }
     }),
   )
   return { production, items }
@@ -90,27 +92,57 @@ function candidatesAt(repo: Repository, context: Context, commit: string, now: s
 
 type Selection = ReturnType<typeof candidatesAt>
 
-function describeCandidate({ key, digest, status, decision }: Selection['items'][number]) {
+function describeCandidate({
+  key,
+  digest,
+  status,
+  decision,
+  ruleEligible,
+}: Selection['items'][number]) {
+  const state = decision ?? {
+    action: 'pending',
+    revision: 0,
+    target: key.path,
+    capability: '',
+    component: '',
+    reason: '',
+    reviewedAt: null,
+    ruleImplementation: false,
+  }
   return {
     digest,
     status,
     id: key.id,
+    ruleEligible,
+    ruleImplementation: state.ruleImplementation === true,
     path: key.path,
     version: key.version,
-    action: decision?.action ?? 'pending',
-    revision: decision?.revision ?? 0,
-    target: decision?.target ?? key.path,
-    capability: decision?.capability ?? '',
-    component: decision?.component ?? '',
-    reason: decision?.reason ?? '',
-    reviewedAt: decision?.reviewedAt ?? null,
+    action: state.action,
+    revision: state.revision,
+    target: state.target,
+    capability: state.capability,
+    component: state.component,
+    reason: state.reason,
+    reviewedAt: state.reviewedAt,
   }
+}
+
+function multiFileRules(active: readonly SemanticReview[]) {
+  const rules = new Map<string, Set<string>>()
+  for (const review of active) {
+    if (review.ruleImplementation !== true) continue
+    const paths = rules.get(review.id) ?? new Set<string>()
+    paths.add(review.target)
+    rules.set(review.id, paths)
+  }
+  return [...rules.values()].filter((paths) => paths.size > 1).length
 }
 
 function readback(snapshot: Selection) {
   const active: SemanticReview[] = []
   const entries: LibraryEntrySnapshot[] = []
-  const candidates = snapshot.items.map(({ key, digest, status, decision }) => {
+  const candidates = snapshot.items.map((item) => {
+    const { key, status, decision } = item
     if (status === 'confirmed' && decision?.action === 'confirm') {
       active.push(decision)
       entries.push({
@@ -119,7 +151,7 @@ function readback(snapshot: Selection) {
         versions: [{ version: key.version, status: 'confirmed' }],
       })
     }
-    return describeCandidate({ key, digest, status, decision })
+    return describeCandidate(item)
   })
   const formal = analyzeSemanticMapping({
     library: [...new Map(entries.map((e) => [e.id, e])).values()],
@@ -129,6 +161,7 @@ function readback(snapshot: Selection) {
   return {
     candidates,
     confirmed: active.length,
+    multiFileRules: multiFileRules(active),
     componentsPerCapability: formal.summary.componentsPerCapability.value,
     capabilitiesPerComponent: formal.summary.capabilitiesPerComponent.value,
   }
@@ -145,7 +178,19 @@ const allowed = new Set([
   'capability',
   'component',
   'reason',
+  'ruleImplementation',
 ])
+
+function implementationRole(body: Payload, candidate: Selection['items'][number]) {
+  if (body['ruleImplementation'] === undefined) return {}
+  if (
+    body['ruleImplementation'] !== true ||
+    body['action'] !== 'confirm' ||
+    !candidate.ruleEligible
+  )
+    throw new Error('只能将已确认版本的规则条目标记为规则实现')
+  return { ruleImplementation: true as const }
+}
 
 function addDecision(
   input: { repo: Repository; context: Context; commit: string; now: string },
@@ -175,6 +220,7 @@ function addDecision(
     context.project,
     {
       ...candidate.key,
+      ...implementationRole(body, candidate),
       commit,
       action,
       target,

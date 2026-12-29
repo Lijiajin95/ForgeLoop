@@ -9,6 +9,7 @@ export interface ReviewKey {
 }
 
 export interface SemanticReview extends ReviewKey {
+  readonly ruleImplementation?: true
   readonly revision: number
   readonly commit: string
   readonly action: string
@@ -35,7 +36,11 @@ export function reviewHistory(db: DatabaseSync, project: string, cutoff: string)
   const rows = db
     .prepare(
       `SELECT * FROM architecture_semantic_reviews WHERE project=? AND julianday(reviewed_at)<=julianday(?)
-   AND actor GLOB 'web-session:?*' AND source='architecture-mapping-review' ORDER BY revision`,
+   AND actor GLOB 'web-session:?*' AND (source='architecture-mapping-review'
+      OR (source='architecture-rule-review' AND action='confirm' AND EXISTS (
+        SELECT 1 FROM library_entry_versions v WHERE v.id=entry_id AND v.version=entry_version
+        AND v.body_sha256=architecture_semantic_reviews.body_sha256 AND v.domain='rule'
+      ))) ORDER BY revision`,
     )
     .all(project, cutoff)
   return rows.map((row) => ({
@@ -45,6 +50,7 @@ export function reviewHistory(db: DatabaseSync, project: string, cutoff: string)
     path: String(row['original_path']),
     revision: Number(row['revision']),
     action: String(row['action']),
+    ...(row['source'] === 'architecture-rule-review' ? { ruleImplementation: true as const } : {}),
     commit: String(row['commit_sha']),
     target: String(row['target_path']),
     capability: String(row['capability']),
@@ -83,7 +89,7 @@ export function appendReview(
     input.component,
     input.reason,
     'web-session:' + proof.sessionId,
-    'architecture-mapping-review',
+    input.ruleImplementation === true ? 'architecture-rule-review' : 'architecture-mapping-review',
     input.reviewedAt,
   )
 }
@@ -105,5 +111,8 @@ export function reviewedMappings(decision: SemanticReview): MappingDeclaration[]
     pair({ kind: 'requirement', id: decision.id }, file),
     pair(component, file),
     pair(capability, component),
+    ...(decision.ruleImplementation === true
+      ? [pair({ kind: 'rule', id: decision.id }, file)]
+      : []),
   ]
 }
