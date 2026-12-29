@@ -131,6 +131,37 @@ describe('answer write-back', () => {
     expect(entry.body).toContain('> 第二行也保留。')
   })
 
+  it('matches aliases against confirmed topics and earlier answers in the same batch', () => {
+    const result = writeAnswerDecisions({
+      recordsRoot,
+      repo,
+      reqId: 'qa',
+      now: '2026-11-14T00:00:00.000Z',
+      answers: [
+        answer,
+        { ...answer, questionId: 'Q1-2', question: '第二问' },
+        { ...answer, questionId: 'Q1-3', question: '第三问' },
+      ],
+      gaps: [
+        { ...gap, topic: '产品范围' },
+        { ...gap, question: '第二问', topic: '需求修订' },
+        { ...gap, question: '第三问', topic: 'REQUIREMENT . REVISION' },
+      ],
+      existing: [
+        { id: 'scope', status: 'confirmed', topics: ['product.scope'] },
+        {
+          id: 'manual',
+          status: 'confirmed',
+          domain: 'reference',
+          topics: ['requirement.revision'],
+        },
+      ],
+    })
+    expect(result.written).toEqual(['Q1-2'])
+    expect(result.skipped).toHaveLength(2)
+    expect(repo.libraryStore.list().map((row) => row.id)).toEqual(['decision.qa.q1-2'])
+  })
+
   it('writes matched gaps and skips missing or already confirmed topics', () => {
     const result = writeAnswerDecisions({
       recordsRoot,

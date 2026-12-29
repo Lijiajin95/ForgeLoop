@@ -143,7 +143,10 @@ function publishOrderRule(runtime: ForgeLoopRuntime, status: 'confirmed' | 'draf
   return result.path
 }
 
-function libraryAnalysis(overrides: Record<string, unknown> = {}): string {
+function libraryAnalysis(
+  overrides: Record<string, unknown> = {},
+  used = [orderConvention],
+): string {
   return requirementAnalysis({
     business_points: [point({ basis: 'project_convention', source: 'library:rules.order-status' })],
     references: [
@@ -160,13 +163,27 @@ function libraryAnalysis(overrides: Record<string, unknown> = {}): string {
     ],
     library_review: {
       reviewed: [{ id: orderConvention, mode: 'read' }],
-      used: [orderConvention],
+      used,
       gaps: [],
     },
   })
 }
 
 describe('versioned library conventions', () => {
+  it('rejects a formally cited library entry omitted from used even when the excerpt is valid', async () => {
+    const runtime = makeRuntime(tempProject(), libraryAnalysis({}, []))
+    try {
+      publishOrderRule(runtime, 'confirmed', statusRule)
+      const reqId = submit(runtime)
+      const outcome = await runtime.analyzeRequirement(reqId)
+      expect(outcome.ok).toBe(false)
+      expect(outcome.message).toContain('library_review.used')
+      expect(runtime.repo.latestAnalysis(reqId)).toBeNull()
+    } finally {
+      runtime.close()
+    }
+  })
+
   it('records the effective confirmed version despite a newer draft without project Markdown', async () => {
     const runtime = makeRuntime(tempProject(), libraryAnalysis())
     try {

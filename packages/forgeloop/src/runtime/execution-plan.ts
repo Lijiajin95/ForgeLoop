@@ -279,6 +279,7 @@ export class ExecutionPlan {
     previousAnalysis: RequirementAnalysis | null
     historicalIds: readonly string[]
     libraryEntries: readonly LibraryEntry[]
+    coverageEntries: readonly LibraryEntry[]
   }):
     | { ok: true; prepared: ReturnType<ExecutionPlan['validatedDraft']> }
     | {
@@ -298,6 +299,7 @@ export class ExecutionPlan {
         previousAnalysis: input.previousAnalysis,
         historicalIds: input.historicalIds,
         libraryEntries: input.libraryEntries,
+        coverageEntries: input.coverageEntries,
       })
       return { ok: true, prepared }
     } catch (error) {
@@ -417,6 +419,7 @@ export class ExecutionPlan {
         version,
         ...history,
         libraryEntries: library.entries,
+        coverageEntries: library.coverageEntries,
       })
       if (!prepared.ok) {
         if (call + 1 < budget.maxCalls) {
@@ -447,6 +450,7 @@ export class ExecutionPlan {
     previousAnalysis: RequirementAnalysis | null
     historicalIds: readonly string[]
     libraryEntries: readonly LibraryEntry[]
+    coverageEntries: readonly LibraryEntry[]
   }): {
     draft: AnalysisDraft
     openAfter: readonly string[]
@@ -518,6 +522,11 @@ export class ExecutionPlan {
     validateLibraryReview({
       review: draft.libraryReview,
       entries: input.libraryEntries,
+      coverageEntries: input.coverageEntries,
+      citedIds: draft.references
+        .filter((ref) => ref.kind === 'library_entry')
+        .map((ref) => ref.locator),
+      openQuestions: input.openQuestions.map((q) => q.text),
       clarifications: draft.clarifications,
     })
     return { draft, openAfter, analysisVersion }
@@ -648,6 +657,7 @@ export class ExecutionPlan {
 
   private libraryContext(requirement: Requirement): {
     entries: readonly LibraryEntry[]
+    coverageEntries: readonly LibraryEntry[]
     index: string
     digest: string
     warnings: readonly string[]
@@ -659,14 +669,18 @@ export class ExecutionPlan {
       now: this.deps.now(),
     })
     const taxonomy = loadTaxonomy(this.deps.config)
+    const input = requirementTextOf(requirement)
+    const coverageEntries = loaded.entries.map((item) => item.entry)
     const entries = applicableLibraryEntries(
-      loaded.entries.map((item) => item.entry),
+      coverageEntries,
       taxonomy,
-      requirementTextOf(requirement),
+      input,
+      this.deps.repo.analysisStore.libraryHints(this.deps.config.project, requirement.reqId, input),
     )
     const applicable = new Set(entries.map((entry) => entry.id))
     return {
       entries,
+      coverageEntries,
       index: renderAnalysisLibraryBatches(entries),
       digest: renderLibraryDigest({
         entries: loaded.digest.entries.filter((entry) => applicable.has(entry.id)),

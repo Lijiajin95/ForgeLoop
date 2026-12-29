@@ -168,6 +168,99 @@ describe('library and analysis incident recovery', () => {
   )
 })
 
+describe('same-project library reuse', () => {
+  it('selects a current rule from a matching prior input without adopting old conclusions', async () => {
+    const root = newRoot()
+    const ids = Array.from({ length: 24 }, (_, i) => 'terms.rule-' + i)
+    for (const id of ids) writeEntry(root, id)
+    saveTaxonomy(root, {
+      nodes: [{ id: 'terms', name: '术语表', scope: '', parent: '', aliases: [] }],
+      assignments: ids.map((entryId) => ({
+        entryId,
+        type: 'rule',
+        domain: 'terms',
+        crossRefs: [],
+      })),
+    })
+    const run = vi.fn((request: AgentRunRequest): Promise<AgentRunResult> =>
+      asyncResult(() => ({
+        status: 'completed',
+        text: withPromptRequirementSource(
+          request.prompt,
+          structuredSpecOf({
+            goal: text,
+            scenarios: ['打开订单页面'],
+            acceptance_criteria: ['可取消符合条件的订单'],
+            clarifications: [],
+            library_review: {
+              reviewed: [{ id: 'terms.rule-0', mode: 'read' }],
+              used: ['terms.rule-0'],
+              gaps: [],
+            },
+          }),
+        ),
+        sessionId: 'product',
+        transcriptPath: request.transcriptPath,
+        durationMs: 1,
+        reason: '',
+        toolCalls: [],
+      })),
+    )
+    const runtime = runtimeFor(root, { run })
+    const repo = runtime.repo
+    const seed = (i: number, project = 'demo', input = text) => {
+      const reqId = 'old-' + i
+      repo.submit({ reqId, project, text: input, submittedBy: 'test', source: 'test', now: at })
+      repo.recordAnalysis({
+        reqId,
+        analysisVersion: 1,
+        requirementVersion: 1,
+        goal: '历史输入',
+        scenarios: [],
+        acceptanceCriteria: [],
+        clarifications: [],
+        createdAt: at,
+        references: [
+          {
+            id: 'REF-1',
+            kind: 'library_entry',
+            locator: 'terms.rule-' + i,
+            version: '旧口径',
+            excerpt: 'Evidence',
+            pointIds: [],
+            acceptanceIds: [],
+          },
+        ],
+      })
+      return reqId
+    }
+    try {
+      seed(0)
+      seed(1, 'another')
+      seed(2, 'demo', '订单页面支持取消退款')
+      repo.setStatus(seed(3), 'cancelled', 'stop')
+      repo.appendVersion({
+        reqId: seed(4),
+        text: '已修订',
+        revisedBy: 'test',
+        source: 'test',
+        now: at,
+      })
+      const reqId = submittedReqId(
+        runtime.submit({ text, by: 'owner', source: 'dsh-session:reuse:message', analyze: false }),
+      )
+      const result = await runtime.analyzeRequirement(reqId)
+      expect(result.ok, result.message).toBe(true)
+      const prompt = vi.mocked(run).mock.calls[0]?.[0].prompt
+      expect(prompt).toContain('terms.rule-0｜')
+      expect(prompt).not.toMatch(/terms\.rule-[1-4]｜/u)
+      expect(prompt).not.toContain('旧口径')
+    } finally {
+      runtime.close()
+    }
+  })
+})
+
 describe('analysis incident recovery', () => {
   it('analyzes a classified requirement with mandatory rules and its own domain only', async () => {
     const root = newRoot()

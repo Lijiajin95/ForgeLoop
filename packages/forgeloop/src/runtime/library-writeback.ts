@@ -4,6 +4,8 @@ import { errorMessage } from '../domain/errors.js'
 import {
   LIBRARY_MAX_BODY_BYTES,
   LibraryError,
+  confirmedTopicMap,
+  normalizeLibraryTopic,
   parseLibraryEntry,
   parseLibraryReview,
   type LibraryGap,
@@ -29,6 +31,7 @@ export interface AnswerDecisionInput extends DecisionTarget {
   readonly existing: ReadonlyArray<{
     readonly id: string
     readonly status: string
+    readonly domain?: string | undefined
     readonly topics: readonly string[]
   }>
 }
@@ -51,10 +54,6 @@ export function gapsFromReviewText(text: string): readonly LibraryGap[] {
   } catch {
     return []
   }
-}
-
-function normalizeTopic(value: string): string {
-  return value.trim().toLowerCase()
 }
 
 function decisionId(reqId: string, questionId: string): string {
@@ -154,11 +153,7 @@ export function writeAnswerDecision(input: Parameters<typeof answerDecision>[0])
 }
 
 export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecisionResult {
-  const confirmed = new Set<string>()
-  for (const entry of input.existing) {
-    if (entry.status !== 'confirmed') continue
-    for (const topic of entry.topics) confirmed.add(normalizeTopic(topic))
-  }
+  const confirmed = new Set(confirmedTopicMap(input.existing).keys())
   const written: string[] = []
   const skipped: string[] = []
   const documents: ReturnType<typeof answerDecision>[] = []
@@ -168,7 +163,7 @@ export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecision
       skipped.push(`${answer.questionId}：没有对应的库缺口`)
       continue
     }
-    const key = normalizeTopic(gap.topic)
+    const key = normalizeLibraryTopic(gap.topic)
     if (confirmed.has(key)) {
       skipped.push(`${answer.questionId}：主题 ${gap.topic} 已有 confirmed 结论`)
       continue
