@@ -363,6 +363,7 @@ function makePipeline(
     stubFinalize?: boolean
     onFinalize?: () => void
     onOpenVerification?: () => void
+    onVerify?: () => void
     attempts?: readonly Record<string, unknown>[]
     requests?: readonly Record<string, unknown>[]
   } = {},
@@ -470,6 +471,7 @@ function makePipeline(
       verifyCandidate: (input: Record<string, unknown>) =>
         asyncResult(() => {
           verifyInputs.push(input)
+          options.onVerify?.()
           return verifyQueue.shift() ?? passVerify()
         }),
     },
@@ -1656,6 +1658,81 @@ describe('candidate recovery evidence', () => {
     expect(outcome.detail).toContain('同一候选的同一确定性失败已重复（test_error：无阻断项）')
     expect(statuses.at(-1)?.[1]).toBe('blocked')
     expect(commitRecords).toEqual([])
+  })
+})
+
+describe('candidate identity while independent verification is pending', () => {
+  function revise() {
+    const current = requireValue(requirement)
+    requirement = {
+      ...current,
+      versions: [
+        ...current.versions,
+        { ...requireValue(current.versions[0]), version: 2, text: '替换原始交付范围' },
+      ],
+    }
+  }
+
+  it.each(['cancel', 'revise'])(
+    'stops on %s when a repair produces a new candidate',
+    async (action) => {
+      verifyQueue = [
+        {
+          state: 'block',
+          detail: '测试失败',
+          blocking: ['缺少断言'],
+          verification: verificationRecord('block'),
+        },
+      ]
+      const pipeline = makePipeline({
+        onFinalize: () => {
+          if (finalizeCalls.length !== 1) return
+          if (action === 'revise') revise()
+          else requirement = { ...requireValue(requirement), status: 'cancelled' }
+        },
+      })
+      const result = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+      expect(result.state, result.detail).toBe('failed')
+      expect(result.detail).toContain(action === 'revise' ? '需求已修订' : '已取消')
+      expect(verifyInputs).toHaveLength(1)
+      expect(commitCalls).toEqual([])
+      expect(closed).toEqual(['verify-1'])
+    },
+  )
+
+  it('never submits a passing result for a requirement revised during verification', async () => {
+    const pipeline = makePipeline({ onVerify: revise })
+    const result = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+    expect(result).toEqual({ state: 'failed', detail: '需求已修订，不能使用旧验证方案' })
+    expect(verifyInputs).toHaveLength(1)
+    expect(commitCalls).toEqual([])
+    expect(statuses.some(([, status]) => status === COMMITTED)).toBe(false)
+  })
+
+  it('rechecks durable failure history when a deferred session opens', async () => {
+    const attempts: Array<Record<string, unknown>> = []
+    const pipeline = makePipeline({
+      attempts,
+      onOpenVerification: () => {
+        const failure = {
+          verdict: 'block',
+          requirementVersion: 1,
+          failureKind: 'test_error',
+          workspaceSha256: 'original',
+          blocking: ['重复失败'],
+          reason: '',
+          verifiedAt: NOW,
+        }
+        attempts.push({ ...failure, attemptNumber: 1 }, { ...failure, attemptNumber: 2 })
+      },
+    })
+    const result = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+    expect(result.state).toBe('failed')
+    expect(result.detail).toContain('同一候选的同一确定性失败已重复')
+    expect(statuses.at(-1)?.[1]).toBe('blocked')
+    expect(verifyInputs).toEqual([])
+    expect(commitCalls).toEqual([])
+    expect(closed).toEqual(['verify-1'])
   })
 })
 
