@@ -1329,7 +1329,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           detail: `测试未通过且自动修复达到 ${MAX_REPAIR_ROUNDS} 轮上限`,
         }
       }
-      const inactive = this.inactiveReason(reqId)
+      const inactive = this.inactiveReason(reqId, plan.requirementVersion)
       if (inactive !== null) return { state: 'failed', detail: inactive }
       if (round > 1) {
         const governed = await this.governCandidate({ ...input, candidate, allowRepair: false })
@@ -1354,7 +1354,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         signal,
         verification: input.verification,
       })
-      const afterVerifyInactive = this.inactiveReason(reqId)
+      const afterVerifyInactive = this.inactiveReason(reqId, plan.requirementVersion)
       if (afterVerifyInactive !== null) return { state: 'failed', detail: afterVerifyInactive }
       if (verificationPrepBlocked(verification)) {
         return this.recordVerificationPrepFailure(reqId, verification.detail)
