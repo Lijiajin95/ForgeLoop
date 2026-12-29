@@ -1,13 +1,13 @@
 import type { Requirement } from '../domain/requirement.js'
 import type { Repository, ServiceRequestRecord } from '../records/repository.js'
-import type { TaskPlan } from '../domain/task-plan.js'
+import { planForRevision, type TaskPlan } from '../domain/task-plan.js'
 import {
   parsePlanReview,
   parseVerificationReport,
   type PlanReview,
   type VerificationReport,
 } from '../domain/verification.js'
-import { taskIdOfFailureRound } from './board.js'
+import { planCommit, taskIdOfFailureRound, verificationIsFresh } from './board.js'
 import { MAX_ROUNDS_PER_GRANT } from '../domain/counting.js'
 import {
   TASK_RUN_AWAITING_USER,
@@ -51,7 +51,7 @@ export function verificationView(
   },
 ): unknown {
   const { reqId, plan, artifacts } = input
-  const commit = repo.latestCommit(reqId)
+  const commit = planCommit(repo, plan)
   const record = commit
     ? repo.verificationForCandidate(reqId, plan.planVersion, commit.candidateSha256)
     : repo.verification(reqId, plan.planVersion)
@@ -82,7 +82,7 @@ export function verificationView(
     reportSha256: record.reportSha256,
     sessionId: record.sessionId,
     verifiedAt: record.verifiedAt,
-    fresh: currentIdentity !== '' && currentIdentity === record.candidateSha256,
+    fresh: verificationIsFresh(record, currentIdentity, plan.requirementVersion),
   }
 }
 
@@ -116,7 +116,7 @@ export function buildRequirementView(
   const requestView = hooks.requestView
   const latestAnalysis = repo.latestAnalysis(requirement.reqId)
   const plans = repo.taskPlans(requirement.reqId)
-  const latestPlan = plans[plans.length - 1]
+  const latestPlan = planForRevision(plans.at(-1), requirement.versions.length)
   const approval = latestPlan ? repo.planApproval(requirement.reqId, latestPlan.planVersion) : null
   const artifacts = latestPlan ? repo.taskArtifacts(requirement.reqId, latestPlan.planVersion) : []
   const runs = latestPlan ? repo.taskRuns(requirement.reqId, latestPlan.planVersion) : []
@@ -164,7 +164,7 @@ export function buildRequirementView(
     failureRounds: recordedFailures.length,
     grants,
     failureRoundDetails: recordedFailures.map((round) => {
-      const taskId = taskIdOfFailureRound(latestPlan ?? null, round.roundId)
+      const taskId = taskIdOfFailureRound(latestPlan, round.roundId)
       return {
         roundId: round.roundId,
         stage: round.stage,

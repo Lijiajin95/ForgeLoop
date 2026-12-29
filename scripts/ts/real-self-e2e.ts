@@ -57,8 +57,12 @@ import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
 import { observeSubmission, submissionDiagnostic, submitOutcome } from './real-self-submit.ts'
 import { recordStage, submissionPrompt } from './real-self-stages.ts'
-import { addCheckScriptActiveRoot } from './real-self-scope.ts'
-import { REAL_SELF_CHECK_SCRIPT, configureProjectHooks } from './real-self-check.ts'
+import { protectSelfChecks } from './real-self-scope.ts'
+import {
+  REAL_SELF_CHECK_SCRIPT,
+  SELF_CHECK_CONFIG,
+  configureProjectHooks,
+} from './real-self-check.ts'
 import * as taskDelivery from './real-self-task-delivery.ts'
 import {
   DELIVERED_TASK_STATES,
@@ -488,10 +492,9 @@ function createProjectWorktree(project: string): void {
   configureProjectHooks(project)
 }
 
-function allowRequirementCheckScriptScope(project: string): void {
+function protectSelfProjectScope(project: string): void {
   const path = join(project, '.forgeloop.json')
-  if (!existsSync(path)) return
-  writeFileSync(path, addCheckScriptActiveRoot(readFileSync(path, 'utf8')), 'utf8')
+  writeFileSync(path, protectSelfChecks(readFileSync(path, 'utf8')), 'utf8')
 }
 
 /** 基线文件先提交，保证需求提交时项目干净、候选 diff 只含模型改动。 */
@@ -581,7 +584,7 @@ function writeCoordinatorConfig(paths: Paths): void {
       maxTurnSeconds: TURN_TIMEOUT_SECONDS,
       idleTimeoutSeconds: 600,
     },
-    formalTestTimeoutSeconds: 300,
+    ...SELF_CHECK_CONFIG,
     devPrecheckCommand: ['node', 'scripts/ts/dev-precheck.ts'],
     maxTaskAttempts: MAX_TASK_ATTEMPTS,
     failureRoundsPerGrant: MAX_FAILURE_ROUNDS,
@@ -597,7 +600,7 @@ function writeCoordinatorConfig(paths: Paths): void {
       allowCodeCommit: true,
       requireOwner: false,
       // 提交检查必须是真实验证候选的命令；m1-check 会跑 tsc 与定向 vitest，失败即拒绝提交。
-      commitCheckCommand: ['node', 'scripts/m1-check.mjs', '--commit'],
+      commitCheckCommand: ['node', 'scripts/m1-check.mjs', '--prepare-commit'],
     },
     ops: { enabled: false },
     worktreePrepareCommand: ['pnpm', '--filter', 'forgeloop-dsh', 'run', 'build'],
@@ -668,7 +671,7 @@ function writeTargetConfig(paths: Paths): void {
       maxTurnSeconds: TURN_TIMEOUT_SECONDS,
       idleTimeoutSeconds: 600,
     },
-    formalTestTimeoutSeconds: 300,
+    ...SELF_CHECK_CONFIG,
     devPrecheckCommand: ['node', 'scripts/ts/dev-precheck.ts'],
     maxTaskAttempts: MAX_TASK_ATTEMPTS,
     failureRoundsPerGrant: MAX_FAILURE_ROUNDS,
@@ -681,7 +684,7 @@ function writeTargetConfig(paths: Paths): void {
       allowAnySource: true,
       allowCodeCommit: true,
       requireOwner: false,
-      commitCheckCommand: ['node', 'scripts/m1-check.mjs', '--commit'],
+      commitCheckCommand: ['node', 'scripts/m1-check.mjs', '--prepare-commit'],
     },
     ops: { enabled: false },
     worktreePrepareCommand: ['pnpm', '--filter', 'forgeloop-dsh', 'run', 'build'],
@@ -780,6 +783,10 @@ async function waitForDelivery(dbPath: string, reqId: string): Promise<Snapshot>
   let blockedSince: number | null = null
   while (Date.now() < deadline) {
     const snapshot = readSnapshot(dbPath, reqId)
+    if (snapshot.reviewExhausted)
+      throw new Error(
+        '业务终审上下文超限，推进请求已失败且没有待执行或运行中的动作（context_overflow）',
+      )
     const line = describeSnapshot(snapshot)
     if (line !== lastLine) {
       log(`进度：${line}`)
@@ -1330,6 +1337,10 @@ async function waitForSuccessor(dbPath: string, reqId: string): Promise<Snapshot
   let blockedSince: number | null = null
   while (Date.now() < deadline) {
     const snapshot = readSnapshot(dbPath, reqId)
+    if (snapshot.reviewExhausted)
+      throw new Error(
+        '业务终审上下文超限，推进请求已失败且没有待执行或运行中的动作（context_overflow）',
+      )
     const line = describeSnapshot(snapshot)
     if (line !== lastLine) {
       log(`升级后进度：${line}`)
@@ -1548,7 +1559,7 @@ function prepareRun(
     check: REAL_SELF_CHECK_SCRIPT,
     pack: PACKAGE_SCRIPT,
   })
-  allowRequirementCheckScriptScope(paths.project)
+  protectSelfProjectScope(paths.project)
   summary['baselineCommit'] = commitBaseline(paths.project)
 
   log('构建当前插件 tarball，并准备隔离的协调/提交 profile')

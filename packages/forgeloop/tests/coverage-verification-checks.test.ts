@@ -808,6 +808,12 @@ function reusePlan(
   }
 }
 
+it('does not dispatch a manually activated context as a runtime plan', async () => {
+  const { registry, reqId, handle } = await harness()
+  await expect(registry.executePlan(reqId, handle.token)).rejects.toThrow(/不匹配/)
+  expect(registry.snapshot(reqId, handle.token)?.runs).toEqual([])
+})
+
 describe('verification check input changes', () => {
   it.each(['registration', 'reuse'])(
     'reruns identical checks when ignored inputs could not be listed during %s',
@@ -1378,3 +1384,20 @@ it.each([
     expect(snapshot?.runs).toMatchObject([{ label, category, exitCode: null, logPath: '' }])
   },
 )
+
+it('refuses unscoped Vitest on the single-check and sensitivity control paths', async () => {
+  const started = vi.fn((request: TestRunRequest) => testResult(request))
+  const { registry, reqId, handle } = await harness({
+    plan: planWith('broad', { argv: ['vitest', 'run'] }),
+    formalTest: started,
+  })
+  expect((await registry.run(reqId, 'broad')).text).toContain('全量套件')
+  const result = await registry.writeControl(reqId, {
+    label: 'broad',
+    patch: VALID_PATCH,
+    expectedFailureOutput: 'missing-value',
+  })
+  expect(result.text).toContain('全量套件')
+  expect(started).not.toHaveBeenCalled()
+  expect(registry.snapshot(reqId, handle.token)?.runs).toEqual([])
+})

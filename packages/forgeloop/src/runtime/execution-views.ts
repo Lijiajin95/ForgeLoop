@@ -7,7 +7,7 @@ import type { AnalysisAttempt } from '../domain/analysis.js'
 import { parseTaskExecution } from './task-execution.js'
 import { parseFormalTestHeader } from './service-helpers.js'
 import type { Requirement, RequirementAnalysis } from '../domain/requirement.js'
-import { requirementTitle } from './board.js'
+import { planCommit, readTaskPlan, requirementTitle } from './board.js'
 import { analysisRetryNotBefore } from './analysis-queue.js'
 import { parseVerificationReport } from '../domain/verification.js'
 
@@ -209,9 +209,9 @@ type AnalysisProgressAttempt = Pick<
 
 function analysisForVersion(
   analysis: RequirementAnalysis | null,
-  version: number | undefined,
+  version: number,
 ): RequirementAnalysis | null {
-  return version === undefined || analysis?.requirementVersion === version ? analysis : null
+  return analysis?.requirementVersion === version ? analysis : null
 }
 
 function unfinishedAnalysisProgress(
@@ -315,9 +315,9 @@ export function sessionRequirementView(
   const latest = requirement.versions[requirement.versions.length - 1]
   const analysis = analysisForVersion(
     repository.latestAnalysis(requirement.reqId),
-    analysisProgress?.requirementVersion,
+    requirement.versions.length,
   )
-  const plan = repository.latestTaskPlan(requirement.reqId)
+  const plan = readTaskPlan(repository, requirement)
   const approval = plan ? repository.planApproval(requirement.reqId, plan.planVersion) : null
   const artifacts = plan ? repository.taskArtifacts(requirement.reqId, plan.planVersion) : []
   return {
@@ -336,7 +336,7 @@ export function sessionRequirementView(
     delivered: artifacts.length,
     taskCount: plan?.tasks.length ?? 0,
     verification: sessionVerificationOf(repository, requirement.reqId, plan),
-    deployment: sessionDeploymentOf(repository, requirement.reqId),
+    deployment: sessionDeploymentOf(repository, requirement, plan),
     material: sessionMaterialOf(artifacts),
     ...(analysisProgress ? { analysisProgress } : {}),
   }
@@ -348,11 +348,11 @@ function sessionVerificationOf(
   plan: TaskPlan | null,
 ): SessionVerificationView | null {
   if (!plan) return null
-  const commit = repository.latestCommit(reqId)
+  const commit = planCommit(repository, plan)
   const record = commit
     ? repository.verificationForCandidate(reqId, plan.planVersion, commit.candidateSha256)
     : repository.verification(reqId, plan.planVersion)
-  if (!record) return null
+  if (record?.requirementVersion !== plan.requirementVersion) return null
   return verificationEntryOf(record)
 }
 
@@ -409,8 +409,19 @@ export function verificationHistoryOf(
   return history.filter((entry) => entry.candidateSha256 === reference)
 }
 
-function sessionDeploymentOf(repository: Repository, reqId: string): SessionDeploymentView | null {
-  const intents = repository.deploymentStore.deploymentIntentsForRequirement(reqId, 50)
+function sessionDeploymentOf(
+  repository: Repository,
+  requirement: Requirement,
+  plan: TaskPlan | null,
+): SessionDeploymentView | null {
+  const { reqId, versions } = requirement
+  let intents = repository.deploymentStore.deploymentIntentsForRequirement(reqId, 50)
+  if (versions.length > 1) {
+    if (!plan) return null
+    const digest = repository.candidateBuild(reqId, plan.planVersion)?.artifactSha256
+    if (digest === undefined || digest === '') return null
+    intents = intents.filter((intent) => intent.artifactSha256 === digest)
+  }
   const verified = intents.filter((intent) => intent.state === 'verified')
   const pending = intents.filter((intent) => DEPLOYMENT_PENDING_STATES.has(intent.state))
   const latest = verified[0] ?? intents[0]

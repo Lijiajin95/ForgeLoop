@@ -50,7 +50,7 @@ ${input.previousIssues.map((issue) => `- ${issue}`).join('\n')}
 规则：
 - 每个场景必须原样返回，checks 覆盖该场景的预期；每个必过场景至少一条正向 acceptance 检查，并至少一条 \`expect_failure: true\` 的错误对照。错误对照用无效输入、缺失依赖或越权操作触发，必须真实非零退出；不得读取或修改源码来制造失败。
 - 命令总数 1 到 30 条，label 全局唯一；同一场景内合并同类检查，单场景不超过 5 条，避免为每个条目单独造命令。优先引用公开 scripts、bin 或已有测试入口，不按实现细节猜内部函数。
-- 命令不得交互、联网或修改候选；需要脚本时先用测试材料工具写入 \`verification/\`，再在 argv 引用。
+- 命令不得交互、联网或修改候选；需要脚本时在 argv 中明确引用 \`verification/\` 下的路径；方案通过校验后再按提示写入材料，运行时将自动执行全部检查。
 ${
   input.engineeringCheck !== undefined && input.engineeringCheck.length > 0
     ? `- 项目配置了确定性工程静态门禁命令（与研发预检同源）：${JSON.stringify(input.engineeringCheck)}。验证计划必须至少有一条 category=regression 的检查直接运行它（label 例 engineering-static，argv 原样使用该数组，expect_failure=false）；类型检查、测试类型检查、循环依赖、预算等通用工程检查不得另写脚本重复实现。\n`

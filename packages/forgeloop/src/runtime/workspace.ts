@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { sha256OfText } from '../domain/delivery.js'
 import { prepareCommand } from './command-launch.js'
 import { RuleViolationError } from '../domain/errors.js'
@@ -14,11 +14,34 @@ export interface CommandResult {
 
 export interface RunCommandOptions {
   signal?: AbortSignal
+  captureStderr?: boolean
   timeoutMs?: number
   env?: NodeJS.ProcessEnv
 }
 
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+
+function stopCommandTree(child: ChildProcess): void {
+  if (child.pid === undefined) return
+  try {
+    if (process.platform === 'win32') {
+      const taskkill = win32.join(
+        process.env['SystemRoot'] ?? 'C:\\Windows',
+        'System32',
+        'taskkill.exe',
+      )
+      execFileSync(taskkill, ['/pid', String(child.pid), '/t', '/f'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5000,
+      })
+    } else {
+      process.kill(-child.pid, 'SIGKILL')
+    }
+  } catch {
+    child.kill('SIGKILL')
+  }
+}
 
 export function runCommand(
   command: string,
@@ -28,13 +51,16 @@ export function runCommand(
 ): Promise<CommandResult> {
   const timeoutMs = typeof options === 'number' ? options : (options.timeoutMs ?? 120_000)
   const extraEnv = typeof options === 'number' ? {} : (options.env ?? {})
+  const signal = typeof options === 'number' ? undefined : options.signal
+  const captureStderr = typeof options !== 'number' && options.captureStderr === true
+  if (signal?.aborted === true)
+    return Promise.resolve({ code: 1, stdout: '', stderr: '命令已取消' })
   // 研发副本与快照工作区在临时目录下会复制 `docs/verification/evidence/**` 里的长文件名；
   // Windows 默认 260 字符上限会让 `git add -A` 直接失败。按次传 `-c`，不改全局配置。
   const commandArgs = command === 'git' ? ['-c', 'core.longpaths=true', ...args] : [...args]
   return new Promise<CommandResult>((resolve) => {
     let settled = false
-    let timedOut = false
-    let overflow = false
+    let stopped = ''
     const finish = (result: CommandResult): void => {
       if (settled) return
       settled = true
@@ -48,6 +74,7 @@ export function runCommand(
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
+          detached: process.platform !== 'win32',
           env,
           windowsVerbatimArguments: launch.windowsVerbatimArguments,
         })
@@ -60,22 +87,23 @@ export function runCommand(
       resolve({ code: 1, stdout: '', stderr: `无法在 ${cwd} 启动 ${command}` })
       return
     }
-    const signal = typeof options === 'number' ? undefined : options.signal
-    const cancel = () => {
-      child.kill('SIGTERM')
+    const stop = (detail: string) => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      stopped = detail
+      stopCommandTree(child)
     }
-    if (signal?.aborted === true) cancel()
-    else signal?.addEventListener('abort', cancel, { once: true })
+    const cancel = () => stop('命令已取消')
+    signal?.addEventListener('abort', cancel, { once: true })
     child.once('close', () => signal?.removeEventListener('abort', cancel))
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
     let captured = 0
     const collect = (sink: Buffer[]) => (chunk: Buffer) => {
-      if (overflow) return
+      if (stopped) return
       captured += chunk.length
       if (captured > MAX_OUTPUT_BYTES) {
-        overflow = true
-        child.kill('SIGTERM')
+        stop(`命令输出超过 ${MAX_OUTPUT_BYTES} 字节`)
         return
       }
       sink.push(chunk)
@@ -86,8 +114,7 @@ export function runCommand(
     const timer =
       timeoutMs > 0
         ? setTimeout(() => {
-            timedOut = true
-            child.kill('SIGTERM')
+            stop(`命令超时（${timeoutMs} 毫秒）`)
           }, timeoutMs)
         : undefined
     timer?.unref()
@@ -100,15 +127,11 @@ export function runCommand(
       if (timer) clearTimeout(timer)
       const out = text(stdout)
       const err = text(stderr)
-      if (timedOut) {
-        finish({ code: 1, stdout: out, stderr: err || `命令超时（${timeoutMs} 毫秒）` })
+      if (stopped) {
+        finish({ code: 1, stdout: out, stderr: [stopped, err].filter(Boolean).join('\n') })
         return
       }
-      if (overflow) {
-        finish({ code: 1, stdout: out, stderr: err || `命令输出超过 ${MAX_OUTPUT_BYTES} 字节` })
-        return
-      }
-      finish({ code: code ?? 1, stdout: out, stderr: code === 0 ? '' : err })
+      finish({ code: code ?? 1, stdout: out, stderr: code === 0 && !captureStderr ? '' : err })
     })
   })
 }

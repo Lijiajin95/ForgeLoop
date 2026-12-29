@@ -24,6 +24,7 @@ export const BASE_NODE_IMAGE =
   'node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c'
 export const BASE_DSH_VERSION = '0.3.0-rc.2'
 export const BASE_PNPM_VERSION = '11.28.5'
+const BASE_JUST_VERSION = '1.59.0'
 
 export interface VerificationImagePin {
   readonly tag: string
@@ -31,6 +32,7 @@ export interface VerificationImagePin {
   readonly nodeImage: string
   readonly dshVersion: string
   readonly pnpmVersion: string
+  readonly justVersion: string
   readonly lockfileSha256: string
   readonly dockerfileSha256: string
   readonly builtAt: string
@@ -92,6 +94,7 @@ export function parseImagePin(raw: string): VerificationImagePin | null {
     !nodeImage.includes('@sha256:') ||
     dshVersion === undefined ||
     pnpmVersion === undefined ||
+    record['justVersion'] !== BASE_JUST_VERSION ||
     lockfileSha256Value === undefined ||
     dockerfileSha256 === undefined ||
     builtAt === undefined
@@ -105,6 +108,7 @@ export function parseImagePin(raw: string): VerificationImagePin | null {
     nodeImage,
     dshVersion,
     pnpmVersion,
+    justVersion: BASE_JUST_VERSION,
     lockfileSha256: lockfileSha256Value,
     dockerfileSha256,
     builtAt,
@@ -202,7 +206,7 @@ function dockerText(args: readonly string[]): string {
 }
 
 function buildBase(): VerificationImagePin {
-  const tag = 'forgeloop-verification-base:0.3.0-rc.2'
+  const tag = `forgeloop-verification-base:${BASE_DSH_VERSION}-just-${BASE_JUST_VERSION}`
   const npmRegistry = process.env['FORGELOOP_VERIFICATION_NPM_REGISTRY']?.trim() ?? ''
   const aptMirror = process.env['FORGELOOP_VERIFICATION_APT_MIRROR']?.trim() ?? ''
   const context = mkdtempSync(join(tmpdir(), 'forgeloop-base-'))
@@ -237,12 +241,24 @@ function buildBase(): VerificationImagePin {
   }
   const imageId = dockerText(['image', 'inspect', '--format', '{{.Id}}', tag])
   if (!IMAGE_ID.test(imageId)) throw new Error('base 镜像没有有效摘要')
+  const justVersion = dockerText([
+    'run',
+    '--rm',
+    '--network',
+    'none',
+    '--entrypoint',
+    'just',
+    imageId,
+    '--version',
+  ])
+  if (justVersion !== 'just ' + BASE_JUST_VERSION) throw new Error('验证镜像 just 版本不匹配')
   const pin: VerificationImagePin = {
     tag,
     imageId,
     nodeImage: BASE_NODE_IMAGE,
     dshVersion: BASE_DSH_VERSION,
     pnpmVersion: BASE_PNPM_VERSION,
+    justVersion: BASE_JUST_VERSION,
     lockfileSha256: lockfileDigest,
     dockerfileSha256,
     builtAt: new Date().toISOString(),

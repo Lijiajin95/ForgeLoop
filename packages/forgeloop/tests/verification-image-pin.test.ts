@@ -25,6 +25,7 @@ const PIN: VerificationImagePin = {
   nodeImage: BASE_NODE_IMAGE,
   dshVersion: '0.3.0-rc.2',
   pnpmVersion: '11.28.5',
+  justVersion: '1.59.0',
   lockfileSha256: 'b'.repeat(64),
   dockerfileSha256: 'e'.repeat(64),
   builtAt: '2026-12-16T00:00:00.000Z',
@@ -48,6 +49,13 @@ describe('verification base image pin', () => {
     expect(parseImagePin(JSON.stringify({ ...PIN, imageId: 'forgeloop-base:latest' }))).toBeNull()
     expect(parseImagePin(JSON.stringify({ ...PIN, nodeImage: 'node:26' }))).toBeNull()
     expect(parseImagePin(JSON.stringify({ ...PIN, lockfileSha256: 'abc' }))).toBeNull()
+  })
+
+  it('rejects a base without the hook runner or with a different just release', () => {
+    for (const justVersion of [undefined, '', '1.58.0']) {
+      expect(parseImagePin(JSON.stringify({ ...PIN, justVersion }))).toBeNull()
+    }
+    expect(parseImagePin(JSON.stringify(PIN))?.justVersion).toBe('1.59.0')
   })
 
   it('requires a full base definition digest in the pin', () => {

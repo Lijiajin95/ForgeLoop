@@ -7,6 +7,12 @@ import { resolveConfig } from '../src/config.js'
 import type { RequirementAnalysis } from '../src/domain/requirement.js'
 import type { AgentRunResult } from '../src/runtime/agent-runner.js'
 import { asyncResult } from './support/runtime.js'
+import { candidateIdentityOf } from '../src/domain/delivery.js'
+import { buildProjectFacts } from '../src/runtime/board.js'
+import {
+  sessionRequirementView,
+  sessionVerificationHistory,
+} from '../src/runtime/execution-views.js'
 
 const PROJECT = 'demo'
 const REQ = 'req-revision-pipeline'
@@ -188,6 +194,57 @@ function clearPending(): void {
   }
 }
 
+function deliver(planVersion: number, requirementVersion: number) {
+  const baselineCommit = 'b'.repeat(40)
+  runtime.repo.recordEvidence({
+    requirementId: REQ,
+    planVersion,
+    taskId: 't1',
+    baselineCommit,
+    workspacePath: root,
+    candidatePath: join(root, 'candidate.diff'),
+    testLogPath: join(root, 'test.log'),
+    reviewPath: join(root, 'review.json'),
+    devSession: 'dev',
+    reviewSession: 'review',
+    recordedAt: NOW,
+  })
+  runtime.repo.recordTaskArtifact({
+    requirementId: REQ,
+    planVersion,
+    taskId: 't1',
+    candidateSha256: CANDIDATE,
+    testEvidenceSha256: 'a'.repeat(64),
+    reviewSha256: 'b'.repeat(64),
+    acceptance: '筛选完成',
+    authorizationSource: 'test',
+    recordedAt: NOW,
+    baselineCommit,
+  })
+  const identity = candidateIdentityOf({
+    planVersion,
+    requirementVersion: planVersion,
+    baselineCommit,
+    candidateHashes: [CANDIDATE],
+  })
+  const previous = runtime.repo.verification(REQ, 1)
+  if (!previous) throw new Error('缺少初始验证')
+  runtime.repo.recordVerification({
+    ...previous,
+    planVersion,
+    requirementVersion,
+    candidateSha256: identity,
+    verifiedAt: '2026-11-26T00:01:00.000Z',
+  })
+  return identity
+}
+
+function sessionView() {
+  const requirement = runtime.repo.getRequirement(REQ)
+  if (!requirement) throw new Error('缺少需求')
+  return sessionRequirementView(runtime.repo, requirement)
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'forgeloop-revision-pipeline-'))
   runtime = makeRuntime()
@@ -199,6 +256,87 @@ afterEach(() => {
 })
 
 describe('修订后重新分析、准入与同版任务包', () => {
+  it('旧交付只在历史中可查，新版待分析时不继承任务、验证或进度', () => {
+    seedV1()
+    const identity = deliver(1, 1)
+    const verified = { candidateSha256: identity, verdict: 'pass', fresh: true }
+    expect(runtime.statusBoard().requirements[0]?.verification).toMatchObject(verified)
+    expect(runtime.requirementDetail(REQ).data).toMatchObject({ verification: verified })
+    expect(sessionView()).toMatchObject({ taskCount: 1, delivered: 1 })
+    revise()
+    const board = runtime.statusBoard()
+    expect(board.requirements[0]).toMatchObject({
+      version: 2,
+      planVersion: null,
+      progress: { total: 0, delivered: 0 },
+      verification: null,
+      businessReview: null,
+    })
+    expect(board.tasks).toEqual([])
+    expect(runtime.requirementDetail(REQ).data).toMatchObject({
+      latestPlan: null,
+      plans: [{ planVersion: 1, requirementVersion: 1 }],
+      progress: { total: 0, delivered: 0 },
+      admission: null,
+      approval: null,
+      artifacts: [],
+      delivered: [],
+      verification: null,
+      businessReview: null,
+    })
+    expect(sessionVerificationHistory(runtime.repo, REQ, identity)).toMatchObject([
+      { candidateSha256: identity, verdict: 'pass' },
+    ])
+    expect(runtime.requirementAuthorization(REQ).status).toBe('stale')
+  })
+
+  it('按旧方案号仍能读任务与执行过程，默认查询只返回当前修订', () => {
+    seedV1()
+    deliver(1, 1)
+    revise()
+    expect(runtime.taskDetail(REQ, 't1').code).toBe('plan_missing')
+    expect(runtime.taskExecution({ reqId: REQ, taskId: 't1' }).code).toBe('plan_missing')
+    expect(runtime.showPlan(REQ).code).toBe('plan_missing')
+    expect(runtime.evidence(REQ).code).toBe('plan_missing')
+    expect(runtime.taskDetail(REQ, 't1', 1).data).toMatchObject({ planVersion: 1 })
+    expect(runtime.taskExecution({ reqId: REQ, taskId: 't1', planVersion: 1 }).data).toMatchObject({
+      planVersion: 1,
+    })
+    expect(runtime.showPlan(REQ, 1).data).toMatchObject({ plan: { requirementVersion: 1 } })
+  })
+
+  it('会话和项目事实不把旧目标与旧任务当成本次修订的工作', () => {
+    seedV1()
+    deliver(1, 1)
+    revise()
+    expect(sessionView()).toMatchObject({
+      version: 2,
+      planVersion: null,
+      taskCount: 0,
+      delivered: 0,
+      approved: false,
+      goal: '',
+      verification: null,
+      material: null,
+    })
+    const facts = buildProjectFacts({ repository: runtime.repo, project: PROJECT })
+    expect(facts.requirements[0]).toMatchObject({
+      version: 2,
+      planVersion: null,
+      taskCount: 0,
+      tasks: [],
+      goal: '',
+    })
+  })
+
+  it('候选摘要相同但验证绑定的修订不同时，看板与详情均标为过期', () => {
+    seedV1()
+    const identity = deliver(1, 2)
+    const stale = { candidateSha256: identity, fresh: false }
+    expect(runtime.statusBoard().requirements[0]?.verification).toMatchObject(stale)
+    expect(runtime.requirementDetail(REQ).data).toMatchObject({ verification: stale })
+    expect(sessionView().verification).toBeNull()
+  })
   it('修订后先要求当前版本准入，而不是被旧任务包拒绝', () => {
     seedV1()
     revise()
@@ -267,6 +405,18 @@ describe('修订后重新分析、准入与同版任务包', () => {
 
   it('重新分析并准入后生成绑定当前版本的新任务包', async () => {
     seedV1()
+    runtime.repo.recordCommit({
+      requirementId: REQ,
+      planVersion: 1,
+      candidateSha256: CANDIDATE,
+      commitSha: 'd'.repeat(40),
+      commitMessage: 'feat(test): earlier revision',
+      checkCommand: ['node', 'check'],
+      checkLogPath: 'check.log',
+      checkSha256: 'a'.repeat(64),
+      files: ['src/filter.ts'],
+      committedAt: NOW,
+    })
     revise()
     runtime.repo.recordAnalysis({ ...analysisOf(2), reqId: REQ })
     admit(2)
@@ -286,6 +436,22 @@ describe('修订后重新分析、准入与同版任务包', () => {
     expect(planned.state, planned.detail).toBe('done')
     expect(runtime.repo.latestTaskPlan(REQ)?.requirementVersion).toBe(2)
     expect(runtime.repo.latestTaskPlan(REQ)?.planVersion).toBe(2)
+    expect(runtime.statusBoard().requirements[0]?.progress.delivered).toBe(0)
+    const identity = deliver(2, 2)
+    const verification = { candidateSha256: identity, fresh: true }
+    expect(runtime.statusBoard().requirements[0]).toMatchObject({
+      version: 2,
+      planVersion: 2,
+      verification,
+      progress: { total: 1, delivered: 1 },
+    })
+    expect(runtime.requirementDetail(REQ).data).toMatchObject({
+      latestPlan: { requirementVersion: 2, planVersion: 2 },
+      commit: null,
+      verification,
+    })
+    expect(sessionView().verification?.candidateSha256).toBe(identity)
+    expect(runtime.showPlan(REQ, 1).data).toMatchObject({ analysis: { requirementVersion: 1 } })
   })
 
   it('修订后旧批准不能单独授权新版本', () => {

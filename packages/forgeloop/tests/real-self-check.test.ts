@@ -12,15 +12,53 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  SELF_CHECK_CONFIG,
   REAL_SELF_CHECK_SCRIPT,
   configureProjectHooks,
 } from '../../../scripts/ts/real-self-check.ts'
+
+import { requireSelfCommitHook } from '../../../scripts/ts/real-self-scope.ts'
+import { devPlanningPrompt } from '../src/runtime/prompts.js'
+import { REQUIREMENT } from '../../../scripts/ts/real-self-evidence.ts'
 
 const ROOT = join(import.meta.dirname, '..', '..', '..')
 
 function git(cwd: string, args: readonly string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
+
+it('plans the specified self check without conflicting npm workspace instructions', () => {
+  const createdAt = '2026-12-29T00:00:00Z'
+  const prompt = devPlanningPrompt(
+    {
+      reqId: 'req-planning',
+      project: 'm1-self',
+      status: 'specified',
+      blockedReason: '',
+      versions: [
+        { version: 1, text: REQUIREMENT, createdAt, revisedBy: 'fixture', source: 'test' },
+      ],
+      submittedBy: 'fixture',
+      source: 'test',
+    },
+    {
+      analysisVersion: 1,
+      requirementVersion: 1,
+      goal: '核对停滞说明',
+      scenarios: ['请求停滞'],
+      businessRules: [],
+      exceptions: [],
+      nonGoals: [],
+      acceptanceCriteria: ['显示最后进展'],
+      clarifications: [],
+      createdAt,
+    },
+    SELF_CHECK_CONFIG,
+  )
+  expect(prompt).toContain('["node","scripts/m1-check.mjs"]')
+  expect(prompt).not.toContain('--workspace')
+  expect(SELF_CHECK_CONFIG.formalTestTimeoutSeconds).toBeGreaterThanOrEqual(900)
+})
 
 describe('real-self baseline check script', () => {
   it('builds client.js before candidate-selected tests run in a clean isolated project', () => {
@@ -137,6 +175,36 @@ describe('real-self target project hooks', () => {
       })
       expect(commit.status, `${commit.stdout}\n${commit.stderr}`).toBe(0)
       expect(existsSync(join(project, 'hook-ran.txt'))).toBe(true)
+    } finally {
+      rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it('requires the real baseline hook before handing the full suite to git commit', () => {
+    const project = mkdtempSync(join(tmpdir(), 'fl-commit-hook-'))
+    try {
+      git(project, ['init', '-q'])
+      mkdirSync(join(project, '.githooks'))
+      const hook = join(project, '.githooks', 'pre-commit')
+      writeFileSync(hook, readFileSync(join(ROOT, '.githooks', 'pre-commit')))
+      chmodSync(hook, 0o755)
+      git(project, ['add', '.githooks/pre-commit'])
+      git(project, [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.invalid',
+        'commit',
+        '-qm',
+        'fixture',
+      ])
+      expect(() => requireSelfCommitHook(project)).toThrow(/hooksPath/)
+      configureProjectHooks(project)
+      expect(() => requireSelfCommitHook(project)).not.toThrow()
+      writeFileSync(hook, '#!/bin/sh\nexit 0\n')
+      expect(() => requireSelfCommitHook(project)).toThrow(/基线/)
+      rmSync(hook)
+      expect(() => requireSelfCommitHook(project)).toThrow()
     } finally {
       rmSync(project, { recursive: true, force: true })
     }

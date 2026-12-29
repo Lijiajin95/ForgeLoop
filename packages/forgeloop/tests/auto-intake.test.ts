@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
-import { controlAwareFormalTest, registerSmokeControl } from './control-fixture.js'
+import { controlAwareFormalTest } from './control-fixture.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { Coordinator } from '../src/runtime/coordinator.js'
 import { resolveConfig } from '../src/config.js'
@@ -129,55 +129,38 @@ const BUSINESS_REVIEW = structuredReviewOf({
   ],
 })
 
-async function runVerificationTools(
-  turn: { prompt: string; transcriptPath: string },
-  reply: (text: string) => AgentRunResult,
-): Promise<AgentRunResult> {
-  const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
-  const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
-    requireValue(match[1]).trim(),
-  )
-  for (const label of labels) {
-    const outcome = await runtime.runVerificationCheck(reqId, label)
-    if (!outcome.ok) throw new Error(outcome.text)
-  }
-  await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
-  return reply(JSON.stringify({ executed: labels, summary: 'executed' }))
-}
-
 /** 只走成功路径的确定性执行器：分析、规划、实现、独立测试与业务验收。 */
 function fakeRunner(): AgentLike {
   const session = (request: AgentOpenRequest) => ({
     sessionId: `session-fl-${request.role}-test`,
-    async send(turn: { prompt: string; transcriptPath: string }): Promise<AgentRunResult> {
-      const reply = (text: string): AgentRunResult => ({
-        status: 'completed',
-        text,
-        sessionId: `session-fl-${request.role}-test`,
-        reason: '',
-        transcriptPath: turn.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
+    send(turn: { prompt: string; transcriptPath: string }): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        const reply = (text: string): AgentRunResult => ({
+          status: 'completed',
+          text,
+          sessionId: `session-fl-${request.role}-test`,
+          reason: '',
+          transcriptPath: turn.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        })
+        if (request.role === 'verify' && turn.prompt.includes('现在只依据需求说明')) {
+          return reply(VERIFICATION_PLAN)
+        }
+        if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解')) {
+          return reply(PLAN)
+        }
+        if (request.role === 'dev' && turn.prompt.includes('当前任务：')) {
+          const taskId = /当前任务：(.+)/.exec(turn.prompt)?.[1]?.trim() ?? 'a'
+          mkdirSync(join(request.cwd, 'docs'), { recursive: true })
+          writeFileSync(join(request.cwd, `docs/${taskId}.md`), `content ${Date.now()}\n`)
+          return reply('done')
+        }
+        if (request.role === 'verify' && turn.prompt.includes('业务验收')) {
+          return reply(BUSINESS_REVIEW)
+        }
+        throw new Error(`unexpected role ${request.role}`)
       })
-      if (request.role === 'verify' && turn.prompt.includes('现在只依据需求说明')) {
-        return reply(VERIFICATION_PLAN)
-      }
-      if (request.role === 'verify' && turn.prompt.includes('你必须使用工具')) {
-        return runVerificationTools(turn, reply)
-      }
-      if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解')) {
-        return reply(PLAN)
-      }
-      if (request.role === 'dev' && turn.prompt.includes('当前任务：')) {
-        const taskId = /当前任务：(.+)/.exec(turn.prompt)?.[1]?.trim() ?? 'a'
-        mkdirSync(join(request.cwd, 'docs'), { recursive: true })
-        writeFileSync(join(request.cwd, `docs/${taskId}.md`), `content ${Date.now()}\n`)
-        return reply('done')
-      }
-      if (request.role === 'verify' && turn.prompt.includes('业务验收')) {
-        return reply(BUSINESS_REVIEW)
-      }
-      throw new Error(`unexpected role ${request.role}`)
     },
     close() {
       return asyncResult(() => {})

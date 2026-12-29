@@ -58,6 +58,42 @@ function planOf(): TaskPlan {
 }
 
 describe('session view stage evidence', () => {
+  it('shows only deployments for the build of a revised requirement', () => {
+    const first = requirementOf()
+    const requirement = requirementOf({
+      versions: [
+        ...first.versions,
+        {
+          version: 2,
+          text: '增加筛选条件',
+          createdAt: '2026-01-04',
+          revisedBy: 'tester',
+          source: 'test',
+        },
+      ],
+    })
+    const deploymentStore = {
+      deploymentIntentsForRequirement: () => [
+        { state: 'verified', artifactSha256: 'old' },
+        { state: 'applying', artifactSha256: 'new' },
+      ],
+    }
+    const repo = (version: number, artifact?: string) =>
+      repositoryOf({
+        deploymentStore,
+        latestTaskPlan: () => ({ ...planOf(), requirementVersion: version }),
+        candidateBuild: () => (artifact === undefined ? null : { artifactSha256: artifact }),
+      })
+    expect(sessionRequirementView(repo(1, 'old'), requirement).deployment).toBeNull()
+    expect(sessionRequirementView(repo(2), requirement).deployment).toBeNull()
+    expect(sessionRequirementView(repo(2, ''), requirement).deployment).toBeNull()
+    expect(sessionRequirementView(repo(2, 'new'), requirement).deployment).toMatchObject({
+      verified: 0,
+      pending: 1,
+      latest: { artifactSha256: 'new' },
+    })
+  })
+
   it('reports no verification when nothing was verified yet', () => {
     const view = sessionRequirementView(repositoryOf(), requirementOf())
     expect(view.verification).toBeNull()
@@ -69,6 +105,7 @@ describe('session view stage evidence', () => {
       repositoryOf({
         latestTaskPlan: () => planOf(),
         verification: () => ({
+          requirementVersion: 1,
           reqId: 'req-1',
           planVersion: 2,
           candidateSha256: 'sha-candidate',
@@ -151,8 +188,9 @@ describe('session view stage evidence', () => {
     const view = sessionRequirementView(
       repositoryOf({
         latestTaskPlan: () => planOf(),
-        latestCommit: () => ({ candidateSha256: 'sha-commit' }),
+        latestCommit: () => ({ candidateSha256: 'sha-commit', planVersion: 2 }),
         verificationForCandidate: () => ({
+          requirementVersion: 1,
           verdict: 'pass',
           reportJson: JSON.stringify({
             verdict: 'pass',
@@ -174,6 +212,7 @@ describe('session view stage evidence', () => {
       repositoryOf({
         latestTaskPlan: () => planOf(),
         verification: () => ({
+          requirementVersion: 1,
           verdict: 'block',
           reportJson: 'not json',
           candidateSha256: 'sha-candidate',

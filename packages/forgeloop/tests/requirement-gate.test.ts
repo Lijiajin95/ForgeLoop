@@ -126,7 +126,6 @@ function verificationPlan(fail: boolean): string {
 
 /**
  * 前 N 次测试执行判阻断，之后通过；研发修复回合写真实改动。
- * 同一个测试会话通过工具执行方案命令，程序按退出码判定。
  */
 function gateRunner(options: { failVerifications: number }): AgentLike {
   const failUntil = options.failVerifications
@@ -190,7 +189,7 @@ async function verificationTurn(
   if (turn.prompt.includes('现在只依据需求说明')) {
     return reply(request, turn, verificationPlan(state.executions < failUntil))
   }
-  if (turn.prompt.includes('你必须使用工具')) {
+  if (turn.prompt.includes('只准备测试材料')) {
     return await runVerificationChecks(request, turn, state)
   }
   if (turn.prompt.includes('业务验收')) return reply(request, turn, BUSINESS_REVIEW)
@@ -206,13 +205,9 @@ async function runVerificationChecks(
   const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
     requireValue(match[1]).trim(),
   )
-  for (const label of labels) {
-    const outcome = await runtime.runVerificationCheck(reqId, label)
-    if (!outcome.ok) throw new Error(outcome.text)
-    state.executions += 1
-  }
+  state.executions += 1
   await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
-  return reply(request, turn, JSON.stringify({ executed: labels, summary: 'executed' }))
+  return reply(request, turn, JSON.stringify({ summary: 'control prepared' }))
 }
 
 function devTurn(
