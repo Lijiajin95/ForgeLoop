@@ -363,6 +363,7 @@ function makePipeline(
     stubFinalize?: boolean
     onFinalize?: () => void
     onOpenVerification?: () => void
+    onVerification?: () => void
     attempts?: readonly Record<string, unknown>[]
     requests?: readonly Record<string, unknown>[]
   } = {},
@@ -470,6 +471,7 @@ function makePipeline(
       verifyCandidate: (input: Record<string, unknown>) =>
         asyncResult(() => {
           verifyInputs.push(input)
+          options.onVerification?.()
           return verifyQueue.shift() ?? passVerify()
         }),
     },
@@ -1448,6 +1450,39 @@ describe('commit check transient retry', () => {
 })
 
 describe('candidate recovery evidence', () => {
+  function reviseDuringAdvance() {
+    const current = requirementOf()
+    requirement = {
+      ...current,
+      versions: [
+        ...current.versions,
+        { ...requireValue(current.versions[0]), version: 2, text: '另一版本' },
+      ],
+    }
+  }
+
+  it.each(['assembly', 'verification'])(
+    'does not let an open verification session advance a revision replaced during %s',
+    async (stage) => {
+      config = configWith({ deploymentTargetFor: 'req-1' })
+      const pipeline = makePipeline(
+        stage === 'assembly'
+          ? { onFinalize: reviseDuringAdvance }
+          : { onVerification: reviseDuringAdvance },
+      )
+      const result = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+      expect(result).toMatchObject({ state: 'failed', detail: stringContaining('需求已修订') })
+      expect(verifyInputs).toHaveLength(stage === 'assembly' ? 0 : 1)
+      expect(closed).toEqual(['verify-1'])
+      expect(commitCalls).toEqual([])
+      expect(repairCalls).toEqual([])
+      expect(failureRounds).toEqual([])
+      expect(statuses.map(([, status]) => status)).toEqual(
+        stage === 'assembly' ? [DEVELOPING] : [DEVELOPING, 'verifying'],
+      )
+    },
+  )
+
   function lowRiskDiff() {
     writeFileSync(
       join(root, 'candidate-1.diff'),
@@ -1464,14 +1499,7 @@ describe('candidate recovery evidence', () => {
           const current = requirementOf()
           if (kind === 'abort') controller.abort()
           if (kind === 'cancel') requirement = { ...current, status: 'cancelled' }
-          if (kind === 'revision')
-            requirement = {
-              ...current,
-              versions: [
-                ...current.versions,
-                { ...requireValue(current.versions[0]), version: 2, text: '另一版本' },
-              ],
-            }
+          if (kind === 'revision') reviseDuringAdvance()
         },
       })
       const result = await pipeline.executeContinuousAdvance('req-1', controller.signal)
@@ -1482,6 +1510,21 @@ describe('candidate recovery evidence', () => {
       expect(statuses.map(([, status]) => status)).toEqual([DEVELOPING])
     },
   )
+
+  it('discards a self-verification when the requirement changes during assembly', async () => {
+    lowRiskDiff()
+    devOutcomes = {
+      a: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    const pipeline = makePipeline({ onFinalize: reviseDuringAdvance })
+    const result = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+    expect(result).toMatchObject({ state: 'failed', detail: stringContaining('需求已修订') })
+    expect(commitCalls).toEqual([])
+    expect(statuses.map(([, status]) => status)).toEqual([DEVELOPING])
+    expect(openCalls).toBe(0)
+    expect(failureRounds).toEqual([])
+  })
 
   it('delivers a self-verified documentation candidate even when the independent model is unavailable', async () => {
     lowRiskDiff()
@@ -1639,24 +1682,31 @@ describe('candidate recovery evidence', () => {
     },
   )
 
-  it('stops a repeated deterministic failure with an empty issue description before another run', async () => {
-    const previous = {
-      verdict: 'block',
-      requirementVersion: 1,
-      failureKind: 'test_error',
-      workspaceSha256: 'original',
-      blocking: [],
-      reason: '',
-      verifiedAt: NOW,
-      attemptNumber: 1,
-    }
-    const pipeline = makePipeline({ attempts: [previous, { ...previous, attemptNumber: 2 }] })
-    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
-    expect(outcome.state).toBe('failed')
-    expect(outcome.detail).toContain('同一候选的同一确定性失败已重复（test_error：无阻断项）')
-    expect(statuses.at(-1)?.[1]).toBe('blocked')
-    expect(commitRecords).toEqual([])
-  })
+  it.each(['deferred', 'already open'])(
+    'stops repeated deterministic failures when verification is %s',
+    async (mode) => {
+      if (mode === 'already open') config = configWith({ deploymentTargetFor: 'req-1' })
+      const previous = {
+        verdict: 'block',
+        requirementVersion: 1,
+        failureKind: 'test_error',
+        workspaceSha256: 'original',
+        blocking: [],
+        reason: '',
+        verifiedAt: NOW,
+        attemptNumber: 1,
+      }
+      const pipeline = makePipeline({ attempts: [previous, { ...previous, attemptNumber: 2 }] })
+      const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+      expect(outcome.state).toBe('failed')
+      expect(outcome.detail).toContain('同一候选的同一确定性失败已重复（test_error：无阻断项）')
+      expect(openCalls).toBe(mode === 'already open' ? 1 : 0)
+      expect(verifyInputs).toEqual([])
+      expect(repairCalls).toEqual([])
+      expect(statuses.at(-1)?.[1]).toBe('blocked')
+      expect(commitRecords).toEqual([])
+    },
+  )
 })
 
 describe('controlled commit evidence and architecture interruptions', () => {
