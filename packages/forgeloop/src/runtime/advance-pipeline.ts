@@ -1329,8 +1329,6 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           detail: `测试未通过且自动修复达到 ${MAX_REPAIR_ROUNDS} 轮上限`,
         }
       }
-      const inactive = this.inactiveReason(reqId, plan.requirementVersion)
-      if (inactive !== null) return { state: 'failed', detail: inactive }
       if (round > 1) {
         const governed = await this.governCandidate({ ...input, candidate, allowRepair: false })
         if (!governed.ok) return this.blockArchitecture(reqId, governed.detail)
@@ -1666,6 +1664,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     requirement: Requirement
     candidate: CandidateFile
   }): { state: 'failed'; detail: string } | null {
+    const inactive = this.inactiveReason(input.reqId, input.plan.requirementVersion)
+    if (inactive !== null) return { state: 'failed', detail: inactive }
     const stagnant = this.stagnantVerificationBlock({
       reqId: input.reqId,
       plan: input.plan,
@@ -1819,6 +1819,8 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       !governed.repaired &&
       this.canSelfVerify({ analysis, plan, candidate, reports: developed.reports })
     ) {
+      const inactive = this.inactiveReason(reqId, plan.requirementVersion)
+      if (inactive !== null) return { state: 'failed', detail: inactive }
       const reportPath = this.recordSelfVerification(reqId, plan, candidate, developed.reports)
       const commit = await this.commitCandidate({
         reqId,
