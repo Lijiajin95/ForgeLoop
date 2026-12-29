@@ -27,3 +27,18 @@ WORKDIR /opt/forgeloop
 ENV DSH_AGENTS_HOME=/home/node/verification-agents \
     DSH_TELEMETRY_DISABLED=1 \
     FORGELOOP_DSH_CLI=/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js
+
+USER root
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      arm64) arch=aarch64; digest=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d ;; \
+      amd64) arch=x86_64; digest=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e ;; \
+      *) echo 'Unsupported just architecture' >&2; exit 1 ;; \
+    esac; \
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 90 \
+      "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-$arch-unknown-linux-musl.tar.gz" -o /tmp/just.tar.gz; \
+    echo "$digest  /tmp/just.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/just.tar.gz -C /usr/local/bin just; \
+    rm /tmp/just.tar.gz
+USER node
+RUN test "$(just --version)" = 'just 1.59.0'
