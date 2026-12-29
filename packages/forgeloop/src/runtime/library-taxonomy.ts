@@ -5,7 +5,7 @@ import { resolveProjectDoc } from './project-docs.js'
 import { randomUUID } from 'node:crypto'
 import { asRecord } from '../domain/json.js'
 import { FORGELOOP_LIBRARY_TAXONOMY } from '../domain/forgeloop-library-taxonomy.js'
-import { renderLibraryIndex, type LibraryEntry } from '../domain/library.js'
+import { libraryTopicTerms, renderLibraryIndex, type LibraryEntry } from '../domain/library.js'
 import {
   parseTaxonomy,
   renderTaxonomy,
@@ -72,24 +72,123 @@ export function domainDescendants(taxonomy: LibraryTaxonomy, id: string): Set<st
 }
 
 const ANALYSIS_LIBRARY_BATCH = 16
+const CATEGORY_MATCH = 5
 
-function appearsIn(text: string, terms: readonly string[]): boolean {
+function appearsIn(text: string, terms: readonly string[], maxGap = 2): boolean {
   return terms.some((term) => {
     if (term.length < 2) return false
     if (text.includes(term.toLocaleLowerCase())) return true
     const pair = /^(\p{Script=Han}{2})(\p{Script=Han}{2})$/u.exec(term)
-    return pair !== null && new RegExp(`${pair[1]}\\p{Script=Han}{1,2}${pair[2]}`, 'u').test(text)
+    return (
+      pair !== null &&
+      new RegExp(`${pair[1]}\\p{Script=Han}{1,${maxGap}}${pair[2]}`, 'u').test(text)
+    )
   })
+}
+
+function matchPriority(
+  entry: LibraryEntry,
+  text: string,
+  ids: Set<string>,
+  labels: readonly string[],
+): number {
+  const title = entry.title.normalize('NFKC').toLowerCase()
+  if (text === entry.id || text === title) return 0
+  if (ids.has(entry.id) || (title !== entry.id && title.length >= 2 && text.includes(title)))
+    return 1
+  if ((title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase))) return 2
+  const terms = entry.topics.flatMap(libraryTopicTerms)
+  if (terms.some((term) => ids.has(term))) return 3
+  if (appearsIn(text, terms, 4)) return 4
+  if (labels.some((label) => title.includes(label))) return 4
+  return CATEGORY_MATCH
+}
+
+function relatedTitle(title: string, text: string): boolean {
+  for (const [phrase] of title.matchAll(/\p{Script=Han}{4,}/gu)) {
+    for (let i = 0; i + 4 <= phrase.length; i++) {
+      const first = phrase.slice(i, i + 2)
+      if (!text.includes(first)) continue
+      for (let j = i + 2; j <= i + 6 && j + 2 <= phrase.length; j++) {
+        const second = phrase.slice(j, j + 2)
+        if (first !== second && appearsIn(text, [first + second], 4)) return true
+      }
+    }
+  }
+  return false
+}
+
+function taggedDomains(text: string, taxonomy: LibraryTaxonomy): Set<string> {
+  const tag = text
+    .match(/^(?:\([^()]{2,24}\)|【[^【】]{2,24}】|\[[^[\]]{2,24}\])/u)?.[0]
+    .slice(1, -1)
+  const nodes = taxonomy.nodes.filter((node) =>
+    node.name
+      .toLowerCase()
+      .split('与')
+      .some((part) => part === tag),
+  )
+  return nodes.length === 1 && nodes[0] ? domainDescendants(taxonomy, nodes[0].id) : new Set()
+}
+
+function summaryMatches(entries: readonly LibraryEntry[], text: string): LibraryEntry[] {
+  const terms = new Set(Array.from(text.matchAll(/(?=(\p{Script=Han}{2}))/gu), (match) => match[1]))
+  const frequency = new Map<string, number>()
+  const matches = entries.map((entry) => {
+    const found = new Set<string>()
+    for (let i = 0; i + 1 < entry.summary.length; i++) {
+      const pair = entry.summary.slice(i, i + 2)
+      if (!terms.has(pair)) continue
+      found.add(pair)
+      i++
+    }
+    for (const pair of found) frequency.set(pair, (frequency.get(pair) ?? 0) + 1)
+    return { entry, found }
+  })
+  return matches
+    .filter(({ found }) => found.size >= 3)
+    .map(({ entry, found }) => ({
+      entry,
+      score: [...found].reduce((sum, pair) => sum + 1 / Number(frequency.get(pair)), 0),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4)
+    .map((x) => x.entry)
+}
+
+function confirmedFallback(
+  text: string,
+  taxonomy: LibraryTaxonomy,
+  active: readonly LibraryEntry[],
+  selected: readonly LibraryEntry[],
+): LibraryEntry[] {
+  const chosen = new Set(selected.map((item) => item.id))
+  const pool = active.filter((item) => item.status === 'confirmed' && !chosen.has(item.id))
+  const domains = taggedDomains(text, taxonomy)
+  const tagged = new Set(
+    taxonomy.assignments.filter((item) => domains.has(item.domain)).map((item) => item.entryId),
+  )
+  const category = pool.filter((item) => tagged.has(item.id))
+  const summary = summaryMatches(
+    pool.filter((item) => !tagged.has(item.id)),
+    text,
+  )
+  return [...category, ...summary]
 }
 
 export function applicableLibraryEntries(
   entries: readonly LibraryEntry[],
   taxonomy: LibraryTaxonomy,
   requirementText: string,
+  hints: readonly { id: string; excerpt: string }[] = [],
 ): LibraryEntry[] {
   const active = entries.filter((entry) => entry.status !== 'superseded')
   if (active.length <= ANALYSIS_LIBRARY_BATCH) return active
-  const text = requirementText.toLocaleLowerCase()
+  const text = requirementText.normalize('NFKC').trim().toLowerCase()
+  const ids = new Set(text.match(/[a-z0-9]+(?:[._-]+[a-z0-9]+)*/gu))
+  const labels = taxonomy.nodes
+    .flatMap((node) => [node.name, ...node.aliases])
+    .filter((term) => term.length >= 3 && text.includes(term))
   const scopes = new Set(
     taxonomy.nodes
       .filter((node) => appearsIn(text, [node.name, node.id, ...node.aliases]))
@@ -101,18 +200,33 @@ export function applicableLibraryEntries(
       .flatMap((assignment) => [assignment.entryId, ...assignment.crossRefs]),
   )
   const classified = new Set(taxonomy.assignments.map(({ entryId }) => entryId))
-  const matches = active.filter(
-    (entry) =>
-      entry.always ||
-      (entry.status === 'confirmed' && !classified.has(entry.id)) ||
-      relevant.has(entry.id) ||
-      appearsIn(text, [entry.id, entry.title, ...entry.topics]) ||
-      (entry.title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase)),
-  )
-  return [
-    ...matches.filter((entry) => entry.status === 'confirmed'),
-    ...matches.filter((entry) => entry.status === 'draft').slice(0, ANALYSIS_LIBRARY_BATCH),
-  ]
+  const matches = active
+    .map((entry) => ({ entry, priority: matchPriority(entry, text, ids, labels) }))
+    .filter(
+      ({ entry, priority }) =>
+        priority < CATEGORY_MATCH ||
+        entry.always ||
+        relevant.has(entry.id) ||
+        (entry.status === 'confirmed' &&
+          (!classified.has(entry.id) ||
+            relatedTitle(entry.title, text) ||
+            hints.some(
+              (h) => h.id === entry.id && h.excerpt.length >= 2 && entry.body.includes(h.excerpt),
+            ))),
+    )
+    .sort((a, b) => a.priority - b.priority)
+  const confirmed = matches.filter((x) => x.entry.status === 'confirmed')
+  const drafts = matches.filter((x) => x.entry.status === 'draft').slice(0, ANALYSIS_LIBRARY_BATCH)
+  const selected = [...confirmed, ...drafts]
+  if (selected.length > ANALYSIS_LIBRARY_BATCH)
+    selected.sort(
+      (a, b) =>
+        Number(b.entry.always || b.priority <= 2) - Number(a.entry.always || a.priority <= 2),
+    )
+  const result = selected.map((x) => x.entry)
+  if (!matches.some((item) => item.priority < CATEGORY_MATCH))
+    result.push(...confirmedFallback(text, taxonomy, active, result))
+  return result
 }
 
 export function renderAnalysisLibraryBatches(entries: readonly LibraryEntry[]): string {
