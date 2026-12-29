@@ -389,15 +389,36 @@ export function parseLibraryReview(value: unknown): LibraryReview | null {
   }
 }
 
-function normalizeTopic(value: string): string {
-  return value.trim().toLowerCase()
+const topicLabels = new Map<string, readonly string[]>([
+  ['product.scope', ['产品范围', '产品适用范围']],
+  ['product.goals', ['产品目标']],
+  ['product.requirements', ['产品需求']],
+  ['library.rebuild', ['需求库重建', '重建需求库']],
+  ['requirement.revision', ['需求修订', '修订需求']],
+  ['reliability.metric', ['可靠性度量口径']],
+  ['commit.controlled', ['受控提交']],
+])
+
+export function normalizeLibraryTopic(value: string): string {
+  const key = value
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\.\s*/gu, '.')
+  for (const [topic, labels] of topicLabels) if (labels.includes(key)) return topic
+  return key
+}
+
+export function libraryTopicTerms(topic: string): readonly string[] {
+  const key = normalizeLibraryTopic(topic)
+  return [key, ...(topicLabels.get(key) ?? [])]
 }
 
 function confirmedTopicMap(entries: readonly LibraryEntry[]): Map<string, string> {
   const topics = new Map<string, string>()
   for (const entry of entries) {
     if (entry.status !== 'confirmed') continue
-    for (const topic of entry.topics) topics.set(normalizeTopic(topic), entry.id)
+    for (const topic of entry.topics) topics.set(normalizeLibraryTopic(topic), entry.id)
   }
   return topics
 }
@@ -453,7 +474,7 @@ function validateGapCoverage(input: {
     if (!questions.has(gap.question)) {
       throw new LibraryError(`library_review.gaps 的问题不在本轮澄清中：${gap.question}`)
     }
-    const entryId = covered.get(normalizeTopic(gap.topic))
+    const entryId = covered.get(normalizeLibraryTopic(gap.topic))
     if (entryId !== undefined && entryId !== '') {
       throw new LibraryError(`库内条目 ${entryId} 已覆盖主题 ${gap.topic}，不能重复提问`)
     }

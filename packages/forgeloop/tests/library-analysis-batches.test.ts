@@ -35,6 +35,120 @@ function entries(count: number): LibraryEntry[] {
 
 const EMPTY_TAXONOMY: LibraryTaxonomy = { nodes: [], assignments: [] }
 
+describe('检索优先级与复用边界', () => {
+  const broad = entries(32).map((x) => entry(x.id, { status: 'draft', topics: ['orders'] }))
+  const target = entry('orders.notify', { status: 'draft', title: '订单状态变化时只通知一次' })
+  const other = entry('orders.notify-v2', { status: 'draft', title: '订单状态变更的通知策略' })
+  const select = (q: string) =>
+    applicableLibraryEntries([...broad, other, target], EMPTY_TAXONOMY, q)
+
+  it('finds the same topic under a translated or full-width label', () => {
+    const topic = entry('scope', { topics: ['产品范围'], status: 'draft' })
+    expect(
+      applicableLibraryEntries([...broad, topic], EMPTY_TAXONOMY, 'ＰＲＯＤＵＣＴ．ＳＣＯＰＥ'),
+    ).toEqual([topic])
+    expect(applicableLibraryEntries([...broad, topic], EMPTY_TAXONOMY, '产品适用范围')).toEqual([
+      topic,
+    ])
+  })
+
+  it.each([
+    'orders.notify',
+    ' ORDERS.NOTIFY ',
+    '请核对 orders.notify 和 orders',
+    'orders 里的订单状态变化时只通知一次',
+  ])('精确目标在宽泛主题之前：%s', (q) => {
+    const result = select(q)
+    expect(result[0]?.id).toBe(target.id)
+    expect(result).toHaveLength(16)
+  })
+
+  it('同名草稿都能选入，保留已确认和必读项并剔除退役项', () => {
+    const same = entry('orders.copy', { title: target.title, status: 'draft' })
+    const retired = entry('orders.old', { title: target.title, status: 'superseded' })
+    const required = entry('project.scope', { always: true })
+    const result = applicableLibraryEntries(
+      [...entries(30), required, ...broad, target, same, retired],
+      EMPTY_TAXONOMY,
+      'orders ' + target.title,
+    )
+    expect(result.filter((x) => x.status === 'confirmed')).toHaveLength(31)
+    expect(result.filter((x) => x.status === 'draft')).toHaveLength(16)
+    expect(result.slice(0, 16)).toEqual(expect.arrayContaining([target, same, required]))
+    expect(result).not.toContain(retired)
+  })
+
+  it('产品目标、需求和重建设计优先于同类宽泛命中', () => {
+    const docs = [
+      entry('manual.aim', { title: '首版方案', status: 'draft', topics: ['product.goals'] }),
+      entry('manual.scope', {
+        title: '首版细化稿',
+        status: 'draft',
+        topics: ['product.requirements'],
+      }),
+      entry('manual.rebuild', {
+        title: '需求库一键重建设计',
+        status: 'draft',
+        topics: ['design.library-rebuild'],
+      }),
+    ]
+    const items = broad.map((x) => ({ ...x, topics: ['library'] }))
+    const taxonomy: LibraryTaxonomy = {
+      nodes: [{ id: 'library', name: '需求库', scope: '', parent: '', aliases: [] }],
+      assignments: items.map((x) => ({
+        entryId: x.id,
+        type: 'rule',
+        crossRefs: [],
+        domain: 'library',
+      })),
+    }
+    const result = applicableLibraryEntries(
+      [...items, ...docs],
+      taxonomy,
+      '分析产品需求库的目标和现状',
+    )
+    expect(result).toEqual(expect.arrayContaining(docs))
+    expect(result).toHaveLength(16)
+  })
+
+  it('分类只作召回线索，直接点名的主题优先，不能把短 ID 当前缀', () => {
+    const direct = entry('orders.refund', { status: 'draft', topics: ['refund.deadline'] })
+    const result = applicableLibraryEntries(
+      [...broad, target, direct],
+      EMPTY_TAXONOMY,
+      'orders.notify-v2 和 refund.deadline',
+    )
+    expect(result[0]).toEqual(direct)
+    expect(result).not.toContain(target)
+  })
+
+  it('复用只提示当前已确认且摘录仍在的知识，不带入草稿、过期原文或退役结论', () => {
+    const items = [
+      entry('known'),
+      entry('replaced'),
+      entry('retired', { status: 'superseded' }),
+      entry('draft', { status: 'draft' }),
+      ...broad,
+    ]
+    const taxonomy: LibraryTaxonomy = {
+      nodes: [],
+      assignments: items.map((x) => ({
+        entryId: x.id,
+        domain: 'other',
+        type: 'rule',
+        crossRefs: [],
+      })),
+    }
+    const selected = applicableLibraryEntries(items, taxonomy, '新增条目', [
+      { id: 'known', excerpt: '正文' },
+      { id: 'replaced', excerpt: '旧事实' },
+      { id: 'draft', excerpt: '正文' },
+      { id: 'retired', excerpt: '正文' },
+    ])
+    expect(selected.map((x) => x.id)).toEqual(['known'])
+  })
+})
+
 describe('大库分析按需求中的完整业务短语选取条目', () => {
   const catalog = FORGELOOP_LIBRARY_TAXONOMY.assignments.map(({ entryId }) =>
     entry(entryId, { always: entryId === 'product.summary' }),

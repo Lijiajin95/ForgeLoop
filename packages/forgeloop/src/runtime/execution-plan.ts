@@ -659,10 +659,12 @@ export class ExecutionPlan {
       now: this.deps.now(),
     })
     const taxonomy = loadTaxonomy(this.deps.config)
+    const input = requirementTextOf(requirement)
     const entries = applicableLibraryEntries(
       loaded.entries.map((item) => item.entry),
       taxonomy,
-      requirementTextOf(requirement),
+      input,
+      this.deps.repo.analysisStore.libraryHints(this.deps.config.project, requirement.reqId, input),
     )
     const applicable = new Set(entries.map((entry) => entry.id))
     return {

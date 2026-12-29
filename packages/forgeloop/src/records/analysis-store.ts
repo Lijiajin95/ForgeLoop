@@ -54,6 +54,24 @@ export class AnalysisStore {
     this.clarifications = new ClarificationStore(db)
   }
 
+  libraryHints(project: string, reqId: string, input: string) {
+    return this.db
+      .prepare(
+        `SELECT DISTINCT ref.value ->> '$.locator' AS id, ref.value ->> '$.excerpt' AS excerpt
+           FROM requirements r
+           JOIN requirement_versions v USING (req_id)
+           JOIN requirement_analyses a ON a.req_id = r.req_id AND a.requirement_version = v.version
+           JOIN requirement_analysis_specs s ON s.req_id = a.req_id AND s.analysis_version = a.analysis_version
+           JOIN json_each(CASE WHEN json_valid(s.spec_json) THEN s.spec_json END, '$.references') ref
+          WHERE r.project = ? AND r.req_id <> ? AND r.status NOT IN ('rejected','cancelled')
+            AND v.text = ? AND v.version = (SELECT MAX(version) FROM requirement_versions WHERE req_id = r.req_id)
+            AND a.analysis_version = (SELECT MAX(analysis_version) FROM requirement_analyses WHERE req_id = r.req_id)
+            AND ref.type = 'object' AND ref.value ->> '$.kind' = 'library_entry'`,
+      )
+      .all(project, reqId, input)
+      .map((row) => ({ id: text(row, 'id'), excerpt: text(row, 'excerpt').trim() }))
+  }
+
   preparation(reqId: string, version: number): AnalysisPreparation | null {
     const row = this.db
       .prepare(

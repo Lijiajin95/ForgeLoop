@@ -5,7 +5,7 @@ import { resolveProjectDoc } from './project-docs.js'
 import { randomUUID } from 'node:crypto'
 import { asRecord } from '../domain/json.js'
 import { FORGELOOP_LIBRARY_TAXONOMY } from '../domain/forgeloop-library-taxonomy.js'
-import { renderLibraryIndex, type LibraryEntry } from '../domain/library.js'
+import { libraryTopicTerms, renderLibraryIndex, type LibraryEntry } from '../domain/library.js'
 import {
   parseTaxonomy,
   renderTaxonomy,
@@ -73,23 +73,49 @@ export function domainDescendants(taxonomy: LibraryTaxonomy, id: string): Set<st
 
 const ANALYSIS_LIBRARY_BATCH = 16
 
-function appearsIn(text: string, terms: readonly string[]): boolean {
+function appearsIn(text: string, terms: readonly string[], maxGap = 2): boolean {
   return terms.some((term) => {
     if (term.length < 2) return false
     if (text.includes(term.toLocaleLowerCase())) return true
     const pair = /^(\p{Script=Han}{2})(\p{Script=Han}{2})$/u.exec(term)
-    return pair !== null && new RegExp(`${pair[1]}\\p{Script=Han}{1,2}${pair[2]}`, 'u').test(text)
+    return (
+      pair !== null &&
+      new RegExp(`${pair[1]}\\p{Script=Han}{1,${maxGap}}${pair[2]}`, 'u').test(text)
+    )
   })
+}
+
+function matchPriority(
+  entry: LibraryEntry,
+  text: string,
+  ids: Set<string>,
+  labels: readonly string[],
+): number {
+  const title = entry.title.normalize('NFKC').toLowerCase()
+  if (text === entry.id || text === title) return 0
+  if (ids.has(entry.id) || (title !== entry.id && title.length >= 2 && text.includes(title)))
+    return 1
+  const terms = entry.topics.flatMap(libraryTopicTerms)
+  if (terms.some((term) => ids.has(term))) return 2
+  if (appearsIn(text, terms, 4)) return 3
+  if (labels.some((label) => title.includes(label))) return 3
+  if ((title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase))) return 3
+  return 4
 }
 
 export function applicableLibraryEntries(
   entries: readonly LibraryEntry[],
   taxonomy: LibraryTaxonomy,
   requirementText: string,
+  hints: readonly { id: string; excerpt: string }[] = [],
 ): LibraryEntry[] {
   const active = entries.filter((entry) => entry.status !== 'superseded')
   if (active.length <= ANALYSIS_LIBRARY_BATCH) return active
-  const text = requirementText.toLocaleLowerCase()
+  const text = requirementText.normalize('NFKC').trim().toLowerCase()
+  const ids = new Set(text.match(/[a-z0-9]+(?:[._-]+[a-z0-9]+)*/gu))
+  const labels = taxonomy.nodes
+    .flatMap((node) => [node.name, ...node.aliases])
+    .filter((term) => term.length >= 3 && text.includes(term))
   const scopes = new Set(
     taxonomy.nodes
       .filter((node) => appearsIn(text, [node.name, node.id, ...node.aliases]))
@@ -101,18 +127,28 @@ export function applicableLibraryEntries(
       .flatMap((assignment) => [assignment.entryId, ...assignment.crossRefs]),
   )
   const classified = new Set(taxonomy.assignments.map(({ entryId }) => entryId))
-  const matches = active.filter(
-    (entry) =>
-      entry.always ||
-      (entry.status === 'confirmed' && !classified.has(entry.id)) ||
-      relevant.has(entry.id) ||
-      appearsIn(text, [entry.id, entry.title, ...entry.topics]) ||
-      (entry.title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase)),
-  )
-  return [
-    ...matches.filter((entry) => entry.status === 'confirmed'),
-    ...matches.filter((entry) => entry.status === 'draft').slice(0, ANALYSIS_LIBRARY_BATCH),
-  ]
+  const matches = active
+    .map((entry) => ({ entry, priority: matchPriority(entry, text, ids, labels) }))
+    .filter(
+      ({ entry, priority }) =>
+        priority < 4 ||
+        entry.always ||
+        relevant.has(entry.id) ||
+        (entry.status === 'confirmed' &&
+          (!classified.has(entry.id) ||
+            hints.some(
+              (h) => h.id === entry.id && h.excerpt.length >= 2 && entry.body.includes(h.excerpt),
+            ))),
+    )
+    .sort((a, b) => a.priority - b.priority)
+  const confirmed = matches.filter((x) => x.entry.status === 'confirmed')
+  const drafts = matches.filter((x) => x.entry.status === 'draft').slice(0, ANALYSIS_LIBRARY_BATCH)
+  const selected = [...confirmed, ...drafts]
+  if (selected.length > ANALYSIS_LIBRARY_BATCH)
+    selected.sort(
+      (a, b) => Number(b.entry.always || b.priority < 2) - Number(a.entry.always || a.priority < 2),
+    )
+  return selected.map((x) => x.entry)
 }
 
 export function renderAnalysisLibraryBatches(entries: readonly LibraryEntry[]): string {
