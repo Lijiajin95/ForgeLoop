@@ -282,6 +282,33 @@ describe('installable delivery verdict', () => {
 })
 
 describe('installable delivery record', () => {
+  it('keeps the earlier delivery for audit only after a revision', () => {
+    const runtime = runtimeWith(projectRoot())
+    const reqId = submitRequirement(runtime)
+    seedMaterials(runtime, reqId)
+    expect(recordInstallableDelivery(depsOf(runtime), reqId).ok).toBe(true)
+    expect(runtime.requirementDetail(reqId).data).toMatchObject({
+      installableDelivery: { requirementVersion: 1 },
+      commit: { commitSha: COMMIT_SHA },
+    })
+    runtime.repo.appendVersion({
+      reqId,
+      text: '修订交付目标',
+      revisedBy: 'tester',
+      source: 'test',
+      now: '2026-11-17T10:00:00.000Z',
+    })
+    expect(runtime.requirementDetail(reqId).data).toMatchObject({
+      installableDelivery: null,
+      commit: null,
+      verification: null,
+      businessReview: null,
+    })
+    expect(runtime.repo.installableDeliveryStore.latest(reqId)?.requirementVersion).toBe(1)
+    expect(runtime.repo.latestCommit(reqId)?.commitSha).toBe(COMMIT_SHA)
+    runtime.close()
+  })
+
   it('registers a delivery once commit, package, instructions, tests and trial line up', () => {
     const root = projectRoot()
     const runtime = runtimeWith(root)

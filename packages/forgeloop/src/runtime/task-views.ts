@@ -10,7 +10,7 @@ import { pendingClarificationsOf, type PendingClarification } from './clarificat
 import { latestInlineClarification } from './clarification-answer.js'
 import { buildTaskFailureAdvice } from '../domain/failure-advice.js'
 import { parseFormalTestHeader, readActivity, readJson } from './service-helpers.js'
-import { latestFailureStage, taskIdOfFailureRound } from './board.js'
+import { latestFailureStage, readTaskPlan, taskIdOfFailureRound } from './board.js'
 import { fail, ok, type OperationResult } from './operation-result.js'
 import { TASK_RUN_DELIVERED, TASK_RUN_RUNNING } from '../domain/status.js'
 import {
@@ -98,10 +98,7 @@ export class TaskViews {
   taskDetail(reqId: string, taskId: string, planVersion?: number): OperationResult {
     const requirement = this.deps.repo.getRequirement(reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${reqId}`)
-    const plan =
-      planVersion === undefined
-        ? this.deps.repo.latestTaskPlan(reqId)
-        : this.deps.repo.taskPlan(reqId, planVersion)
+    const plan = readTaskPlan(this.deps.repo, requirement, planVersion)
     if (!plan) return fail('plan_missing', `需求 ${reqId} 没有任务包`)
     const task = plan.tasks.find((candidate) => candidate.taskId === taskId)
     if (!task) return fail('task_missing', `任务包内没有任务 ${taskId}`)
@@ -198,10 +195,7 @@ export class TaskViews {
   }): OperationResult {
     const requirement = this.deps.repo.getRequirement(input.reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${input.reqId}`)
-    const plan =
-      input.planVersion === undefined
-        ? this.deps.repo.latestTaskPlan(input.reqId)
-        : this.deps.repo.taskPlan(input.reqId, input.planVersion)
+    const plan = readTaskPlan(this.deps.repo, requirement, input.planVersion)
     if (!plan) return fail('plan_missing', `需求 ${input.reqId} 没有任务包`)
     const task = plan.tasks.find((candidate) => candidate.taskId === input.taskId)
     if (!task) return fail('task_missing', `任务包内没有任务 ${input.taskId}`)

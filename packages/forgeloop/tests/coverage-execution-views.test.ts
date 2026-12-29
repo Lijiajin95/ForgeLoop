@@ -178,6 +178,7 @@ describe('execution view fallbacks', () => {
   it('summarizes a requirement with analysis and a plan', () => {
     const repository = repositoryOf({
       latestAnalysis: () => ({
+        requirementVersion: 1,
         goal: '实现改动',
         scenarios: ['完成'],
         acceptanceCriteria: ['通过'],
