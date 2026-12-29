@@ -414,24 +414,42 @@ export function libraryTopicTerms(topic: string): readonly string[] {
   return [key, ...(topicLabels.get(key) ?? [])]
 }
 
-function confirmedTopicMap(entries: readonly LibraryEntry[]): Map<string, string> {
+export function confirmedTopicMap(
+  entries: readonly {
+    readonly id: string
+    readonly domain?: string | undefined
+    readonly status: string
+    readonly topics: readonly string[]
+  }[],
+): Map<string, string> {
   const topics = new Map<string, string>()
   for (const entry of entries) {
-    if (entry.status !== 'confirmed') continue
+    if (entry.status !== 'confirmed' || !gatesClarification(domainOf(entry.domain))) continue
     for (const topic of entry.topics) topics.set(normalizeLibraryTopic(topic), entry.id)
   }
   return topics
 }
 
-function validateReviewed(review: LibraryReview, entries: readonly LibraryEntry[]): string[] {
+function requireRead(review: LibraryReview, ids: readonly string[], field: string): void {
+  if (new Set(ids).size !== ids.length) throw new LibraryError(`${field} 不能重复引用同一条目`)
+  for (const id of ids) {
+    const item = review.reviewed.find((entry) => entry.id === id)
+    if (!item) throw new LibraryError(`${field} 引用了未遍历的条目：${id}`)
+    if (item.mode !== 'read') throw new LibraryError(`${field} 引用了未读取的条目：${id}`)
+  }
+}
+
+function validateReviewed(
+  review: LibraryReview,
+  entries: readonly LibraryEntry[],
+  citedIds: readonly string[],
+): void {
   const ids = new Set(entries.map((entry) => entry.id))
-  const reviewedIds = review.reviewed.map((item) => item.id)
-  if (new Set(reviewedIds).size !== reviewedIds.length) {
+  const reviewedIds = new Set(review.reviewed.map((item) => item.id))
+  if (reviewedIds.size !== review.reviewed.length) {
     throw new LibraryError('library_review.reviewed 不能重复引用同一条目')
   }
-  const missing = entries
-    .filter((entry) => !reviewedIds.includes(entry.id))
-    .map((entry) => entry.id)
+  const missing = entries.filter((entry) => !reviewedIds.has(entry.id)).map((entry) => entry.id)
   if (missing.length > 0) {
     throw new LibraryError(`library_review 未覆盖全部条目：${missing.join('、')}`)
   }
@@ -447,21 +465,28 @@ function validateReviewed(review: LibraryReview, entries: readonly LibraryEntry[
   if (dismissedRequired) {
     throw new LibraryError(`必须读取项目必查规则：${dismissedRequired.id}`)
   }
-  for (const id of review.used) {
-    if (!reviewedIds.includes(id)) {
-      throw new LibraryError(`library_review.used 引用了未遍历的条目：${id}`)
-    }
+  requireRead(review, review.used, 'library_review.used')
+  for (const id of citedIds) {
+    if (!review.used.includes(id))
+      throw new LibraryError(`正式引用的条目必须列入 library_review.used：${id}`)
   }
-  return reviewedIds
 }
 
-function validateGapCoverage(input: {
-  readonly review: LibraryReview
-  readonly entries: readonly LibraryEntry[]
-  readonly reviewedIds: readonly string[]
-  readonly clarifications: readonly string[]
-}): void {
-  const { review, entries, reviewedIds, clarifications } = input
+function questionKey(text: string): string {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .trim()
+    .replace(/[?!。！.]+$/gu, '')
+    .trim()
+    .replace(/\s+/gu, ' ')
+}
+
+function validateGapCoverage(
+  review: LibraryReview,
+  entries: readonly LibraryEntry[],
+  clarifications: readonly string[],
+): void {
   if (clarifications.length > LIBRARY_MAX_CLARIFICATIONS) {
     throw new LibraryError(`有需求库时一次分析最多提出 ${LIBRARY_MAX_CLARIFICATIONS} 条澄清`)
   }
@@ -470,19 +495,19 @@ function validateGapCoverage(input: {
   }
   const questions = new Set(clarifications)
   const covered = confirmedTopicMap(entries)
+  const topics = new Set<string>()
   for (const gap of review.gaps) {
-    if (!questions.has(gap.question)) {
-      throw new LibraryError(`library_review.gaps 的问题不在本轮澄清中：${gap.question}`)
+    if (!questions.delete(gap.question)) {
+      throw new LibraryError(`library_review.gaps 重复或问题不在本轮澄清中：${gap.question}`)
     }
-    const entryId = covered.get(normalizeLibraryTopic(gap.topic))
-    if (entryId !== undefined && entryId !== '') {
+    const key = normalizeLibraryTopic(gap.topic)
+    const entryId = covered.get(key)
+    if (entryId !== undefined) {
       throw new LibraryError(`库内条目 ${entryId} 已覆盖主题 ${gap.topic}，不能重复提问`)
     }
-    for (const id of gap.searched) {
-      if (!reviewedIds.includes(id)) {
-        throw new LibraryError(`library_review.gaps 引用了未遍历的条目：${id}`)
-      }
-    }
+    if (topics.has(key)) throw new LibraryError(`本轮澄清主题重复：${gap.topic}`)
+    topics.add(key)
+    requireRead(review, gap.searched, 'library_review.gaps')
   }
 }
 
@@ -490,12 +515,28 @@ export function validateLibraryReview(input: {
   readonly review: LibraryReview | null
   readonly entries: readonly LibraryEntry[]
   readonly clarifications: readonly string[]
+  readonly openQuestions?: readonly string[]
+  readonly coverageEntries?: readonly LibraryEntry[]
+  readonly citedIds?: readonly string[]
 }): void {
-  const { review, entries, clarifications } = input
-  if (entries.length === 0) return
+  const {
+    review,
+    entries,
+    clarifications,
+    openQuestions = [],
+    coverageEntries = entries,
+    citedIds = [],
+  } = input
+  const questions = new Set(openQuestions.map(questionKey))
+  for (const question of clarifications) {
+    const key = questionKey(question)
+    if (questions.has(key)) throw new LibraryError(`澄清问题重复：${question}`)
+    questions.add(key)
+  }
+  if (!review && entries.length === 0 && citedIds.length === 0) return
   if (!review) {
     throw new LibraryError('需求库非空时必须给出 library_review（遍历记录与缺口依据）')
   }
-  const reviewedIds = validateReviewed(review, entries)
-  validateGapCoverage({ review, entries, reviewedIds, clarifications })
+  validateReviewed(review, entries, citedIds)
+  validateGapCoverage(review, coverageEntries, clarifications)
 }

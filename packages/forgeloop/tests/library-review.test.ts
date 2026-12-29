@@ -76,6 +76,127 @@ describe('library review parsing', () => {
 })
 
 describe('library clarification gate', () => {
+  const id = 'metrics.reliability'
+  const question = '哪些地区开放？'
+  const gap = {
+    question,
+    topic: 'rollout.region',
+    searched: [id],
+    blocking: 'scope' as const,
+    reason: '未说明地区',
+  }
+  const dismissed = [{ id, mode: 'dismissed' as const, reason: '无关' }]
+
+  it('requires read for both adoption and searched evidence and rejects duplicate uses', () => {
+    const validate = (value: LibraryReview) =>
+      validateLibraryReview({
+        entries: [entry()],
+        review: value,
+        clarifications: value.gaps.map((item) => item.question),
+      })
+    expect(() => validate(review({ reviewed: dismissed }))).toThrow('未读取')
+    expect(() => validate(review({ reviewed: dismissed, used: [], gaps: [gap] }))).toThrow('未读取')
+    expect(() => validate(review({ used: [id, id] }))).toThrow('重复')
+    expect(() => validate(review({ reviewed: dismissed, used: [] }))).not.toThrow()
+  })
+
+  it.each(['产品范围', '产品适用范围', ' PRODUCT . Scope ', 'ＰＲＯＤＵＣＴ．ＳＣＯＰＥ'])(
+    'recognizes the confirmed scope label %s',
+    (topic) => {
+      expect(() =>
+        validateLibraryReview({
+          review: review({ gaps: [{ ...gap, topic }] }),
+          entries: [entry({ topics: ['product.scope'] })],
+          clarifications: [question],
+        }),
+      ).toThrow('已覆盖主题')
+    },
+  )
+
+  it('respects a decision outside the selected batch and does not use unrelated entries for citations', () => {
+    const extra = entry({ id: 'other', topics: ['产品范围'] })
+    expect(() =>
+      validateLibraryReview({
+        review: review({ gaps: [{ ...gap, topic: 'product.scope' }] }),
+        entries: [entry()],
+        coverageEntries: [entry(), extra],
+        clarifications: [question],
+      }),
+    ).toThrow('已覆盖主题')
+    expect(() =>
+      validateLibraryReview({
+        review: review({ used: ['other'] }),
+        entries: [entry()],
+        coverageEntries: [entry(), extra],
+        clarifications: [],
+      }),
+    ).toThrow('未遍历')
+  })
+
+  it('keeps drafts, reference material and narrower unresolved topics open', () => {
+    for (const e of [
+      entry({ domain: 'reference' }),
+      entry({ status: 'draft' }),
+      entry({ status: 'superseded' }),
+    ]) {
+      expect(() =>
+        validateLibraryReview({
+          review: review({ used: [], gaps: [{ ...gap, topic: '可靠性度量口径' }] }),
+          entries: [e],
+          clarifications: [question],
+        }),
+      ).not.toThrow()
+    }
+    for (const topic of ['产品范围.地区', '范围', '产品范围外的例外']) {
+      expect(() =>
+        validateLibraryReview({
+          review: review({ gaps: [{ ...gap, topic }] }),
+          entries: [entry({ topics: ['product.scope'] })],
+          clarifications: [question],
+        }),
+      ).not.toThrow()
+    }
+  })
+
+  it('enforces one-to-one gaps, unique topics and outstanding question identity', () => {
+    const next = '哪些渠道开放？'
+    const validate = (
+      questions: string[],
+      gaps: LibraryReview['gaps'],
+      openQuestions: string[] = [],
+    ) =>
+      validateLibraryReview({
+        review: review({ gaps }),
+        entries: [entry()],
+        clarifications: questions,
+        openQuestions,
+      })
+    expect(() => validate([question, next], [gap, { ...gap, topic: 'channel' }])).toThrow('重复')
+    expect(() =>
+      validate(
+        [question, '哪些地区开放?'],
+        [gap, { ...gap, question: '哪些地区开放?', topic: 'channel' }],
+      ),
+    ).toThrow('重复')
+    expect(() =>
+      validate(
+        [question, next],
+        [
+          { ...gap, topic: 'product.scope' },
+          { ...gap, question: next, topic: '产品范围' },
+        ],
+      ),
+    ).toThrow('重复')
+    expect(() => validate([question], [gap], ['哪些地区开放'])).toThrow('重复')
+    expect(() =>
+      validate(
+        [question, next],
+        [{ ...gap, question: next, topic: 'channel' }, gap],
+        ['地区例外如何处理？'],
+      ),
+    ).not.toThrow()
+  })
+
   it('allows questions when the library is empty and requires review when it is not', () => {
     expect(() => {
       validateLibraryReview({ review: null, entries: [], clarifications: ['问题？'] })
