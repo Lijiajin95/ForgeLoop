@@ -1519,6 +1519,7 @@ describe('candidate recovery evidence', () => {
     expect(openCalls).toBe(0)
     expect(verifyInputs).toEqual([])
     expect(commitCalls).toEqual([])
+    expect(repairCalls).toEqual([])
     expect(failureRounds).toEqual([])
     expect(statuses.map(([, status]) => status)).toEqual([DEVELOPING])
   })
