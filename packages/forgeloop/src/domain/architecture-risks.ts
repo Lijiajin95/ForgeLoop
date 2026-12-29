@@ -745,10 +745,6 @@ function uniqueSorted(values: readonly string[]): string[] {
   return [...new Set(values)].sort(compareText)
 }
 
-function uniqueInOrder(values: readonly string[]): string[] {
-  return [...new Set(values)]
-}
-
 function endpointsOf<T>(values: readonly T[], label: string): { first: T; last: T } {
   const first = values[0]
   const last = values.at(-1)
@@ -1621,35 +1617,37 @@ type OrderedObservation = {
 }
 
 function orderedObservations<T extends OrderedObservation>(observations: readonly T[]): T[] | null {
+  const commits = observationCommits(observations)
+  if (new Set(commits).size !== commits.length) return null
   const ranked = observations.filter(
-    (observation): observation is T & { readonly order: number } => observation.order !== null,
+    (row): row is T & { readonly order: number } => row.order !== null,
   )
-  if (ranked.length === observations.length) {
-    const sorted = [...ranked].sort((left, right) => left.order - right.order)
-    const orders = new Set<number>()
-    const commits = new Set<string>()
-    for (const observation of sorted) {
-      if (orders.has(observation.order)) return null
-      orders.add(observation.order)
-      if (observation.commit !== null) {
-        if (commits.has(observation.commit)) return null
-        commits.add(observation.commit)
-      }
-    }
-    return sorted
+  if (ranked.length > 0) {
+    if (
+      ranked.length !== observations.length ||
+      new Set(ranked.map((row) => row.order)).size !== ranked.length
+    )
+      return null
+    return ranked.sort((a, b) => a.order - b.order)
   }
-  if (ranked.length > 0) return null
-  const sorted = [...observations].sort((left, right) => compareText(left.at, right.at))
-  const commits = new Set<string>()
-  for (let index = 1; index < sorted.length; index += 1) {
-    if (sorted[index - 1]?.at === sorted[index]?.at) return null
-  }
-  for (const observation of sorted) {
-    if (observation.commit === null) continue
-    if (commits.has(observation.commit)) return null
-    commits.add(observation.commit)
-  }
-  return sorted
+  if (new Set(observations.map((row) => row.at)).size !== observations.length) return null
+  return [...observations].sort((a, b) => compareText(a.at, b.at))
+}
+
+function sufficientObservations<T>(
+  values: T[] | null,
+  minimum: number,
+  subject: Pick<RiskExclusion, 'kind' | 'object'>,
+  exclusions: RiskExclusion[],
+): values is T[] {
+  if (values !== null && values.length >= minimum) return true
+  const reason = values === null ? '观测顺序无法核实' : `观测点不足: ${values.length} < ${minimum}`
+  exclusions.push({ ...subject, reason })
+  return false
+}
+
+function observationCommits(observations: readonly OrderedObservation[]) {
+  return observations.map((row) => row.commit).filter((commit) => commit !== null)
 }
 
 function observationOrder(value: unknown): number | null {
@@ -1697,26 +1695,19 @@ function detectGrowingStateMachines(context: RiskContext): DetectionOutcome {
     if (seen.has(entry.machine)) throw new Error('重复的状态机证据: ' + entry.machine)
     seen.add(entry.machine)
     const observations = normalizeStateMachineObservations(entry)
-    if (observations === null) {
-      exclusions.push({ kind, object: entry.machine, reason: '观测顺序无法核实' })
+    if (
+      !sufficientObservations(
+        observations,
+        t.stateMachineMinObservations,
+        { kind, object: entry.machine },
+        exclusions,
+      )
+    )
       continue
-    }
-    if (observations.length < t.stateMachineMinObservations) {
-      exclusions.push({
-        kind,
-        object: entry.machine,
-        reason: `观测点不足: ${observations.length} < ${t.stateMachineMinObservations}`,
-      })
-      continue
-    }
     considered += 1
     if (!stateMachineGrows(observations, t)) continue
     const { first, last } = endpointsOf(observations, '状态机观测')
-    const commits = uniqueInOrder(
-      observations.flatMap((observation) =>
-        observation.commit === null ? [] : [observation.commit],
-      ),
-    )
+    const commits = observationCommits(observations)
     const file = entry.file ?? null
     const functionName = entry.function ?? null
     findings.push(
@@ -1772,18 +1763,15 @@ function detectCoordinatorAbsorption(context: RiskContext): DetectionOutcome {
         }
       }),
     )
-    if (observations === null) {
-      exclusions.push({ kind, object: entry.coordinator, reason: '观测顺序无法核实' })
+    if (
+      !sufficientObservations(
+        observations,
+        t.coordinatorMinObservations,
+        { kind, object: entry.coordinator },
+        exclusions,
+      )
+    )
       continue
-    }
-    if (observations.length < t.coordinatorMinObservations) {
-      exclusions.push({
-        kind,
-        object: entry.coordinator,
-        reason: `观测点不足: ${observations.length} < ${t.coordinatorMinObservations}`,
-      })
-      continue
-    }
     considered += 1
     const { first, last } = endpointsOf(observations, '协调器观测')
     const nonDecreasing = isNonDecreasing(
@@ -1800,11 +1788,7 @@ function detectCoordinatorAbsorption(context: RiskContext): DetectionOutcome {
     const addedResponsibilities = last.responsibilities.filter(
       (responsibility) => !firstSet.has(responsibility),
     )
-    const commits = uniqueInOrder(
-      observations.flatMap((observation) =>
-        observation.commit === null ? [] : [observation.commit],
-      ),
-    )
+    const commits = observationCommits(observations)
     findings.push(
       createFinding(context, {
         kind,

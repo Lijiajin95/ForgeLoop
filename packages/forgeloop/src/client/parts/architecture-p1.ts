@@ -1,3 +1,4 @@
+import { semanticScopePanel } from './architecture-semantic-scope'
 import { SemanticReview } from './architecture-semantic-review'
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
@@ -1759,7 +1760,10 @@ function riskSummaryOf(view: P1View): RiskSummaryView | null {
   const delta = (field: 'added' | 'reappeared' | 'resolved', legacy: number | null) =>
     view.riskAlerts ? (view.riskAlerts.comparable ? view.riskAlerts[field] : null) : legacy
   return {
-    scoped: raw['evidenceVersion'] === 'typescript-guards-and-declared-relationships-v1',
+    scoped: [
+      'typescript-guards-and-declared-relationships-v1',
+      'typescript-guards-and-declared-relationships-v2',
+    ].includes(textValue(raw['evidenceVersion'])),
     active: numberValue(summary['active']),
     newCount: delta('added', view.riskHistory?.latest.new ?? numberValue(summary['new'])),
     persisting: numberValue(summary['persisting']),
@@ -1818,6 +1822,10 @@ function riskLifecycleSection(t: Translator, view: P1View) {
     { 'data-p1-risk-lifecycle': 'true' },
     h('h5', null, p1(t, 'evolution.riskLifecycle')),
     metricGrid(counts),
+    semanticScopePanel(
+      t('reliability.architecture.catalogLanguage') === 'zh',
+      recordOf(view.riskSummary)['semanticScope'],
+    ),
     summary.kinds.length === 0
       ? null
       : metaLine(
