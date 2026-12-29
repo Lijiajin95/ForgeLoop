@@ -1875,8 +1875,7 @@ describe('development session routing failures', () => {
     const firstDev = gated.roleTrace.indexOf('dev')
     const secondDev = gated.roleTrace.indexOf('dev', firstDev + 1)
     expect(secondDev).toBeGreaterThan(firstDev)
-    // 测试会话在研发前生成方案、交付后才执行与验收；研发会话不因结束而关闭。
-    expect(gated.roleTrace.lastIndexOf('verify')).toBeGreaterThan(secondDev)
+    expect(gated.roleTrace.indexOf('verify')).toBeGreaterThan(secondDev)
     expect(gated.closedRoles).toContain('verify')
     expect(gated.closedRoles).not.toContain('dev')
   })
