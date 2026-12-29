@@ -244,6 +244,7 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
   })
   checks.activate = () => ({ token: 'token-1', release: () => undefined })
   checks.snapshot = () => snapshot
+  checks.executePlan = () => Promise.resolve()
   checks.executeControls = () =>
     asyncResult(() =>
       controlsMode === 'null'
@@ -571,22 +572,20 @@ describe('legacy verification execution preparation', () => {
 })
 
 describe('legacy verification commands and controls', () => {
-  it('retries missing commands and records the attempt when the retry does not complete', async () => {
+  it('does not retry missing evidence through a model tool', async () => {
     snapshot = { runs: [], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
-    responses = [
-      { status: 'completed', text: '' },
-      { status: 'aborted', text: '', reason: 'retry stopped' },
-    ]
     const outcome = await verify()
     expect(outcome).toMatchObject({
       state: 'block',
-      blocking: ['测试命令补充执行未完成：retry stopped；本轮没有调用任何工具'],
+      blocking: ['验证计划缺少命令执行记录：check-1'],
       failureKind: 'test_error',
     })
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('只准备测试材料')
     expect(recorded).toHaveLength(1)
   })
 
-  it('reports what the test agent did with the check tool when commands stay unexecuted', async () => {
+  it('rejects model tool events without runtime evidence', async () => {
     snapshot = { runs: [], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
     activityEvents = [
       {
@@ -604,9 +603,8 @@ describe('legacy verification commands and controls', () => {
     ]
     const outcome = await verify()
     expect(outcome.state).toBe('block')
-    expect(outcome.detail).toContain('本轮调用 forgeloop_run_verification_check 1 次')
-    expect(outcome.detail).toContain('尝试的 label：check-1')
-    expect(outcome.detail).toContain('其中 1 个 label 未在方案中执行')
+    expect(outcome.detail).toContain('验证计划缺少命令执行记录：check-1')
+    expect(businessReviews).toHaveLength(0)
     expect(recorded).toHaveLength(1)
   })
 
@@ -621,7 +619,7 @@ describe('legacy verification commands and controls', () => {
     ]
     const outcome = await verify()
     expect(outcome.state).toBe('block')
-    expect(outcome.detail).toContain('测试 Agent 结论')
+    expect(outcome.detail).toContain('材料准备说明')
     expect(outcome.detail).toContain('当前会话没有绑定 DSH 工作区')
   })
 
@@ -947,24 +945,27 @@ describe('legacy attempt recovery and canonical evidence', () => {
     const result = await verify()
     expect(result.state).toBe('block')
     expect(result.detail).toContain(
-      '本轮没有调用任何工具；测试 Agent 结论：' + '长'.repeat(240) + '…',
+      '验证计划缺少命令执行记录：check-1；材料准备说明：' + '长'.repeat(240) + '…',
     )
     expect(result.detail).not.toContain('末尾未核验声明')
   })
 
-  it.each(['retry', 'controls'])(
+  it.each(['materials', 'controls'])(
     'does not invent runs if the validation context disappears before a %s failure',
     async (stage) => {
       snapshot = null
       state.controls = stage === 'controls' ? 'bad json' : null
       responses = [
-        { status: 'completed', text: '' },
-        { status: stage === 'retry' ? 'aborted' : 'completed', text: '', reason: 'disconnected' },
+        {
+          status: stage === 'materials' ? 'aborted' : 'completed',
+          text: '',
+          reason: 'disconnected',
+        },
       ]
       const result = await verify()
       expect(result.state).toBe('block')
       expect(result.detail).toContain(
-        stage === 'retry' ? '补充执行未完成：disconnected' : '验证敏感性对照材料畸形',
+        stage === 'materials' ? '测试执行未取得结论：disconnected' : '验证敏感性对照材料畸形',
       )
       const evidence = parseJsonRecord(requireValue(result.verification).reportJson)
       expect(evidence['commands']).toEqual([])
@@ -1235,20 +1236,30 @@ describe('verification context bounds and recovery', () => {
     expect(failureRounds).toHaveLength(1)
     expect(businessReviews).toHaveLength(0)
   })
+})
 
-  it('advances the verification session generation from existing candidates', async () => {
-    repository?.recordCodeCandidate({
-      requirementId: 'req-1',
-      planVersion: 1,
-      candidateVersion: 2,
-      candidateSha256: 'c'.repeat(64),
-      requirementVersion: 1,
-      baselineCommit: 'b'.repeat(40),
-      snapshotCommit: 's'.repeat(40),
-      diffPath: join(root, 'candidate.diff'),
-      diffSha256: 'd'.repeat(64),
-      createdAt: '2026-11-03T10:00:00.000Z',
-    })
+describe('verification session generation', () => {
+  it.each([
+    { mode: 'early', expected: 3 },
+    { mode: 'deferred', expected: 2 },
+    { mode: 'stale', expected: 0 },
+    { mode: 'different digest', expected: 0 },
+    { mode: 'revised', expected: 0 },
+    { mode: 'missing', expected: 0 },
+  ])('binds the verification session to its $mode candidate', async ({ mode, expected }) => {
+    if (mode !== 'missing')
+      repository?.recordCodeCandidate({
+        requirementId: 'req-1',
+        planVersion: 1,
+        candidateVersion: 2,
+        candidateSha256: 'c'.repeat(64),
+        requirementVersion: mode === 'revised' ? 2 : 1,
+        baselineCommit: 'b'.repeat(40),
+        snapshotCommit: 's'.repeat(40),
+        diffPath: join(root, 'candidate.diff'),
+        diffSha256: 'd'.repeat(64),
+        createdAt: '2026-11-03T10:00:00.000Z',
+      })
     openAgentHandler = () => Promise.resolve(responseSession('session-plan'))
     responses = [
       {
@@ -1296,6 +1307,14 @@ describe('verification context bounds and recovery', () => {
     }
     const opened = await verification.openVerification({
       reqId: 'req-1',
+      ...(mode === 'early'
+        ? {}
+        : {
+            candidate: {
+              candidateVersion: mode === 'stale' ? 1 : 2,
+              candidateSha256: (mode === 'different digest' ? 'e' : 'c').repeat(64),
+            },
+          }),
       requirement,
       analysis,
       signal: new AbortController().signal,
@@ -1309,10 +1328,15 @@ describe('verification context bounds and recovery', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
       },
     })
+    if (expected === 0) {
+      expect(opened).toMatchObject({ ok: false, result: { state: 'block', verification: null } })
+      expect(openedRequests).toHaveLength(0)
+      return
+    }
     expect(opened.ok).toBe(true)
     if (!opened.ok) throw new Error('unreachable')
-    expect(opened.value.candidateVersion).toBe(3)
-    expect(openedRequests[0]?.workKey).toContain('candidate-3')
+    expect(opened.value.candidateVersion).toBe(expected)
+    expect(openedRequests[0]?.workKey).toContain('candidate-' + expected)
     expect(opened.value.sessionId).toBe('session-plan')
     await opened.value.close()
     expect(closedSessionIds).toContain('session-plan')

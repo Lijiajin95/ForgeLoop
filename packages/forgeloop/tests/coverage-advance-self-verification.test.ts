@@ -362,6 +362,7 @@ function makePipeline(
     stubRepair?: boolean
     stubFinalize?: boolean
     onFinalize?: () => void
+    onOpenVerification?: () => void
     attempts?: readonly Record<string, unknown>[]
     requests?: readonly Record<string, unknown>[]
   } = {},
@@ -463,6 +464,7 @@ function makePipeline(
       openVerification: () =>
         asyncResult(() => {
           openCalls += 1
+          options.onOpenVerification?.()
           return openVerificationOutcome
         }),
       verifyCandidate: (input: Record<string, unknown>) =>
@@ -681,8 +683,8 @@ describe('advance pipeline self verification and dev clarification', () => {
       ['req-1', COMMITTED, `研发自测试通过并已提交 ${SHA.slice(0, 12)}；自验证证据 ${reportPath}`],
     ])
     expect(verifyInputs).toEqual([])
-    expect(openCalls).toBe(1)
-    expect(closed).toEqual(['verify-1'])
+    expect(openCalls).toBe(0)
+    expect(closed).toEqual([])
     expect(commitCalls).toHaveLength(1)
     expect(commitCalls[0]?.candidate.candidateSha256).toBe('1'.repeat(64))
     expect(readFileSync(reportPath, 'utf8')).toBe(
@@ -878,7 +880,8 @@ describe('advance pipeline self verification and dev clarification', () => {
       }),
     ])
     expect(verifyInputs).toEqual([])
-    expect(closed).toEqual(['verify-1'])
+    expect(openCalls).toBe(0)
+    expect(closed).toEqual([])
     expect(finished[0]?.['outcome']).toBe(
       '研发需要产品澄清：选 A 还是 B？；已追加需求版本，等待回答后重新分析',
     )
@@ -1157,7 +1160,7 @@ describe('advance pipeline self verification and dev clarification', () => {
     })
     expect(issueUpdates).toEqual([['issue-open-1', ISSUE_FIXED, NOW]])
     expect(commitCalls).toHaveLength(1)
-    expect(closed).toEqual(['verify-1', 'verify-1'])
+    expect(closed).toEqual(['verify-1'])
   })
 
   it('routes to an alternative session when the chosen one is unavailable', async () => {
@@ -1452,6 +1455,64 @@ describe('candidate recovery evidence', () => {
     )
   }
 
+  it.each(['abort', 'cancel', 'revision'])(
+    'stops after %s while opening the deferred verification session',
+    async (kind) => {
+      const controller = new AbortController()
+      const pipeline = makePipeline({
+        onOpenVerification: () => {
+          const current = requirementOf()
+          if (kind === 'abort') controller.abort()
+          if (kind === 'cancel') requirement = { ...current, status: 'cancelled' }
+          if (kind === 'revision')
+            requirement = {
+              ...current,
+              versions: [
+                ...current.versions,
+                { ...requireValue(current.versions[0]), version: 2, text: '另一版本' },
+              ],
+            }
+        },
+      })
+      const result = await pipeline.executeContinuousAdvance('req-1', controller.signal)
+      expect(result.state).toBe('failed')
+      expect(verifyInputs).toEqual([])
+      expect(commitCalls).toEqual([])
+      expect(closed).toEqual(['verify-1'])
+      expect(statuses.map(([, status]) => status)).toEqual([DEVELOPING])
+    },
+  )
+
+  it('delivers a self-verified documentation candidate even when the independent model is unavailable', async () => {
+    lowRiskDiff()
+    devOutcomes = {
+      a: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+      b: { state: 'delivered', reason: '', selfVerification: selfVerification() },
+    }
+    openVerificationOutcome = { ok: false, result: { detail: '验证服务不可用' } }
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result.state, result.detail).toBe('done')
+    expect(commitCalls).toHaveLength(1)
+    expect(openCalls).toBe(0)
+    expect(failureRounds).toHaveLength(0)
+  })
+
+  it('keeps the pre-development gate for installable candidates', async () => {
+    config = configWith({ deploymentTargetFor: 'auto' })
+    openVerificationOutcome = { ok: false, result: { detail: '验证服务不可用' } }
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result).toMatchObject({ state: 'failed', detail: '验证服务不可用' })
+    expect(devCalls).toEqual([])
+    expect(commitCalls).toEqual([])
+    expect(openCalls).toBe(1)
+  })
+
   it('injects an isolated candidate fault only once for the same requirement and plan version', () => {
     const pipeline = makePipeline()
     const source = join(root, 'file.txt')
@@ -1562,6 +1623,7 @@ describe('candidate recovery evidence', () => {
     async ({ failureKind, workspaceSha256 }) => {
       const previous = {
         verdict: 'block',
+        requirementVersion: 1,
         failureKind,
         workspaceSha256,
         blocking: ['校验失败'],
@@ -1580,6 +1642,7 @@ describe('candidate recovery evidence', () => {
   it('stops a repeated deterministic failure with an empty issue description before another run', async () => {
     const previous = {
       verdict: 'block',
+      requirementVersion: 1,
       failureKind: 'test_error',
       workspaceSha256: 'original',
       blocking: [],
@@ -1755,6 +1818,7 @@ describe('controlled commit evidence and architecture interruptions', () => {
   it('honors an explicit verification retry after two identical failed reports', async () => {
     const previous = {
       verdict: 'block',
+      requirementVersion: 1,
       failureKind: 'test_error',
       workspaceSha256: 'same',
       blocking: ['检查失败'],
