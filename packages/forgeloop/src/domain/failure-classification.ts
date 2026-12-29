@@ -1,7 +1,7 @@
 export type FailureClass = 'transient' | 'fatal' | 'context_overflow'
 
 const CONTEXT_OVERFLOW_PATTERNS: readonly RegExp[] = [
-  /\bcontext_length_exceeded\b/i,
+  /\bcontext_(?:length_exceeded|overflow)\b/i,
   /exceeds? the model(?:'s)? token context limit/i,
   /\bmaximum context length\b/i,
   /上下文超限/,

@@ -6,6 +6,7 @@ import {
   FAILURE_PLANNING,
   FAILURE_VERIFICATION,
 } from './counting.js'
+import { classifyFailure } from './failure-classification.js'
 
 export const MAX_AUTO_RETRIES = 20
 
@@ -54,18 +55,13 @@ const VERIFICATION_BLOCK_PREFIX = '测试未通过（'
 
 const AUTOMATIC_DEV_BLOCK_PREFIXES: readonly string[] = ['研发回合超时：', '研发回合被停止：']
 
-const CONTEXT_OVERFLOW_REASON = /上下文超限|context_length_exceeded/i
-
 export function humanBlockedReason(reason: string): boolean {
   const text = reason.trim()
+  if (classifyFailure(text) === 'context_overflow') return true
   if (text.startsWith(VERIFICATION_BLOCK_PREFIX)) {
-    return (
-      text.startsWith(`${VERIFICATION_BLOCK_PREFIX}requirement_dispute）`) ||
-      CONTEXT_OVERFLOW_REASON.test(text)
-    )
+    return text.startsWith(`${VERIFICATION_BLOCK_PREFIX}requirement_dispute）`)
   }
   if (AUTOMATIC_DEV_BLOCK_PREFIXES.some((prefix) => text.startsWith(prefix))) return false
-  if (CONTEXT_OVERFLOW_REASON.test(text)) return true
   return HUMAN_REASON_PATTERNS.some((pattern) => pattern.test(text))
 }
 
