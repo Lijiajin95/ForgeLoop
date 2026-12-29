@@ -21,10 +21,11 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
 import type { ForgeLoopConfig } from '../config.js'
-import type {
-  VerificationCheckPlan,
-  VerificationCheckRun,
-  VerificationPlan,
+import {
+  verificationArgFilterIssues,
+  type VerificationCheckPlan,
+  type VerificationCheckRun,
+  type VerificationPlan,
 } from '../domain/verification.js'
 import { RuleViolationError, errorMessage } from '../domain/errors.js'
 import { sha256OfText } from '../domain/delivery.js'
@@ -355,6 +356,8 @@ export class VerificationCheckRegistry {
   }
 
   private checkedCommands(context: ActiveContext): VerificationCheckPlan[] {
+    const issues = verificationArgFilterIssues(context.activation.plan)
+    if (issues.length > 0) throw new RuleViolationError(issues.join('；'))
     const checks = planChecks(context.activation.plan)
     for (const check of checks) {
       if (isFullSuiteCommand(check.argv, this.deps.config.autonomy.commitCheckCommand)) {
@@ -417,6 +420,8 @@ export class VerificationCheckRegistry {
       context.rejections.add('会话或验证尝试不匹配')
       return { ok: false, text: identity }
     }
+    const [scopeIssue] = verificationArgFilterIssues(context.activation.plan)
+    if (scopeIssue !== undefined) return { ok: false, text: scopeIssue }
     const check = planChecks(context.activation.plan).find((item) => item.label === label)
     if (!check) {
       context.rejections.add('命令不在方案中')
@@ -518,6 +523,7 @@ export class VerificationCheckRegistry {
     if (reusable !== undefined) {
       const record: VerificationCheckRecord = {
         ...reusable,
+        category: check.category ?? 'acceptance',
         label,
         reusedFrom: reusable.label,
         durationMs: 0,
@@ -617,6 +623,8 @@ export class VerificationCheckRegistry {
     }
     const identity = callerIssue(context, caller)
     if (identity !== null) return { ok: false, text: identity }
+    const [scopeIssue] = verificationArgFilterIssues(context.activation.plan)
+    if (scopeIssue !== undefined) return { ok: false, text: scopeIssue }
     const check = planChecks(context.activation.plan).find((item) => item.label === input.label)
     if (!check) {
       return {
@@ -866,6 +874,15 @@ export class VerificationCheckRegistry {
     check: VerificationCheckPlan,
   ): Promise<VerificationCheckRecord | undefined> {
     if (check.expectFailure) return undefined
+    if (context.frozenDigest !== undefined) {
+      const failed = [...context.runs.values()].find(
+        (run) =>
+          run.expectFailure !== true &&
+          (run.exitCode !== 0 || run.timedOut) &&
+          sameArgv(run.argv, check.argv),
+      )
+      if (failed) return failed
+    }
     const entry = context.reusable.get(JSON.stringify(check.argv))
     if (entry === undefined) return undefined
     const materials = verificationMaterialsDigest(context.activation.workspace)

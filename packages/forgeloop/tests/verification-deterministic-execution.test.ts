@@ -240,3 +240,67 @@ it('honors cancellation reported by the process host without a caller signal', a
   })
   expect(controls?.issues).toContain('独立测试命令被停止')
 })
+
+it('blocks a stored broad plan before any subprocess starts', async () => {
+  const launched: string[] = []
+  const { execute, snapshot } = setup(
+    [
+      command('first', 'console.log(1)'),
+      { ...command('run89', ''), argv: ['pnpm', '--filter', 'forgeloop-dsh', 'run', 'test'] },
+    ],
+    (request) => {
+      launched.push(request.logPath)
+      return Promise.reject(new Error('unexpected launch'))
+    },
+  )
+  await expect(execute()).rejects.toThrow(/run89.*全量/)
+  expect(launched).toEqual([])
+  expect(snapshot().runs).toEqual([])
+})
+
+it.each([
+  { exitCode: 1, timedOut: false },
+  { exitCode: null, timedOut: true },
+])(
+  'keeps a failed positive result for duplicate labels without rerunning it ($exitCode, $timedOut)',
+  async ({ exitCode, timedOut }) => {
+    const launches: string[] = []
+    const { execute, snapshot } = setup(
+      [
+        { ...command('accept', 'same'), category: 'acceptance' },
+        { ...command('regress', 'same'), category: 'regression' },
+        command('negative', 'same', true),
+        command('other', 'different'),
+      ],
+      (request) => {
+        launches.push(request.argv.join(' '))
+        return Promise.resolve({
+          exitCode,
+          timedOut,
+          aborted: false,
+          logPath: request.logPath,
+          logSha256: 'sha',
+          output: 'original failure',
+          durationMs: 300137,
+        })
+      },
+    )
+    await execute()
+    expect(launches).toHaveLength(3)
+    const records = snapshot().runs
+    expect(records).toHaveLength(4)
+    expect(records[1]).toMatchObject({
+      label: 'regress',
+      category: 'regression',
+      exitCode,
+      timedOut,
+      reusedFrom: 'accept',
+      durationMs: 0,
+      originalDurationMs: 300137,
+      output: 'original failure',
+      logPath: records[0]?.logPath,
+    })
+    expect(records[2]?.reusedFrom).toBeUndefined()
+    expect(records[3]?.reusedFrom).toBeUndefined()
+  },
+)

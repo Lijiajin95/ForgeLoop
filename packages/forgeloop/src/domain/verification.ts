@@ -855,6 +855,14 @@ export function validateRequirementVerificationPlan(
 const TEST_FILE_FILTER = /\.(?:test|spec)\.[cm]?[jt]sx?$/
 const PACKAGE_RUNNERS = new Set(['pnpm', 'npm', 'yarn', 'bun', 'npx', 'corepack'])
 
+function runnerName(argv: readonly string[]): string {
+  return argv
+    .slice(0, 1)
+    .join('')
+    .replace(/^.*[\\/]/u, '')
+    .replace(/\.(?:cmd|exe)$/u, '')
+}
+
 function isTestScriptInvocation(argv: readonly string[]): boolean {
   if (
     argv.some((arg) => {
@@ -864,13 +872,8 @@ function isTestScriptInvocation(argv: readonly string[]): boolean {
   ) {
     return true
   }
-  const executable = argv
-    .slice(0, 1)
-    .join('')
-    .replace(/^.*[\\/]/u, '')
-    .replace(/\.(?:cmd|exe)$/u, '')
   return (
-    PACKAGE_RUNNERS.has(executable) &&
+    PACKAGE_RUNNERS.has(runnerName(argv)) &&
     argv.some((arg) => arg === 'test' || /^test(?::|-)/u.test(arg))
   )
 }
@@ -895,11 +898,65 @@ function testFilterArguments(argv: readonly string[]): string[] {
   return selected
 }
 
+const VITEST = /(?:^|[\\/])vitest(?:\.[cm]?js|\.cmd|\.exe)?$/u
+const SUITE_OPTIONS = new Set([
+  '--reporter',
+  '--config',
+  '-c',
+  '--maxWorkers',
+  '--pool',
+  '--root',
+  '--mode',
+])
+const INFORMATION_FLAGS = new Set(['--version', '-v', '--help', '-h'])
+
+function suiteArguments(argv: readonly string[]): readonly string[] | null {
+  const executable = runnerName(argv)
+  if (VITEST.test(executable)) return argv.slice(1)
+  if (executable === 'just') return argv[1] === 'test' ? argv.slice(2) : null
+  let index = 1
+  if (executable === 'pnpm') {
+    if (argv[index] === '--filter' || argv[index] === '-F') index += 2
+    else if (argv[index]?.startsWith('--filter=') === true) index++
+    if (argv[index] === 'run') index++
+    if (argv[index] === 'test') return argv.slice(index + 1)
+    if (argv[index] === 'exec') index++
+  } else if (!['node', 'npx'].includes(executable)) return null
+  return VITEST.test(argv[index] ?? '') ? argv.slice(index + 1) : null
+}
+
+function isUnfilteredSuite(argv: readonly string[]): boolean {
+  const args = suiteArguments(argv)
+  if (!args) return false
+  let optionValue = false
+  for (const arg of args) {
+    if (optionValue) {
+      optionValue = false
+      continue
+    }
+    if (arg === '--') break
+    if (INFORMATION_FLAGS.has(arg) || /^(?:-t|--testNamePattern)=.+/u.test(arg)) return false
+    if (arg.startsWith('-')) {
+      optionValue = SUITE_OPTIONS.has(arg)
+      continue
+    }
+    if (arg !== 'run' && !/^(?:\.\/?)?(?:tests?\/?)?$/u.test(arg)) return false
+  }
+  return true
+}
+
 export function verificationArgFilterIssues(plan: VerificationPlan): string[] {
   const issues: string[] = []
   for (const scenario of plan.scenarios) {
     for (const check of scenario.checks ?? []) {
-      if (testFilterArguments(check.argv).length === 0) continue
+      if (testFilterArguments(check.argv).length === 0) {
+        if (isUnfilteredSuite(check.argv)) {
+          issues.push(
+            `验证命令 ${check.label} 会运行全量套件，请指定相关测试文件、子目录或用例名；全量回归由工程门禁执行`,
+          )
+        }
+        continue
+      }
       issues.push(
         `验证命令 ${check.label} 把测试文件或目录放在 \`--\` 之后：vitest 不会按文件过滤而会跑全量套件；请去掉 \`--\`（例如 pnpm --filter forgeloop-dsh run test tests/xxx.test.ts）`,
       )
