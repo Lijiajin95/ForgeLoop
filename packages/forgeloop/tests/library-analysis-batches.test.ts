@@ -63,6 +63,19 @@ describe('检索优先级与复用边界', () => {
     expect(result).toHaveLength(16)
   })
 
+  it('复合标题的完整分句优先于宽泛主题，两个字的片段不扩大范围', () => {
+    const clause = entry('returns.trace', {
+      status: 'draft',
+      title: '物流退货、退款状态跟踪',
+      topics: ['returns'],
+    })
+    const catalog = [...broad, clause]
+    const selected = applicableLibraryEntries(catalog, EMPTY_TAXONOMY, 'orders 里的退款状态跟踪')
+    expect(selected).toHaveLength(16)
+    expect(selected[0]).toBe(clause)
+    expect(applicableLibraryEntries(catalog, EMPTY_TAXONOMY, '退款')).not.toContain(clause)
+  })
+
   it('同名草稿都能选入，保留已确认和必读项并剔除退役项', () => {
     const same = entry('orders.copy', { title: target.title, status: 'draft' })
     const retired = entry('orders.old', { title: target.title, status: 'superseded' })

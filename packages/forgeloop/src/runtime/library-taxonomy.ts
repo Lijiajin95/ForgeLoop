@@ -72,6 +72,7 @@ export function domainDescendants(taxonomy: LibraryTaxonomy, id: string): Set<st
 }
 
 const ANALYSIS_LIBRARY_BATCH = 16
+const CATEGORY_MATCH = 5
 
 function appearsIn(text: string, terms: readonly string[], maxGap = 2): boolean {
   return terms.some((term) => {
@@ -95,12 +96,12 @@ function matchPriority(
   if (text === entry.id || text === title) return 0
   if (ids.has(entry.id) || (title !== entry.id && title.length >= 2 && text.includes(title)))
     return 1
+  if ((title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase))) return 2
   const terms = entry.topics.flatMap(libraryTopicTerms)
-  if (terms.some((term) => ids.has(term))) return 2
-  if (appearsIn(text, terms, 4)) return 3
-  if (labels.some((label) => title.includes(label))) return 3
-  if ((title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase))) return 3
-  return 4
+  if (terms.some((term) => ids.has(term))) return 3
+  if (appearsIn(text, terms, 4)) return 4
+  if (labels.some((label) => title.includes(label))) return 4
+  return CATEGORY_MATCH
 }
 
 function relatedTitle(title: string, text: string): boolean {
@@ -203,7 +204,7 @@ export function applicableLibraryEntries(
     .map((entry) => ({ entry, priority: matchPriority(entry, text, ids, labels) }))
     .filter(
       ({ entry, priority }) =>
-        priority < 4 ||
+        priority < CATEGORY_MATCH ||
         entry.always ||
         relevant.has(entry.id) ||
         (entry.status === 'confirmed' &&
@@ -219,10 +220,11 @@ export function applicableLibraryEntries(
   const selected = [...confirmed, ...drafts]
   if (selected.length > ANALYSIS_LIBRARY_BATCH)
     selected.sort(
-      (a, b) => Number(b.entry.always || b.priority < 2) - Number(a.entry.always || a.priority < 2),
+      (a, b) =>
+        Number(b.entry.always || b.priority <= 2) - Number(a.entry.always || a.priority <= 2),
     )
   const result = selected.map((x) => x.entry)
-  if (!matches.some((item) => item.priority < 4))
+  if (!matches.some((item) => item.priority < CATEGORY_MATCH))
     result.push(...confirmedFallback(text, taxonomy, active, result))
   return result
 }
