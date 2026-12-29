@@ -173,6 +173,7 @@ function buildVerification(prepareCommand: readonly string[] = []): LegacyVerifi
     {
       activate: () => ({ token: 'token-1', release: () => undefined }),
       snapshot: () => snapshot,
+      executePlan: () => Promise.resolve(),
       materialsDigest: () => '',
       executeControls: () =>
         asyncResult(() => ({
@@ -410,7 +411,7 @@ describe('legacy verification failure paths', () => {
     expect(failureRounds).toHaveLength(1)
   })
 
-  it('binds the retry to the exact verification attempt and reports refusals without crediting a run', async () => {
+  it('reports refusals without asking the model to retry missing commands', async () => {
     snapshot = {
       runs: [],
       integrityIssues: [],
@@ -422,25 +423,19 @@ describe('legacy verification failure paths', () => {
       prompts.push(turn.prompt)
       return Promise.resolve(completed(''))
     })
-    expect(prompts[1]).toContain('forgeloop_run_verification_check')
-    expect(prompts[1]).toContain(
-      JSON.stringify({
-        req_id: 'req-1',
-        session_id: 'session-verify',
-        attempt_id: 'verification-v1-cccccccccccc-a1',
-        label: 'check-1',
-      }),
-    )
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('验证尝试：verification-v1-cccccccccccc-a1')
+    expect(prompts[0]).not.toContain('forgeloop_run_verification_check')
     expect(result.detail).toContain('工具拒绝：命令不在方案中')
     expect(result.verification?.failureKind).toBe('test_error')
     expect(result.state).toBe('block')
   })
 
-  it('blocks when the agent skipped a planned command', async () => {
+  it('blocks when the runtime lacks evidence for a planned command', async () => {
     snapshot = { runs: [], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
     const outcome = await verify()
     expect(outcome.state).toBe('block')
-    expect(outcome.detail).toContain('没有通过工具执行方案中的命令')
+    expect(outcome.detail).toContain('验证计划缺少命令执行记录')
     expect(recorded).toHaveLength(1)
     expect(outcome.verification?.failureKind).toBe('test_error')
   })
@@ -781,7 +776,8 @@ describe('legacy verification script repair', () => {
     const send: AgentSession['send'] = (turn) => {
       if (turn.prompt.includes('只做执行准备'))
         return Promise.resolve(completed(preparation('fixed', false)))
-      if (turn.prompt.includes('必须使用工具')) return Promise.resolve(completed(executionSummary))
+      if (turn.prompt.includes('只准备测试材料'))
+        return Promise.resolve(completed(executionSummary))
       observed = read().text
       return Promise.resolve(completed(repairedBusinessReview))
     }
@@ -820,7 +816,8 @@ describe('legacy verification script repair', () => {
         const repaired = turn.prompt.includes('require is not defined in ES module scope')
         return Promise.resolve(completed(preparation(repaired ? 'fixed' : 'broken')))
       }
-      if (turn.prompt.includes('必须使用工具')) return Promise.resolve(completed(executionSummary))
+      if (turn.prompt.includes('只准备测试材料'))
+        return Promise.resolve(completed(executionSummary))
       return Promise.resolve(completed(repairedBusinessReview))
     }
     const first = await verify(repairDesign, send)
@@ -849,7 +846,8 @@ describe('legacy verification script repair', () => {
         const repaired = turn.prompt.includes('require is not defined in ES module scope')
         return Promise.resolve(completed(preparation(repaired ? 'fixed' : 'broken', false)))
       }
-      if (turn.prompt.includes('必须使用工具')) return Promise.resolve(completed(executionSummary))
+      if (turn.prompt.includes('只准备测试材料'))
+        return Promise.resolve(completed(executionSummary))
       return Promise.resolve(completed(repairedBusinessReview))
     }
     const first = await verify(repairDesign, send)
@@ -865,7 +863,8 @@ describe('legacy verification script repair', () => {
       if (turn.prompt.includes('只做执行准备')) {
         return Promise.resolve(completed(preparation('broken')))
       }
-      if (turn.prompt.includes('必须使用工具')) return Promise.resolve(completed(executionSummary))
+      if (turn.prompt.includes('只准备测试材料'))
+        return Promise.resolve(completed(executionSummary))
       return Promise.resolve(completed(repairedBusinessReview))
     }
     const first = await verify(repairDesign, send)
@@ -919,7 +918,7 @@ describe('legacy verification script repair', () => {
       const outcome = await verify(repairDesign, (turn) => {
         if (turn.prompt.includes('只做执行准备'))
           return Promise.resolve(completed(preparation('fixed', false)))
-        if (turn.prompt.includes('必须使用工具'))
+        if (turn.prompt.includes('只准备测试材料'))
           return Promise.resolve(completed(executionSummary))
         prompts.push(turn.prompt)
         if (prompts.length === 1)
@@ -1005,6 +1004,51 @@ describe('legacy verification attempt boundaries', () => {
       expect(recorded).toHaveLength(1)
     },
   )
+
+  it('requires the previous plan when commands ran without a model execution transcript', async () => {
+    const first = requireValue((await verify()).verification)
+    const dir = dirname(first.reportPath)
+    expect(existsSync(join(dir, 'verification-execution.jsonl'))).toBe(false)
+    rmSync(join(dir, 'verification-plan.json'))
+    const result = await verify()
+    expect(result.detail).toContain('上一轮验证计划缺失')
+    expect(recorded).toHaveLength(1)
+  })
+
+  it.each(['{', '{}'])(
+    'fails closed if previous execution evidence is unreadable (%s)',
+    async (invalid) => {
+      const first = requireValue((await verify()).verification)
+      const dir = dirname(first.reportPath)
+      rmSync(join(dir, 'verification-plan.json'))
+      writeFileSync(first.reportPath, invalid)
+      expect((await verify()).detail).toContain('上一轮验证计划缺失')
+      expect(recorded).toHaveLength(1)
+    },
+  )
+
+  it('allows a preparation retry when the prior report has no command results', async () => {
+    snapshot = { runs: [], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
+    const first = requireValue((await verify()).verification)
+    rmSync(join(dirname(first.reportPath), 'verification-plan.json'))
+    const next = await verify()
+    expect(next.verification?.attemptNumber).toBe(2)
+    expect(next.detail).toContain('验证计划缺少命令执行记录')
+  })
+
+  it('keeps cancellation as the cause when later labels were not started', async () => {
+    snapshot = {
+      runs: [runRecord({ aborted: true, exitCode: null })],
+      integrityIssues: [],
+      startedAt: '2026-11-03T10:00:00.000Z',
+    }
+    const scenario = requireValue(plan.scenarios[0])
+    const check = requireValue(scenario.checks?.[0])
+    const result = await verify({
+      scenarios: [{ ...scenario, checks: [check, { ...check, label: 'not-started' }] }],
+    })
+    expect(result.blocking).toEqual(['独立测试命令被停止'])
+  })
 
   it('allows another attempt after a preparation failed before executing a plan', async () => {
     state.addCode = 1

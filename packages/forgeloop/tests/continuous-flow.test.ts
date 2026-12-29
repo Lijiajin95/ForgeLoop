@@ -143,7 +143,6 @@ const BUSINESS_REVIEW = structuredReviewOf({
   ],
 })
 
-/** 需求说明派生的测试方案；同一个测试会话通过工具执行命令。 */
 function verificationSmokeArgv(fail: boolean, outside: boolean): string[] {
   const faultCheck =
     "const fs=require('node:fs');if(fs.existsSync('verification-fault.txt')){console.error('target rule broken: fault injected');process.exit(1)}"
@@ -165,8 +164,9 @@ function verificationPlan(
     reason: string
     replacement_label: string
   }[],
+  script?: string,
 ): string {
-  const argv = verificationSmokeArgv(fail, outside)
+  const argv = script !== undefined ? ['node', script] : verificationSmokeArgv(fail, outside)
   return structuredVerificationOf({
     ...(failureClosures ? { failure_closures: failureClosures } : {}),
     scenarios: [
@@ -190,33 +190,6 @@ function verificationPlan(
       },
     ],
   })
-}
-
-async function executePlanThroughTool(sessionId: string, prompt: string): Promise<AgentRunResult> {
-  const reqId = /需求身份：(\S+)/.exec(prompt)?.[1] ?? ''
-  const labels = [...prompt.matchAll(/- label: (.+)/g)].map((match) =>
-    requireValue(match[1]).trim(),
-  )
-  for (const label of labels) {
-    const outcome = await runtime.runVerificationCheck(reqId, label)
-    if (!outcome.ok) throw new Error(outcome.text)
-  }
-  const control = await runtime.verificationTool.writeControl(reqId, {
-    label: labels[0] ?? 'smoke',
-    patch:
-      'diff --git a/verification-fault.txt b/verification-fault.txt\nnew file mode 100644\n--- /dev/null\n+++ b/verification-fault.txt\n@@ -0,0 +1 @@\n+broken\n',
-    expectedFailureOutput: 'target rule broken',
-  })
-  if (!control.ok) throw new Error(control.text)
-  return {
-    status: 'completed',
-    text: JSON.stringify({ executed: labels, summary: 'executed' }),
-    sessionId,
-    reason: '',
-    transcriptPath: '',
-    durationMs: 1,
-    toolCalls: ['forgeloop_run_verification_check'],
-  }
 }
 
 const LANGUAGE_VIOLATION_PLAN = JSON.stringify({
@@ -295,7 +268,7 @@ interface FakeRunnerOptions {
   languageViolationFirst?: boolean
   verifyError?: boolean
   verifyAborted?: boolean
-  skipExecution?: boolean
+  script?: 'present' | 'missing'
   businessError?: boolean
   planTimeout?: boolean
   planError?: boolean
@@ -304,7 +277,7 @@ interface FakeRunnerOptions {
   devNoChange?: boolean
   businessIncomplete?: boolean
   businessBlock?: boolean
-  onVerifyExecution?: () => void
+  onBusinessReview?: () => void
   clarification?: boolean
   devExtraFile?: string
   orchestratorSessionId?: () => string | null
@@ -365,6 +338,9 @@ function answerVerifyPlan(context: FakeTurnContext): AgentRunResult {
   const { options, reply, state } = context
   if (options.verifyError === true) return reply('', 'error', 'model unavailable')
   if (options.verifyAborted === true) return reply('', 'aborted', 'verify aborted')
+  if (options.script) {
+    return reply(verificationPlan(false, false, undefined, 'verification/check.cjs'))
+  }
   state.verifications += 1
   const failing = options.failFirstVerification === true && state.verifications === 1
   const failureClosures = [
@@ -379,13 +355,6 @@ function answerVerifyPlan(context: FakeTurnContext): AgentRunResult {
       ? 'not json'
       : verificationPlan(failing, options.verifyMode === 'outside', failureClosures),
   )
-}
-
-async function answerVerifyExecution(context: FakeTurnContext): Promise<AgentRunResult> {
-  const { options, reply, request, turn } = context
-  if (options.skipExecution === true) return reply(JSON.stringify({ executed: ['smoke'] }))
-  options.onVerifyExecution?.()
-  return await executePlanThroughTool(`session-fl-${request.role}-test`, turn.prompt)
 }
 
 function devPlanResult(
@@ -480,19 +449,36 @@ function answerDevRepair(context: FakeTurnContext): AgentRunResult {
 
 function answerBusinessReview(context: FakeTurnContext): AgentRunResult {
   const { options, reply } = context
+  options.onBusinessReview?.()
   if (options.businessError === true) return reply('', 'error', 'business model unavailable')
   if (options.businessBlock === true) return reply(BLOCKED_REVIEW)
   if (options.businessIncomplete === true) return reply(PASSING_REVIEW)
   return reply(options.verifyMode === 'business-malformed' ? 'not json' : BUSINESS_REVIEW)
 }
 
-async function answerTurn(context: FakeTurnContext): Promise<AgentRunResult | null> {
+function prepareScript(context: FakeTurnContext): AgentRunResult {
+  if (context.options.script === 'present') {
+    const reqId = requireValue(/需求身份：(\S+)/.exec(context.turn.prompt)?.[1])
+    const outcome = runtime.verificationTool.writeMaterial(
+      reqId,
+      {
+        path: 'verification/check.cjs',
+        content: `if (!require('node:fs').existsSync('docs/a.md')) process.exit(1); console.log('${SMOKE}')`,
+      },
+      { sessionId: 'session-fl-verify-test' },
+    )
+    if (!outcome.ok) throw new Error(outcome.text)
+  }
+  return context.reply('{"summary":"所有检查都已通过"}')
+}
+
+function answerTurn(context: FakeTurnContext): AgentRunResult | null {
   const { request, turn } = context
   if (request.role === 'verify' && turn.prompt.includes('现在只依据需求说明')) {
     return answerVerifyPlan(context)
   }
-  if (request.role === 'verify' && turn.prompt.includes('你必须使用工具')) {
-    return await answerVerifyExecution(context)
+  if (request.role === 'verify' && turn.prompt.includes('只准备测试材料')) {
+    return prepareScript(context)
   }
   if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解')) {
     return answerDevPlan(context)
@@ -516,11 +502,13 @@ function fakeSession(
 ): AgentSession {
   return {
     sessionId: `session-fl-${request.role}-test`,
-    async send(turn: { prompt: string; transcriptPath: string }): Promise<AgentRunResult> {
-      state.roleTrace.push(request.role)
-      const reply = fakeReply(request.role, turn.transcriptPath)
-      const outcome = await answerTurn({ request, turn, options, state, reply })
-      return outcome ?? reply('')
+    send(turn: { prompt: string; transcriptPath: string }): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        state.roleTrace.push(request.role)
+        const reply = fakeReply(request.role, turn.transcriptPath)
+        const outcome = answerTurn({ request, turn, options, state, reply })
+        return outcome ?? reply('')
+      })
     },
     close() {
       return asyncResult(() => {
@@ -624,9 +612,7 @@ function verificationSpy(
 }
 
 function expectVerificationPrompts(turns: Array<{ prompt: string; sessionId: string }>): void {
-  // 方案阶段在同一个测试会话里只读需求说明与已准入任务目标：
-  // 不用标准编码 preset，只暴露执行测试方案命令的工具。
-  expect(turns).toHaveLength(3)
+  expect(turns).toHaveLength(2)
   const planTurn = requireValue(turns[0])
   expect(planTurn.prompt).toContain(SCENARIO)
   expect(planTurn.prompt).toContain(CRITERION)
@@ -635,11 +621,7 @@ function expectVerificationPrompts(turns: Array<{ prompt: string; sessionId: str
   expect(planTurn.prompt).toContain('实现功能 A')
   expect(planTurn.prompt).not.toMatch(/diff --git|candidate\.diff|docs\/a\.md/)
 
-  // 执行与业务验收复用方案会话：执行提示词只列方案命令，业务验收只看工具真实输出。
-  const executionTurn = requireValue(turns[1])
-  expect(executionTurn.prompt).toContain('forgeloop_run_verification_check')
-  expect(executionTurn.prompt).toContain('label: smoke')
-  const reviewTurn = requireValue(turns[2])
+  const reviewTurn = requireValue(turns[1])
   expect(reviewTurn.prompt).toContain('业务验收')
   expect(reviewTurn.prompt).toContain(SMOKE)
   expect(reviewTurn.prompt).toContain(RULE)
@@ -812,7 +794,7 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     expect(runtime.repo.latestDevSessionSummary(sessionId)?.reqId).toBe(reqId)
   })
 
-  it('plans, executes and reviews in one verification session without leaking the candidate', async () => {
+  it('uses only planning and business review turns for registered commands without materials', async () => {
     const openRequests: AgentOpenRequest[] = []
     const turns: Array<{ prompt: string; sessionId: string }> = []
     const base = fakeRunner()
@@ -851,10 +833,10 @@ describe('continuous four-Agent flow', { timeout: 600_000 }, () => {
     const firstScenario = recordOf(arrayFieldOf(plan, 'scenarios')[0], '测试场景')
     const firstCheck = recordOf(arrayFieldOf(firstScenario, 'checks')[0], '测试检查')
     expect(stringFieldOf(firstCheck, 'label')).toBe('smoke')
-    expect(recordOf(arrayFieldOf(report, 'commands')[0], '命令记录')).toMatchObject({
-      label: 'smoke',
-      exitCode: 0,
-    })
+    expect(arrayFieldOf(report, 'commands')).toMatchObject([
+      { label: 'smoke', exitCode: 0 },
+      { label: 'smoke-negative', exitCode: 1 },
+    ])
     expect(stringFieldOf(recordFieldOf(report, 'environment'), 'nodeVersion')).toBe(process.version)
     expect(arrayFieldOf(recordFieldOf(report, 'candidateIntegrity'), 'allowedPaths')).toEqual([
       'verification/',
@@ -1236,16 +1218,36 @@ describe('continuous four-Agent flow', () => {
     expect(runtime.repo.failureRounds(reqId).length).toBeGreaterThan(0)
   })
 
-  it('blocks when the verification session never runs the planned commands through the tool', async () => {
+  it('prepares a missing script once and judges both commands without asking the agent to run them', async () => {
+    const turns: Array<{ prompt: string; sessionId: string }> = []
     runtime.close()
-    runtime = makeRuntime(fakeRunner({ skipExecution: true }))
+    runtime = makeRuntime(verificationSpy(fakeRunner({ script: 'present' }), [], turns))
+    const reqId = reqIdOf(submitReq('dsh-session:script:msg-1'))
+    await runNext(reqId, 'analyze')
+    runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
+    const advance = await runNext(reqId, 'advance')
+    expect(advance.state, advance.detail).toBe('done')
+    expect(turns).toHaveLength(3)
+    expect(turns[1]?.prompt).toContain('只准备测试材料')
+    expect(turns[1]?.prompt).not.toContain('forgeloop_run_verification_check')
+    expect(turns[2]?.prompt).toContain(SMOKE)
+    const report = parseJsonRecord(requireValue(runtime.repo.verification(reqId, 1)).reportJson)
+    expect(arrayFieldOf(report, 'commands')).toMatchObject([
+      { label: 'smoke', exitCode: 0 },
+      { label: 'smoke-negative', exitCode: 1 },
+    ])
+  })
+
+  it('blocks a false model success claim when the required test script is missing', async () => {
+    runtime.close()
+    runtime = makeRuntime(fakeRunner({ script: 'missing' }))
     const submitted = submitReq('dsh-session:sess-15b:msg-1')
     const reqId = reqIdOf(submitted)
     await runNext(reqId, 'analyze')
     runtime.autoQueueRequests(new Date(Date.now() + 31_000).toISOString())
     const advance = await runNext(reqId, 'advance')
     expect(advance.state).toBe('failed')
-    expect(advance.detail).toContain('测试 Agent 没有通过工具执行方案中的命令：smoke')
+    expect(advance.detail).toContain('验证脚本未创建：verification/check.cjs')
     const attempts = runtime.repo.verificationsFor(reqId)
     expect(attempts).toHaveLength(1)
     expect(attempts[0]?.verdict).toBe('block')
@@ -1919,7 +1921,7 @@ describe('development session routing failures', () => {
     let reqId = ''
     let cancelled = false
     runner = fakeRunner({
-      onVerifyExecution: () => {
+      onBusinessReview: () => {
         if (cancelled) return
         cancelled = true
         runtime.cancel({ reqId, by: 'owner', reason: '验证中取消' })
@@ -2099,7 +2101,7 @@ describe('continuous runtime gate evidence', { timeout: 60000 }, () => {
           writeFileSync(governance.checkerPath, "console.log('malformed report')\n")
         runner = fakeRunner({
           repairTimeout: phase === 'repair-timeout',
-          ...(phase === 'integration' ? { onVerifyExecution: corruptChecker } : {}),
+          ...(phase === 'integration' ? { onBusinessReview: corruptChecker } : {}),
         })
         runtime.close()
         runtime = makeRuntime(runner, { architectureGovernance: governance })

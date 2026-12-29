@@ -808,6 +808,12 @@ function reusePlan(
   }
 }
 
+it('does not dispatch a manually activated context as a runtime plan', async () => {
+  const { registry, reqId, handle } = await harness()
+  await expect(registry.executePlan(reqId, handle.token)).rejects.toThrow(/不匹配/)
+  expect(registry.snapshot(reqId, handle.token)?.runs).toEqual([])
+})
+
 describe('verification check input changes', () => {
   it.each(['registration', 'reuse'])(
     'reruns identical checks when ignored inputs could not be listed during %s',
