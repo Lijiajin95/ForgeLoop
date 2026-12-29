@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   existsSync,
   mkdirSync,
@@ -92,6 +92,94 @@ describe('command helpers', () => {
     )
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('超时')
+  })
+
+  it('retains the timeout reason even when the hook already wrote stderr', async () => {
+    const result = await runCommand(
+      process.execPath,
+      ['-e', "console.error('hook started');setTimeout(()=>{},6000)"],
+      dir,
+      1800,
+    )
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('hook started')
+    expect(result.stderr).toContain('命令超时（1800 毫秒）')
+  })
+
+  it('cancels the entire command tree before a child can write after cancellation', async () => {
+    const controller = new AbortController()
+    const worker = [
+      "const fs=require('node:fs')",
+      "fs.writeFileSync('ready','yes')",
+      "setTimeout(()=>fs.writeFileSync('stale','should not exist'),1500)",
+    ].join(';')
+    const result = runCommand(
+      process.execPath,
+      [
+        '-e',
+        "require('node:child_process').spawn(process.execPath,['-e'," +
+          JSON.stringify(worker) +
+          "],{stdio:'inherit'})",
+      ],
+      dir,
+      { signal: controller.signal, timeoutMs: 15000 },
+    )
+    await vi.waitFor(() => expect(existsSync(join(dir, 'ready'))).toBe(true), {
+      timeout: 10000,
+      interval: 20,
+    })
+    controller.abort()
+    const stopped = await result
+    await new Promise((resolve) => setTimeout(resolve, 1600))
+    expect(existsSync(join(dir, 'stale'))).toBe(false)
+    expect(stopped.code).toBe(1)
+    expect(stopped.stderr).toContain('取消')
+  })
+
+  it('settles cancellation even if the child never receives a process id', async () => {
+    const controller = new AbortController()
+    const child = runCommand(join(dir, 'fixture-not-installed'), [], dir, {
+      signal: controller.signal,
+    })
+    controller.abort()
+    const result = await child
+    expect(result.code).not.toBe(0)
+    expect(result.stderr).toMatch(/ENOENT|取消/)
+  })
+
+  it.each(['missing utility', 'unset SystemRoot'])(
+    'stops a Windows command with %s',
+    async (mode) => {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+      try {
+        const pending = runCommand(
+          process.execPath,
+          ['-e', "setTimeout(()=>console.log('late'),4000)"],
+          dir,
+          200,
+        )
+        vi.stubEnv('SystemRoot', mode === 'missing utility' ? dir : undefined)
+        const result = await pending
+        expect(result.code, result.stderr).toBe(1)
+        expect(result.stderr).toContain('超时')
+        expect(result.stdout).toBe('')
+      } finally {
+        vi.unstubAllEnvs()
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+
+  it('reports failure and retains diagnostics when a child terminates itself by signal', async () => {
+    const result = await runCommand(
+      process.execPath,
+      [
+        '-e',
+        "require('node:fs').writeSync(2, 'before signal');process.kill(process.pid, 'SIGTERM')",
+      ],
+      dir,
+    )
+    expect(result).toEqual({ code: 1, stdout: '', stderr: 'before signal' })
   })
 
   it('returns the exit code and stderr for a failing command', async () => {

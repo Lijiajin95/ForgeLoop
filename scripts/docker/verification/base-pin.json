@@ -1,10 +1,11 @@
 {
-  "tag": "forgeloop-verification-base:0.3.0-rc.2",
-  "imageId": "sha256:d1995a5f2807f03d6ba8ff7aa65206dbe506970c635eb857cb6d949f7a64cd26",
+  "tag": "forgeloop-verification-base:0.3.0-rc.2-just-1.59.0",
+  "imageId": "sha256:4b9a8f0b51860d175890a4ad25644ba5f386f5299d0b42c14e12dd8c70d5ca42",
   "nodeImage": "node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c",
   "dshVersion": "0.3.0-rc.2",
   "pnpmVersion": "11.28.5",
+  "justVersion": "1.59.0",
   "lockfileSha256": "468ecbbaba5c3499f22b8e46feceaa8759b00e8a6cd0a0dfde0e18030f1f2f8b",
-  "dockerfileSha256": "999380752f4d2617bb9c320839b1e42f0bb7987137ec1f096ccb965036b4e2d8",
-  "builtAt": "2026-12-27T17:30:58.147Z"
+  "dockerfileSha256": "59bc147c28d6bf55d0c546d6877353c5981523dc72b7ed87d591ffd1ee0b07c8",
+  "builtAt": "2026-12-29T10:10:57.099Z"
 }

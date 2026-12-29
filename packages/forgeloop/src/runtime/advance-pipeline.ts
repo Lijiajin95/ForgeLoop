@@ -440,7 +440,7 @@ export class AdvancePipeline {
     return this.deps.legacyVerification.verifyCandidate(input)
   }
 
-  private inactiveReason(reqId: string): string | null {
+  private inactiveReason(reqId: string, expectedVersion?: number): string | null {
     const requirement = this.deps.repo.getRequirement(reqId)
     if (!requirement) return `未找到需求 ${reqId}`
     if (requirement.status === CANCELLED) {
@@ -451,6 +451,9 @@ export class AdvancePipeline {
     }
     if (this.deps.repo.activeStop(reqId)) {
       return `需求 ${reqId} 已收到停止请求；不再产生新提交`
+    }
+    if (expectedVersion !== undefined && requirement.versions.length !== expectedVersion) {
+      return '需求已修订，不能使用旧验证方案'
     }
     return null
   }
@@ -1307,27 +1310,12 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     plan: TaskPlan
     candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>>
     workspace: string
-    workspaceInfo: {
-      workspace: string
-      baselineCommit: string
-      snapshotCommit: string
-      fresh: boolean
-    }
+    workspaceInfo: BlockedVerificationContext['workspaceInfo']
     session: AgentSession
     verification: LegacyVerificationSession
     signal: AbortSignal
   }): Promise<{ state: 'done' | 'failed'; detail: string }> {
-    const {
-      reqId,
-      requirement,
-      analysis,
-      plan,
-      workspace,
-      workspaceInfo,
-      session,
-      verification: verificationSession,
-      signal,
-    } = input
+    const { reqId, requirement, analysis, plan, workspace, workspaceInfo, session, signal } = input
     let candidate = input.candidate
     for (let round = 1; ; round += 1) {
       if (round > MAX_REPAIR_ROUNDS + 1) {
@@ -1341,7 +1329,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           detail: `测试未通过且自动修复达到 ${MAX_REPAIR_ROUNDS} 轮上限`,
         }
       }
-      const inactive = this.inactiveReason(reqId)
+      const inactive = this.inactiveReason(reqId, plan.requirementVersion)
       if (inactive !== null) return { state: 'failed', detail: inactive }
       if (round > 1) {
         const governed = await this.governCandidate({ ...input, candidate, allowRepair: false })
@@ -1364,9 +1352,9 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         candidate,
         devWorkspace: workspace,
         signal,
-        verification: verificationSession,
+        verification: input.verification,
       })
-      const afterVerifyInactive = this.inactiveReason(reqId)
+      const afterVerifyInactive = this.inactiveReason(reqId, plan.requirementVersion)
       if (afterVerifyInactive !== null) return { state: 'failed', detail: afterVerifyInactive }
       if (verificationPrepBlocked(verification)) {
         return this.recordVerificationPrepFailure(reqId, verification.detail)
@@ -1441,10 +1429,14 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       input.plan.planVersion,
       input.candidate.candidateSha256,
     )
-    const blocked = attempts.filter((attempt) => attempt.verdict === 'block')
-    const last = blocked.at(-1)
-    const previous = blocked.at(-2)
-    if (last === undefined || previous === undefined) return null
+    const last = attempts.at(-1)
+    const previous = attempts.at(-2)
+    if (last?.verdict !== 'block' || previous?.verdict !== 'block') return null
+    if (
+      last.requirementVersion !== input.plan.requirementVersion ||
+      previous.requirementVersion !== input.plan.requirementVersion
+    )
+      return null
     if (!sameVerificationFailure(previous, last)) return null
     if (this.ownerRequestedRetry(input.reqId, last.verifiedAt)) return null
     const blocking = last.blocking.join('；') || last.reason || '无阻断项'
@@ -1510,28 +1502,37 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     planRef: { plan: TaskPlan | null }
     signal: AbortSignal
   }): Promise<{ state: 'done' | 'failed'; detail: string }> {
-    const { reqId, requirement, analysis, workspaceInfo, session, authorizationSource, signal } =
-      input
-    const planned = await this.ensureContinuousPlan({
-      reqId,
-      requirement,
-      analysis,
-      session,
-      authorizationSource,
-      signal,
-    })
+    const { reqId, requirement, analysis, signal } = input
+    const planned = await this.ensureContinuousPlan(input)
     if (!planned.ok) return planned.outcome
     const plan = planned.plan
     input.planRef.plan = plan
     this.deps.repo.ensureBudget(reqId, planLimitSeconds(plan.tasks))
-    const opened = await this.deps.legacyVerification.openVerification({
-      reqId,
-      requirement,
-      analysis,
-      plan,
-      signal,
-    })
-    if (!opened.ok) {
+    if (this.canDeferVerification(reqId, analysis, plan)) {
+      return this.developUnderVerification({ ...input, plan, verification: null })
+    }
+    return this.withVerificationSession(
+      { reqId, requirement, analysis, plan, signal },
+      (verification) => this.developUnderVerification({ ...input, plan, verification }),
+    )
+  }
+
+  private async withVerificationSession(
+    input: Parameters<LegacyVerification['openVerification']>[0],
+    run: (
+      verification: LegacyVerificationSession,
+    ) => Promise<{ state: 'done' | 'failed'; detail: string }>,
+  ): Promise<{ state: 'done' | 'failed'; detail: string }> {
+    const { reqId, signal, plan } = input
+    const blocked = () =>
+      signal.aborted ? '验证已取消' : this.inactiveReason(reqId, plan.requirementVersion)
+    const before = blocked()
+    if (before !== null) return { state: 'failed', detail: before }
+    const opened = await this.deps.legacyVerification.openVerification(input)
+    try {
+      const after = blocked()
+      if (after !== null) return { state: 'failed', detail: after }
+      if (opened.ok) return await run(opened.value)
       this.deps.repo.recordFailureRound(reqId, {
         roundId: `verification-plan-${randomUUID()}`,
         stage: FAILURE_VERIFICATION,
@@ -1540,23 +1541,25 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       })
       this.deps.repo.setStatus(reqId, 'blocked', opened.result.detail)
       return { state: 'failed', detail: opened.result.detail }
-    }
-    try {
-      return await this.developUnderVerification({
-        reqId,
-        requestId: input.requestId,
-        requirement,
-        analysis,
-        plan,
-        authorizationSource,
-        workspaceInfo,
-        session,
-        verification: opened.value,
-        signal,
-      })
     } finally {
-      await opened.value.close()
+      if (opened.ok) await opened.value.close()
     }
+  }
+
+  private canDeferVerification(
+    reqId: string,
+    analysis: RequirementAnalysis,
+    plan: TaskPlan,
+  ): boolean {
+    const delivered = plan.tasks.every(
+      (task) => this.deps.repo.taskArtifact(reqId, plan.planVersion, task.taskId) !== null,
+    )
+    if (delivered && !this.deps.issues.latestOpen(reqId)) return true
+    if (inputKindOf(analysis) === 'problem' || this.needsInstallableDelivery(reqId)) return false
+    return plan.tasks.every(
+      (task) =>
+        task.files.length > 0 && selfModeAllowedByDiff({ paths: task.files, reports: [] }).ok,
+    )
   }
 
   private async restoreFreshWorkspace(input: {
@@ -1743,19 +1746,13 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     analysis: RequirementAnalysis
     plan: TaskPlan
     authorizationSource: string
-    workspaceInfo: {
-      workspace: string
-      baselineCommit: string
-      snapshotCommit: string
-      fresh: boolean
-    }
+    workspaceInfo: BlockedVerificationContext['workspaceInfo']
     session: AgentSession
-    verification: LegacyVerificationSession
+    verification: LegacyVerificationSession | null
     signal: AbortSignal
   }): Promise<{ state: 'done' | 'failed'; detail: string }> {
     const { reqId, requirement, analysis, plan, workspaceInfo, session, authorizationSource } =
       input
-    const { verification } = input
     const { signal } = input
     const workspace = workspaceInfo.workspace
     this.deps.repo.setStatus(reqId, DEVELOPING, '研发 Agent 在同一会话与工作区实现并自验')
@@ -1845,19 +1842,15 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
         detail: `需求 ${reqId} 已完成研发自验证与提交：${commit.commitSha.slice(0, 12)}（研发选择 self）`,
       }
     }
-    return await this.verifyContinuousCandidate({
-      reqId,
-      requestId: input.requestId,
-      requirement,
-      analysis,
-      plan,
-      candidate,
-      workspace,
-      workspaceInfo,
-      session,
-      verification,
-      signal,
-    })
+    const verify = (verification: LegacyVerificationSession) =>
+      this.verifyContinuousCandidate({ ...input, candidate, workspace, verification })
+    if (input.verification) return verify(input.verification)
+    const blocked = this.verificationEntryBlock({ reqId, plan, requirement, candidate })
+    if (blocked) return blocked
+    return this.withVerificationSession(
+      { reqId, requirement, analysis, plan, signal, candidate },
+      verify,
+    )
   }
 
   async executeContinuousAdvance(

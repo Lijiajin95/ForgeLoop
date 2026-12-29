@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { controlAwareFormalTest, registerSmokeControl } from './control-fixture.js'
+import { controlAwareFormalTest } from './control-fixture.js'
 import { ForgeLoopRuntime, type AgentLike } from '../src/runtime/service.js'
 import { resolveConfig, type RawConfig } from '../src/config.js'
 import type {
@@ -398,7 +398,7 @@ function nativeDevRunner(host: ReturnType<typeof devHost>): {
 }
 
 /** 非研发身份：产品分析、测试方案、工具执行与业务验收都用确定性脚本回答。 */
-function otherRoles(runtimeOf: () => ForgeLoopRuntime): AgentLike {
+function otherRoles(): AgentLike {
   const reply = (
     request: { role: string; transcriptPath?: string },
     text: string,
@@ -412,25 +412,12 @@ function otherRoles(runtimeOf: () => ForgeLoopRuntime): AgentLike {
     durationMs: 1,
     toolCalls: [...toolCalls],
   })
-  const answer = async (turn: { prompt: string; transcriptPath: string }, role: string) => {
-    if (turn.prompt.includes('现在只依据需求说明')) return reply({ role }, VERIFICATION_PLAN)
-    if (turn.prompt.includes('你必须使用工具')) {
-      const reqId = /需求身份：(\S+)/.exec(turn.prompt)?.[1] ?? ''
-      const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
-        requireValue(match[1]).trim(),
-      )
-      for (const label of labels) {
-        const outcome = await runtimeOf().runVerificationCheck(reqId, label)
-        if (!outcome.ok) throw new Error(outcome.text)
-      }
-      await registerSmokeControl(runtimeOf(), reqId, labels[0] ?? 'smoke')
-      return reply({ role }, JSON.stringify({ executed: labels, summary: 'executed' }), [
-        'forgeloop_run_verification_check',
-      ])
-    }
-    if (turn.prompt.includes('业务验收')) return reply({ role }, BUSINESS_REVIEW)
-    return reply({ role }, '')
-  }
+  const answer = (turn: { prompt: string; transcriptPath: string }, role: string) =>
+    asyncResult(() => {
+      if (turn.prompt.includes('现在只依据需求说明')) return reply({ role }, VERIFICATION_PLAN)
+      if (turn.prompt.includes('业务验收')) return reply({ role }, BUSINESS_REVIEW)
+      return reply({ role }, '')
+    })
   return {
     async run(request: AgentRunRequest) {
       if (request.role === 'product')
@@ -502,8 +489,7 @@ function makeRuntime(
     project,
   )
   const real = nativeDevRunner(host)
-  const holder: { current?: ForgeLoopRuntime } = {}
-  const fake = otherRoles(() => requireValue(holder.current))
+  const fake = otherRoles()
   const runner: AgentLike = {
     run: (request) => (request.role === 'dev' ? real.run(request) : fake.run(request)),
     open: (request) =>
@@ -513,13 +499,12 @@ function makeRuntime(
     resume: (request) =>
       request.role === 'dev' ? real.resume(request) : Promise.reject(new Error('unsupported')),
   }
-  holder.current = new ForgeLoopRuntime({
+  return new ForgeLoopRuntime({
     ctx: {},
     config,
     runner,
     formalTest: controlAwareFormalTest,
   })
-  return holder.current
 }
 
 async function runNext(reqId: string, action: string) {
