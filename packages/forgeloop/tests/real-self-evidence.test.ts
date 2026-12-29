@@ -230,6 +230,40 @@ it('selects verification and dev transcripts ahead of other site files', () => {
   expect(selection.skipped).toEqual([])
 })
 
+it.each(['m1-self', 'm1-self-target'])(
+  'retains the %s command and review chain ahead of bulky traces and workspace copies',
+  (project) => {
+    const base = join('projects', project)
+    const requirement = 'req-20261226082848-3b5040'
+    const candidate = '98735209ad4a1440'
+    const attempt = join(base, 'verifications', requirement, 'v1', candidate, 'attempt-2')
+    const integration = join(base, 'integrations', requirement, candidate)
+    const receipts = [
+      join(base, 'records.sqlite'),
+      join(integration, 'commit-check.log'),
+      join(attempt, 'verification.json'),
+      join(attempt, 'verification-3-s1-accept.log'),
+      join(attempt, 'business-review.json'),
+    ]
+    const trace = join(attempt, 'verification-execution.jsonl')
+    const duplicate = join(base, 'candidates', requirement, 'verification.json')
+    const selection = withSite(
+      (root) => {
+        mkdirSync(join(root, attempt), { recursive: true })
+        mkdirSync(join(root, integration), { recursive: true })
+        mkdirSync(join(root, base, 'candidates', requirement), { recursive: true })
+        for (const receipt of receipts) writeFileSync(join(root, receipt), '12345678')
+        writeFileSync(join(root, trace), 'x'.repeat(38))
+        writeFileSync(join(root, duplicate), '{}')
+      },
+      (root) => selectEvidenceFiles(root, 40),
+    )
+    expect(selection.files.slice().sort()).toEqual(receipts.slice().sort())
+    expect(selection.bytes).toBe(40)
+    expect(selection.skipped.slice().sort()).toEqual([trace, duplicate].sort())
+  },
+)
+
 it('leaves transient host locks out of the evidence archive', () => {
   const selection = withSite(
     (root) => {
