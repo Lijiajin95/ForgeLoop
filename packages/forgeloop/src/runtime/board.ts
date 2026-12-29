@@ -2,7 +2,7 @@ import { parseJsonObject } from '../domain/json.js'
 import { bestEffortValue } from './best-effort.js'
 import type { Repository } from '../records/repository.js'
 import type { Requirement } from '../domain/requirement.js'
-import { authorizePlan, type TaskPlan } from '../domain/task-plan.js'
+import { authorizePlan, planForRevision, type TaskPlan } from '../domain/task-plan.js'
 import {
   resolveRequirementAuthorization,
   type RequirementAuthorizationView,
@@ -748,7 +748,7 @@ export function buildProjectFacts(input: BuildProjectFactsInput): ProjectFacts {
         })
 
   const requirements = selected.map((requirement): ProjectRequirementFact => {
-    const plan = repository.latestTaskPlan(requirement.reqId)
+    const plan = readTaskPlan(repository, requirement)
     const approval = plan
       ? authorizePlan(
           plan,
@@ -788,7 +788,7 @@ export function buildProjectFacts(input: BuildProjectFactsInput): ProjectFacts {
       version: requirement.versions.length,
       createdAt: createdAtOf(requirement),
       updatedAt: updatedAtOf(requirement),
-      goal: analysis?.goal ?? '',
+      goal: analysis?.requirementVersion === requirement.versions.length ? analysis.goal : '',
       planVersion: plan?.planVersion ?? null,
       approval: approvalStatusOf(execution, approval, plan !== null),
       taskCount: plan?.tasks.length ?? 0,
@@ -1169,7 +1169,24 @@ function candidateSha256Of(
   })
 }
 
-function verificationIsFresh(
+export function readTaskPlan(
+  repository: Repository,
+  requirement: Requirement,
+  planVersion?: number,
+) {
+  const { reqId, versions } = requirement
+  return planVersion === undefined
+    ? planForRevision(repository.latestTaskPlan(reqId), versions.length)
+    : repository.taskPlan(reqId, planVersion)
+}
+
+export function planCommit(repository: Repository, plan: TaskPlan | null) {
+  if (!plan) return null
+  const commit = repository.latestCommit(plan.requirementId)
+  return commit?.planVersion === plan.planVersion ? commit : null
+}
+
+export function verificationIsFresh(
   verificationRecord: ReturnType<Repository['verification']>,
   candidateSha256: string,
   requirementVersions: number,
@@ -1363,9 +1380,11 @@ function collectRequirementFacts(
   deploymentView: BoardDeploymentView | null
 } {
   const terminal = isTerminal(requirement.status)
-  const latestAnalysis = repository.latestAnalysis(requirement.reqId)
-  const plan = repository.latestTaskPlan(requirement.reqId)
-  const commitRecord = repository.latestCommit(requirement.reqId)
+  const analysis = repository.latestAnalysis(requirement.reqId)
+  const latestAnalysis =
+    analysis?.requirementVersion === requirement.versions.length ? analysis : null
+  const plan = readTaskPlan(repository, requirement)
+  const commitRecord = planCommit(repository, plan)
   const approvalRecord = plan
     ? (repository.planApproval(requirement.reqId, plan.planVersion) ??
       repository.latestPlanApproval(requirement.reqId))
