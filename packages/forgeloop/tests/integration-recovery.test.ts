@@ -87,6 +87,28 @@ afterEach(() => {
 })
 
 describe('candidate commit recovery', () => {
+  it('preserves the failed check output by digest after a successful retry', async () => {
+    const project = await repo()
+    const { record } = await candidate(project)
+    const input = base(project, record)
+    const failed = await integrateCandidate({
+      ...input,
+      checkCommand: ['node', '-e', "console.error('first-attempt');process.exit(4)"],
+    })
+    expect(failed.ok).toBe(false)
+    const original = readFileSync(failed.checkLogPath, 'utf8')
+    expect(original).toContain('exit_code: 4')
+    const passed = await integrateCandidate({
+      ...input,
+      checkCommand: ['git', 'rev-parse', 'HEAD'],
+    })
+    expect(passed.ok).toBe(true)
+    expect(readFileSync(passed.checkLogPath, 'utf8')).not.toContain('first-attempt')
+    expect(
+      readFileSync(join(input.evidenceDir, failed.checkSha256 + '-commit-check.log'), 'utf8'),
+    ).toBe(original)
+  })
+
   it('fast-forwards an already created but unmerged commit instead of committing twice', async () => {
     const project = await repo()
     const { record } = await candidate(project)
@@ -99,6 +121,8 @@ describe('candidate commit recovery', () => {
     expect(blocked.ok).toBe(false)
     expect(blocked.commitSha).not.toBe('')
     expect(blocked.detail).toContain('目标分支快进失败')
+    const hookLog = readFileSync(blocked.checkLogPath, 'utf8')
+    expect(hookLog).toContain('[git commit] exit_code: 0')
     expect(existsSync(lock)).toBe(true)
     rmSync(lock, { force: true })
 
@@ -117,6 +141,8 @@ describe('candidate commit recovery', () => {
     })
     expect(recovered.ok).toBe(true)
     expect(recovered.commitSha).toBe(blocked.commitSha)
+    expect(readFileSync(blocked.checkLogPath, 'utf8')).toBe(hookLog)
+    expect(readFileSync(recovered.checkLogPath, 'utf8')).not.toContain('[git commit]')
     expect(git(project, ['rev-parse', 'HEAD'])).toBe(blocked.commitSha)
     expect(git(project, ['rev-list', '--count', 'HEAD'])).toBe('2')
     expect(readFileSync(join(project, 'docs/a.md'), 'utf8')).toBe('change\n')
@@ -131,6 +157,8 @@ describe('candidate commit recovery', () => {
       checkCommand: ['node', '-e', 'process.exit(0)'],
     })
     expect(first.ok).toBe(true)
+    const original = readFileSync(first.checkLogPath, 'utf8')
+    expect(original).toContain('[git commit] exit_code: 0')
 
     const again = await integrateCandidate({
       ...input,
@@ -138,6 +166,16 @@ describe('candidate commit recovery', () => {
     })
     expect(again.ok).toBe(true)
     expect(again.commitSha).toBe(first.commitSha)
+    const second = readFileSync(again.checkLogPath, 'utf8')
+    expect(second).not.toContain('[git commit]')
+    const refused = await integrateCandidate({
+      ...input,
+      checkCommand: ['node', '-e', 'process.exit(3)'],
+    })
+    expect(refused.ok).toBe(false)
+    expect(readFileSync(refused.checkLogPath, 'utf8')).toContain('exit_code: 3')
+    expect(readFileSync(first.checkLogPath, 'utf8')).toBe(original)
+    expect(readFileSync(again.checkLogPath, 'utf8')).toBe(second)
     expect(git(project, ['rev-list', '--count', 'HEAD'])).toBe('2')
   })
 })
@@ -189,6 +227,7 @@ it.each(['pre-commit', 'post-commit'])(
     writeFileSync(path, '#!/bin/sh\nexit 0\n')
     const second = await integrateCandidate(input)
     expect(second.ok, second.detail).toBe(true)
+    expect(readFileSync(first.checkLogPath, 'utf8')).toBe(original)
     expect(
       readFileSync(join(input.evidenceDir, 'commit-failed-' + first.checkSha256 + '.log'), 'utf8'),
     ).toBe(original)

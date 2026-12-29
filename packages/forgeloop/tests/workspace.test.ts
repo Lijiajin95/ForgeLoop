@@ -147,24 +147,27 @@ describe('command helpers', () => {
     expect(result.stderr).toMatch(/ENOENT|取消/)
   })
 
-  it('still stops the direct process when the Windows tree utility is unavailable', async () => {
-    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
-    vi.stubEnv('SystemRoot', dir)
-    try {
-      const result = await runCommand(
-        process.execPath,
-        ['-e', "setTimeout(()=>console.log('late'),4000)"],
-        dir,
-        200,
-      )
-      expect(result.code).toBe(1)
-      expect(result.stderr).toContain('超时')
-      expect(result.stdout).toBe('')
-    } finally {
-      vi.unstubAllEnvs()
-      vi.unstubAllGlobals()
-    }
-  })
+  it.each(['missing utility', 'unset SystemRoot'])(
+    'stops a Windows command with %s',
+    async (mode) => {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
+      vi.stubEnv('SystemRoot', mode === 'missing utility' ? dir : undefined)
+      try {
+        const result = await runCommand(
+          process.execPath,
+          ['-e', "setTimeout(()=>console.log('late'),4000)"],
+          dir,
+          200,
+        )
+        expect(result.code).toBe(1)
+        expect(result.stderr).toContain('超时')
+        expect(result.stdout).toBe('')
+      } finally {
+        vi.unstubAllEnvs()
+        vi.unstubAllGlobals()
+      }
+    },
+  )
 
   it('returns the exit code and stderr for a failing command', async () => {
     const result = await runCommand(

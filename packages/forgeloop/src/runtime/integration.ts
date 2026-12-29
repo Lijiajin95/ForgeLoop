@@ -374,6 +374,12 @@ export interface IntegrateCandidateInput {
   ) => Promise<{ ok: true } | { ok: false; detail: string }>
 }
 
+async function saveCommitCheck(dir: string, content: string, digest: string): Promise<string> {
+  const path = join(dir, digest + '-commit-check.log')
+  await writeFile(path, content, 'utf8')
+  return path
+}
+
 async function commitInWorktree(input: {
   readonly input: IntegrateCandidateInput
   readonly worktree: string
@@ -424,7 +430,8 @@ async function commitInWorktree(input: {
   const digest = sha256OfText(log)
   await writeFile(checkPath, log, 'utf8')
   if (commit.code !== 0 || mismatch) {
-    await writeFile(join(input.input.evidenceDir, 'commit-failed-' + digest + '.log'), log, 'utf8')
+    const failurePath = join(input.input.evidenceDir, 'commit-failed-' + digest + '.log')
+    await writeFile(failurePath, log, 'utf8')
     const detail =
       mismatch ||
       `创建提交失败：${redactText(commit.stderr.trim() || commit.stdout.trim()).slice(0, 2000)}`
@@ -432,7 +439,7 @@ async function commitInWorktree(input: {
       commitSha: created ? head : '',
       checkPassed: true,
       files: [...files],
-      checkLogPath: checkPath,
+      checkLogPath: failurePath,
       checkSha256: digest,
     })
   }
@@ -442,7 +449,7 @@ async function commitInWorktree(input: {
     checkPassed: true,
     commitSha,
     files,
-    checkLogPath: checkPath,
+    checkLogPath: await saveCommitCheck(input.input.evidenceDir, log, digest),
     checkSha256: digest,
     detail: `已提交 ${commitSha.slice(0, 12)}（${files.length} 个文件）`,
   }
@@ -619,11 +626,19 @@ export async function integrateCandidate(
     const worktree = join(input.evidenceDir, 'check-worktree')
     try {
       const checked = await applyAndCheck(input, worktree, checkPath)
-      if (!('checkOutput' in checked)) return checked
+      if (!('checkOutput' in checked)) {
+        await saveCommitCheck(
+          input.evidenceDir,
+          await readFile(checkPath, 'utf8'),
+          checked.checkSha256,
+        )
+        return checked
+      }
       const { checkOutput, checkSha256 } = checked
       const existing = await findCandidateCommit(input.projectPath, input.commitMessage)
       if (existing !== null) {
-        return await recoverExistingCommit(input, existing, checkPath, checkSha256)
+        const receipt = await saveCommitCheck(input.evidenceDir, checkOutput, checkSha256)
+        return await recoverExistingCommit(input, existing, receipt, checkSha256)
       }
       const recheck = await recheckBeforeCommit(input, checkPath, checkOutput)
       if (recheck) return recheck
