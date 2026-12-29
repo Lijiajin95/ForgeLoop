@@ -103,6 +103,78 @@ function matchPriority(
   return 4
 }
 
+function relatedTitle(title: string, text: string): boolean {
+  for (const [phrase] of title.matchAll(/\p{Script=Han}{4,}/gu)) {
+    for (let i = 0; i + 4 <= phrase.length; i++) {
+      const first = phrase.slice(i, i + 2)
+      if (!text.includes(first)) continue
+      for (let j = i + 2; j <= i + 6 && j + 2 <= phrase.length; j++) {
+        const second = phrase.slice(j, j + 2)
+        if (first !== second && appearsIn(text, [first + second], 4)) return true
+      }
+    }
+  }
+  return false
+}
+
+function taggedDomains(text: string, taxonomy: LibraryTaxonomy): Set<string> {
+  const tag = text
+    .match(/^(?:\([^()]{2,24}\)|【[^【】]{2,24}】|\[[^[\]]{2,24}\])/u)?.[0]
+    .slice(1, -1)
+  const nodes = taxonomy.nodes.filter((node) =>
+    node.name
+      .toLowerCase()
+      .split('与')
+      .some((part) => part === tag),
+  )
+  return nodes.length === 1 && nodes[0] ? domainDescendants(taxonomy, nodes[0].id) : new Set()
+}
+
+function summaryMatches(entries: readonly LibraryEntry[], text: string): LibraryEntry[] {
+  const terms = new Set(Array.from(text.matchAll(/(?=(\p{Script=Han}{2}))/gu), (match) => match[1]))
+  const frequency = new Map<string, number>()
+  const matches = entries.map((entry) => {
+    const found = new Set<string>()
+    for (let i = 0; i + 1 < entry.summary.length; i++) {
+      const pair = entry.summary.slice(i, i + 2)
+      if (!terms.has(pair)) continue
+      found.add(pair)
+      i++
+    }
+    for (const pair of found) frequency.set(pair, (frequency.get(pair) ?? 0) + 1)
+    return { entry, found }
+  })
+  return matches
+    .filter(({ found }) => found.size >= 3)
+    .map(({ entry, found }) => ({
+      entry,
+      score: [...found].reduce((sum, pair) => sum + 1 / Number(frequency.get(pair)), 0),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4)
+    .map((x) => x.entry)
+}
+
+function confirmedFallback(
+  text: string,
+  taxonomy: LibraryTaxonomy,
+  active: readonly LibraryEntry[],
+  selected: readonly LibraryEntry[],
+): LibraryEntry[] {
+  const chosen = new Set(selected.map((item) => item.id))
+  const pool = active.filter((item) => item.status === 'confirmed' && !chosen.has(item.id))
+  const domains = taggedDomains(text, taxonomy)
+  const tagged = new Set(
+    taxonomy.assignments.filter((item) => domains.has(item.domain)).map((item) => item.entryId),
+  )
+  const category = pool.filter((item) => tagged.has(item.id))
+  const summary = summaryMatches(
+    pool.filter((item) => !tagged.has(item.id)),
+    text,
+  )
+  return [...category, ...summary]
+}
+
 export function applicableLibraryEntries(
   entries: readonly LibraryEntry[],
   taxonomy: LibraryTaxonomy,
@@ -136,6 +208,7 @@ export function applicableLibraryEntries(
         relevant.has(entry.id) ||
         (entry.status === 'confirmed' &&
           (!classified.has(entry.id) ||
+            relatedTitle(entry.title, text) ||
             hints.some(
               (h) => h.id === entry.id && h.excerpt.length >= 2 && entry.body.includes(h.excerpt),
             ))),
@@ -148,7 +221,10 @@ export function applicableLibraryEntries(
     selected.sort(
       (a, b) => Number(b.entry.always || b.priority < 2) - Number(a.entry.always || a.priority < 2),
     )
-  return selected.map((x) => x.entry)
+  const result = selected.map((x) => x.entry)
+  if (!matches.some((item) => item.priority < 4))
+    result.push(...confirmedFallback(text, taxonomy, active, result))
+  return result
 }
 
 export function renderAnalysisLibraryBatches(entries: readonly LibraryEntry[]): string {
