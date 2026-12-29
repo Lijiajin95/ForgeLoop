@@ -2,34 +2,43 @@ import { describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { addCheckScriptActiveRoot, selfCheckTargets } from '../../../scripts/ts/real-self-scope.ts'
+import { protectSelfChecks, selfCheckTargets } from '../../../scripts/ts/real-self-scope.ts'
 
 describe('real self requirement check-script scope', () => {
-  it('adds the declared m1-check script to the project active roots', () => {
-    const updated = addCheckScriptActiveRoot(
-      JSON.stringify({ activeRoots: ['packages/', 'scripts/ts/'], other: 1 }),
+  it('protects the check script even when the project lists it explicitly', () => {
+    const updated = protectSelfChecks(
+      JSON.stringify({
+        activeRoots: ['packages/', 'scripts/ts/', 'scripts/m1-check.mjs'],
+        other: 1,
+      }),
     )
     expect(updated).toContain('"activeRoots"')
     expect(updated).toContain('"packages/"')
-    expect(updated).toContain('"scripts/m1-check.mjs"')
+    expect(updated).not.toContain('"scripts/m1-check.mjs"')
     expect(updated).toContain('"other": 1')
     expect(updated).not.toContain('"scripts/ts/"')
   })
 
   it('removes the protected gate implementation root so candidates cannot raise their own bar', () => {
-    const profiles = addCheckScriptActiveRoot(
+    const profiles = protectSelfChecks(
       JSON.stringify({ activeRoots: ['packages/', 'scripts/ts/', 'scripts/ts'] }),
     )
     expect(JSON.parse(profiles)).toEqual({
-      activeRoots: ['packages/', 'scripts/m1-check.mjs'],
+      activeRoots: ['packages/'],
     })
   })
 
+  it('cannot turn a gate-only profile into an unrestricted empty scope', () => {
+    expect(() =>
+      protectSelfChecks(JSON.stringify({ activeRoots: ['scripts/', 'justfile', '.githooks/'] })),
+    ).toThrow(/文件范围/)
+  })
+
   it('is idempotent and leaves malformed profiles unchanged', () => {
-    const once = addCheckScriptActiveRoot('{"activeRoots":["packages/"]}')
-    expect(addCheckScriptActiveRoot(once)).toBe(once)
-    expect(addCheckScriptActiveRoot('not json')).toBe('not json')
-    expect(addCheckScriptActiveRoot('[]')).toBe('[]')
+    const once = protectSelfChecks('{"activeRoots":["packages/"]}')
+    expect(protectSelfChecks(once)).toBe(once)
+    expect(protectSelfChecks('not json')).toBe('not json')
+    expect(protectSelfChecks('[]')).toBe('[]')
   })
 })
 

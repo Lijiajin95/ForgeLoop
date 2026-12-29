@@ -128,6 +128,7 @@ export function sanitizedToolActivity(reason: string): string {
  * 提示词与模型输出带进上传工件。
  */
 export function safeDiagnostic(reason: string): string {
+  if (reason.includes('业务终审上下文超限')) return '业务终审上下文超限（context_overflow）'
   const selfCheck =
     /已尝试多次仍未通过自验，(末轮(?:研发回合未完成|未产生改动|读取工作区状态失败|候选改动为空|自验无退出码|自验退出码 -?[0-9]{1,10}))；现场保留，等待自动重试$/u.exec(
       reason,
@@ -205,6 +206,8 @@ const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'coverage']
 
 const EVIDENCE_PRIORITY: readonly RegExp[] = [
   /^projects\/m1-self\/documents\/m1-self-requirement\.md$/u,
+  /^projects\/[^/]+\/integrations\/[^/]+\/[a-f0-9]{16}\/commit-check\.log$/u,
+  /^projects\/[^/]+\/verifications\/[^/]+\/v\d+\/[a-f0-9]{16}\/attempt-\d+\/(?:verification\.json|business-review\.json|verification-\d+-[^/]+\.log)$/u,
   /verification-execution[^/\\]*\.jsonl$/u,
   /verification-plan[^/\\]*\.jsonl$/u,
   /dev\.jsonl$/u,
@@ -238,20 +241,17 @@ function listEvidenceFiles(root: string, current: string, out: string[]): void {
   }
 }
 
-/**
- * 从失败现场里挑出可核对的最小证据集合：先取验证与研发轨迹，再取记录库；
- * 超过单文件或总量上限的文件记入 skipped，不静默截断内容。
- */
 export function selectEvidenceFiles(
   root: string,
   limitBytes = EVIDENCE_ARCHIVE_LIMIT_BYTES,
 ): EvidenceArchiveSelection {
   const found: string[] = []
   listEvidenceFiles(root, root, found)
-  const stable = found.filter((file) => !/(^|\/)host\.lock(\/|$)/u.test(file))
+  const stable = found.filter((file) => !/(^|[/\\])host\.lock([/\\]|$)/u.test(file))
   const ranked = stable
     .map((file) => {
-      const rank = EVIDENCE_PRIORITY.findIndex((pattern) => pattern.test(file))
+      const portable = file.replaceAll('\\', '/')
+      const rank = EVIDENCE_PRIORITY.findIndex((pattern) => pattern.test(portable))
       return { file, rank: rank < 0 ? EVIDENCE_PRIORITY.length : rank }
     })
     .sort((left, right) => left.rank - right.rank || left.file.localeCompare(right.file))

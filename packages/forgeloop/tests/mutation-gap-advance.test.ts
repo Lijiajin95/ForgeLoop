@@ -604,37 +604,59 @@ describe('advance pipeline mutation gaps', () => {
     })
   })
 
-  it('records a verification setup failure round and blocks when the verifier cannot open', async () => {
-    const pipeline = makePipeline()
-    openVerificationOutcome = {
-      ok: false,
-      result: {
-        state: 'block',
+  it.each(['code', 'problem'])(
+    'opens verification before developing %s and records a setup failure',
+    async (kind) => {
+      if (kind === 'code')
+        latestPlan = { ...plan, tasks: plan.tasks.map((t) => ({ ...t, files: ['src/main.ts'] })) }
+      else analysis = { ...analysisOf(), inputKind: 'problem' }
+      const pipeline = makePipeline()
+      openVerificationOutcome = {
+        ok: false,
+        result: {
+          state: 'block',
+          detail: '测试方案未取得可用结果：测试 Agent 超时',
+          blocking: ['测试方案未取得可用结果：测试 Agent 超时'],
+          verification: null,
+        },
+      }
+
+      const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
+
+      expect(outcome).toEqual({
+        state: 'failed',
         detail: '测试方案未取得可用结果：测试 Agent 超时',
-        blocking: ['测试方案未取得可用结果：测试 Agent 超时'],
-        verification: null,
-      },
-    }
-
-    const outcome = await pipeline.executeContinuousAdvance('req-1', new AbortController().signal)
-
-    expect(outcome).toEqual({ state: 'failed', detail: '测试方案未取得可用结果：测试 Agent 超时' })
-    expect(statuses).toEqual([['req-1', 'blocked', '测试方案未取得可用结果：测试 Agent 超时']])
-    expect(failureRounds).toHaveLength(1)
-    expect(failureRounds[0]).toMatchObject({
-      stage: FAILURE_VERIFICATION,
-      summary: '测试方案未取得可用结果：测试 Agent 超时',
-    })
-    expect(String(failureRounds[0]?.['roundId'])).toMatch(/^verification-plan-/)
-    expect(budgetEnsured).toEqual([['req-1', 1200]])
-    expect(openCalls).toBe(1)
-    expect(devCalls).toEqual([])
-    expect(finished).toHaveLength(1)
-  })
+      })
+      expect(statuses).toEqual([['req-1', 'blocked', '测试方案未取得可用结果：测试 Agent 超时']])
+      expect(failureRounds).toHaveLength(1)
+      expect(failureRounds[0]).toMatchObject({
+        stage: FAILURE_VERIFICATION,
+        summary: '测试方案未取得可用结果：测试 Agent 超时',
+      })
+      expect(String(failureRounds[0]?.['roundId'])).toMatch(/^verification-plan-/)
+      expect(budgetEnsured).toEqual([['req-1', 1200]])
+      expect(openCalls).toBe(1)
+      expect(devCalls).toEqual([])
+      expect(finished).toHaveLength(1)
+    },
+  )
 })
 
 describe('advance pipeline development and verification gaps', () => {
-  it('blocks a failed task development and closes the verification session', async () => {
+  it('opens verification after delivery if documentation tasks did not supply self evidence', async () => {
+    openVerificationOutcome = { ok: false, result: { detail: '测试方案不可用' } }
+    const result = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(result).toMatchObject({ state: 'failed', detail: '测试方案不可用' })
+    expect(devCalls).toEqual(['a', 'b'])
+    expect(commitCalls).toEqual([])
+    expect(openCalls).toBe(1)
+    expect(failureRounds).toHaveLength(1)
+  })
+
+  it('does not start verification for a failed documentation task', async () => {
     const pipeline = makePipeline()
     devOutcomes = {
       a: { state: 'delivered', reason: '' },
@@ -649,8 +671,8 @@ describe('advance pipeline development and verification gaps', () => {
       ['req-1', 'blocked', '自验命令失败'],
     ])
     expect(devCalls).toEqual(['a', 'b'])
-    expect(openCalls).toBe(1)
-    expect(closed).toEqual(['verify-1'])
+    expect(openCalls).toBe(0)
+    expect(closed).toEqual([])
     expect(finalizeCalls).toEqual([])
     expect(verifyInputs).toEqual([])
     expect(finished).toHaveLength(1)
@@ -1041,10 +1063,49 @@ describe('verification stagnation guard', () => {
 
     expect(outcome.state).toBe('failed')
     expect(outcome.detail).toContain('不再自动重验')
+    expect(openCalls).toBe(0)
     expect(outcome.detail).toContain('同一断言失败')
     expect(verifyInputs).toHaveLength(0)
     expect(statuses.at(-1)?.[1]).toBe('blocked')
     expect(failureRounds.some((round) => round['stage'] === 'user_acceptance')).toBe(true)
+  })
+
+  it('checks a restored code candidate for repeated blocks before opening the verifier', async () => {
+    latestPlan = { ...plan, tasks: plan.tasks.map((task) => ({ ...task, files: ['src/demo.ts'] })) }
+    artifactsByTask.set('a', { taskId: 'a' })
+    artifactsByTask.set('b', { taskId: 'b' })
+    verificationAttempts = [blockedAttempt(1), blockedAttempt(2)]
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(outcome.detail).toContain('不再自动重验')
+    expect(openCalls).toBe(0)
+    expect(devCalls).toEqual([])
+  })
+
+  it('does not combine old blocks across a later successful verification', async () => {
+    verificationAttempts = [
+      blockedAttempt(1),
+      blockedAttempt(2, { verdict: 'pass' }),
+      blockedAttempt(3),
+    ]
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(outcome.state, outcome.detail).toBe('done')
+    expect(verifyInputs).toHaveLength(1)
+  })
+
+  it('keeps failures from different requirement versions separate', async () => {
+    verificationAttempts = [blockedAttempt(1, { requirementVersion: 2 }), blockedAttempt(2)]
+    const outcome = await makePipeline().executeContinuousAdvance(
+      'req-1',
+      new AbortController().signal,
+    )
+    expect(outcome.state, outcome.detail).toBe('done')
+    expect(verifyInputs).toHaveLength(1)
   })
 
   it('keeps re-verifying when the blocking reason differs', async () => {

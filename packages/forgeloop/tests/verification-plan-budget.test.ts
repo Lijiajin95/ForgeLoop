@@ -283,3 +283,58 @@ describe('verification command argument filters', () => {
     }
   })
 })
+
+describe('verification suite selection', () => {
+  function planFor(argv: string[]): VerificationPlan {
+    return {
+      scenarios: [
+        {
+          scenario: SCENARIO,
+          acceptanceCriterion: CRITERION,
+          method: '检查公开行为',
+          required: true,
+          checks: [{ label: 'run89', argv, expectedOutput: '', expectFailure: false }],
+        },
+      ],
+    }
+  }
+
+  it.each([
+    ['pnpm --filter forgeloop-dsh run test'],
+    ['pnpm --filter=forgeloop-dsh test --reporter=dot'],
+    ['pnpm run test'],
+    ['pnpm -F forgeloop-dsh test'],
+    ['pnpm.cmd exec vitest run -c vitest.config.ts'],
+    ['pnpm test'],
+    ['vitest run --maxWorkers 2'],
+    ['just test'],
+    ['vitest run'],
+    ['vitest --run --reporter verbose'],
+    ['pnpm exec vitest run --config vitest.config.ts'],
+    ['pnpm --filter forgeloop-dsh exec vitest run'],
+    ['npx vitest run tests/'],
+    ['node node_modules/vitest/vitest.mjs run'],
+    ['vitest run --'],
+  ])('rejects unrestricted %s and identifies its label', (line) => {
+    const issues = validateRequirementVerificationPlan(ANALYSIS, planFor(line.split(' ')))
+    expect(issues.some((issue) => issue.includes('run89') && issue.includes('全量'))).toBe(true)
+  })
+
+  it.each([
+    ['pnpm --filter forgeloop-dsh run test tests/domain.test.ts'],
+    ['pnpm --filter forgeloop-dsh run test:fast'],
+    ['pnpm exec vitest run tests/unit/ --reporter verbose'],
+    ['vitest run -t selected'],
+    ['vitest run --testNamePattern=selected'],
+    ['node script.js test'],
+    ['pnpm run check test'],
+    ['node --version'],
+    ['vitest --version'],
+    ['pnpm exec vitest --help'],
+    ['just test-fast'],
+    ['pnpm exec test'],
+    ['pnpm'],
+  ])('allows a targeted check or unrelated arguments in %s', (line) => {
+    expect(verificationArgFilterIssues(planFor(line.split(' ')))).toEqual([])
+  })
+})

@@ -21,10 +21,11 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { bestEffort } from './best-effort.js'
 import type { ForgeLoopConfig } from '../config.js'
-import type {
-  VerificationCheckPlan,
-  VerificationCheckRun,
-  VerificationPlan,
+import {
+  verificationArgFilterIssues,
+  type VerificationCheckPlan,
+  type VerificationCheckRun,
+  type VerificationPlan,
 } from '../domain/verification.js'
 import { RuleViolationError, errorMessage } from '../domain/errors.js'
 import { sha256OfText } from '../domain/delivery.js'
@@ -53,6 +54,7 @@ export interface VerificationCheckRecord extends VerificationCheckRun {
 }
 
 export interface VerificationCheckActivation {
+  readonly execution?: 'runtime'
   readonly reqId: string
   readonly candidateSha256: string
   readonly workspace: string
@@ -92,6 +94,7 @@ interface ActiveContext {
   readonly startedAt: string
   readonly reusable: Map<string, { record: VerificationCheckRecord; integrityCount: number }>
   materialsSha256?: string
+  frozenDigest?: string
 }
 
 export interface VerificationCheckRegistryDeps {
@@ -113,7 +116,7 @@ function isFullSuiteCommand(argv: readonly string[], fullSuite: readonly string[
   return fullSuite.length > 0 && sameArgv(argv, fullSuite)
 }
 
-export function verificationMaterialsDigest(workspace: string): string {
+export function verificationMaterialsDigest(workspace: string, includeControls = false): string {
   const root = join(workspace, VERIFICATION_MATERIAL_DIR)
   if (!existsSync(root)) return ''
   const entries: string[] = []
@@ -122,7 +125,7 @@ export function verificationMaterialsDigest(workspace: string): string {
       a.name.localeCompare(b.name),
     )) {
       const relative = prefix ? `${prefix}/${item.name}` : item.name
-      if (relative === 'controls' || relative === 'controls.json') continue
+      if (!includeControls && (relative === 'controls' || relative === 'controls.json')) continue
       const path = join(dir, item.name)
       if (item.isDirectory()) {
         walk(path, relative)
@@ -352,6 +355,51 @@ export class VerificationCheckRegistry {
     }
   }
 
+  private checkedCommands(context: ActiveContext): VerificationCheckPlan[] {
+    const issues = verificationArgFilterIssues(context.activation.plan)
+    if (issues.length > 0) throw new RuleViolationError(issues.join('；'))
+    const checks = planChecks(context.activation.plan)
+    for (const check of checks) {
+      if (isFullSuiteCommand(check.argv, this.deps.config.autonomy.commitCheckCommand)) {
+        throw new RuleViolationError(`命令 ${check.label} 是提交门全量命令，不能在验证阶段执行`)
+      }
+      const missing = missingMaterialPaths(context.activation.workspace, check.argv)
+      if (missing.length) {
+        throw new RuleViolationError(this.missingMaterialOutcome(context, check, missing).text)
+      }
+    }
+    return checks
+  }
+
+  private assertFrozenMaterials(context: ActiveContext): void {
+    if (context.frozenDigest === undefined) return
+    if (this.contexts.get(context.activation.reqId) !== context) {
+      throw new RuleViolationError('验证上下文已失效')
+    }
+    if (verificationMaterialsDigest(context.activation.workspace, true) !== context.frozenDigest) {
+      throw new RuleViolationError('验证执行期间测试材料发生变化，已停止后续命令')
+    }
+  }
+
+  async executePlan(reqId: string, token: string): Promise<void> {
+    const context = this.contexts.get(reqId)
+    if (!context || context.token !== token || context.activation.execution !== 'runtime') {
+      throw new RuleViolationError('验证执行上下文或尝试不匹配')
+    }
+    if (context.frozenDigest !== undefined) throw new RuleViolationError('本轮验证已开始执行')
+    const { workspace, signal } = context.activation
+    const checks = this.checkedCommands(context)
+    context.frozenDigest = verificationMaterialsDigest(workspace, true)
+    await this.checkIntegrity(context)
+    for (const check of checks) {
+      if (context.integrityIssues.length) break
+      const outcome = await this.executePlannedCheck(context, check)
+      if (signal.aborted || context.runs.get(check.label)?.aborted === true) break
+      if (!outcome.ok) throw new RuleViolationError(outcome.text)
+      this.assertFrozenMaterials(context)
+    }
+  }
+
   async run(
     reqId: string,
     label: string,
@@ -364,11 +412,16 @@ export class VerificationCheckRegistry {
         text: `没有正在进行的验证：${reqId}。只有测试会话在研发产物交付后可以执行测试方案中的命令。`,
       }
     }
+    if (context.activation.execution === 'runtime') {
+      return { ok: false, text: '本轮由运行时按固定方案执行，测试会话不能发起命令。' }
+    }
     const identity = callerIssue(context, caller)
     if (identity !== null) {
       context.rejections.add('会话或验证尝试不匹配')
       return { ok: false, text: identity }
     }
+    const [scopeIssue] = verificationArgFilterIssues(context.activation.plan)
+    if (scopeIssue !== undefined) return { ok: false, text: scopeIssue }
     const check = planChecks(context.activation.plan).find((item) => item.label === label)
     if (!check) {
       context.rejections.add('命令不在方案中')
@@ -470,6 +523,7 @@ export class VerificationCheckRegistry {
     if (reusable !== undefined) {
       const record: VerificationCheckRecord = {
         ...reusable,
+        category: check.category ?? 'acceptance',
         label,
         reusedFrom: reusable.label,
         durationMs: 0,
@@ -492,6 +546,7 @@ export class VerificationCheckRegistry {
     }
     const missing = missingMaterialPaths(context.activation.workspace, check.argv)
     if (missing.length > 0) return this.missingMaterialOutcome(context, check, missing)
+    this.assertFrozenMaterials(context)
     const index = context.runs.size + 1
     const logPath = join(context.activation.dir, `verification-${index}-${safeLabel(label)}.log`)
     let execution: VerificationCheckRun
@@ -563,8 +618,13 @@ export class VerificationCheckRegistry {
         text: `没有正在进行的验证：${reqId}。只有测试会话可以为已登记命令写入敏感性对照。`,
       }
     }
+    if (context.frozenDigest !== undefined || context.activation.signal.aborted) {
+      return { ok: false, text: '测试材料已冻结或验证已停止，不能写入。' }
+    }
     const identity = callerIssue(context, caller)
     if (identity !== null) return { ok: false, text: identity }
+    const [scopeIssue] = verificationArgFilterIssues(context.activation.plan)
+    if (scopeIssue !== undefined) return { ok: false, text: scopeIssue }
     const check = planChecks(context.activation.plan).find((item) => item.label === input.label)
     if (!check) {
       return {
@@ -639,6 +699,9 @@ export class VerificationCheckRegistry {
         ok: false,
         text: `没有正在进行的验证：${reqId}。只有测试会话可以写入测试材料。`,
       }
+    }
+    if (context.frozenDigest !== undefined || context.activation.signal.aborted) {
+      return { ok: false, text: '测试材料已冻结或验证已停止，不能写入。' }
     }
     const identity = callerIssue(context, caller)
     if (identity !== null) return { ok: false, text: identity }
@@ -720,6 +783,13 @@ export class VerificationCheckRegistry {
         issues: [identity],
       }
     }
+    if (
+      context.activation.signal.aborted ||
+      [...context.runs.values()].some((run) => run.aborted)
+    ) {
+      return { results: [], issues: ['独立测试命令被停止'] }
+    }
+    this.assertFrozenMaterials(context)
     const current = verificationMaterialsDigest(context.activation.workspace)
     const recorded = context.materialsSha256
     if (recorded !== undefined && recorded !== '' && current !== recorded) {
@@ -728,6 +798,8 @@ export class VerificationCheckRegistry {
         issues: ['测试材料在正向执行后发生变化；正向与对照必须使用同一版材料'],
       }
     }
+    if (context.integrityIssues.length > 0)
+      return { results: [], issues: [...context.integrityIssues] }
     const swapped = input.controls.filter((control) => {
       const expected = control.patchSha256
       if (expected === undefined || expected === '') return false
@@ -802,6 +874,15 @@ export class VerificationCheckRegistry {
     check: VerificationCheckPlan,
   ): Promise<VerificationCheckRecord | undefined> {
     if (check.expectFailure) return undefined
+    if (context.frozenDigest !== undefined) {
+      const failed = [...context.runs.values()].find(
+        (run) =>
+          run.expectFailure !== true &&
+          (run.exitCode !== 0 || run.timedOut) &&
+          sameArgv(run.argv, check.argv),
+      )
+      if (failed) return failed
+    }
     const entry = context.reusable.get(JSON.stringify(check.argv))
     if (entry === undefined) return undefined
     const materials = verificationMaterialsDigest(context.activation.workspace)

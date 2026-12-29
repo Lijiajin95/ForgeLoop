@@ -134,7 +134,6 @@ function verificationPlan(fail: boolean): string {
 
 /**
  * 前 N 次测试执行判阻断，之后通过；研发修复回合写真实文件改动。
- * 同一个测试会话通过工具执行方案命令，程序按退出码判定。
  */
 function repairContent(executions: number, failUntil: number): string {
   return executions >= failUntil ? `fixed ${Date.now()}\n` : `repair ${executions} ${Date.now()}\n`
@@ -152,7 +151,7 @@ type TurnKind =
 function turnKindOf(request: AgentOpenRequest, prompt: string): TurnKind {
   if (request.role === 'verify') {
     if (prompt.includes('现在只依据需求说明')) return 'verify-plan'
-    if (prompt.includes('你必须使用工具')) return 'verify-tools'
+    if (prompt.includes('只准备测试材料')) return 'verify-tools'
     if (prompt.includes('业务验收')) return 'verify-business'
     return 'unexpected'
   }
@@ -184,13 +183,9 @@ function fakeRunner(
     const labels = [...turn.prompt.matchAll(/- label: (.+)/g)].map((match) =>
       requireValue(match[1]).trim(),
     )
-    for (const label of labels) {
-      const outcome = await runtime.runVerificationCheck(reqId, label)
-      if (!outcome.ok) throw new Error(outcome.text)
-      executions += 1
-    }
+    executions += 1
     await registerSmokeControl(runtime, reqId, labels[0] ?? 'smoke')
-    return JSON.stringify({ executed: labels, summary: 'executed' })
+    return JSON.stringify({ summary: 'control prepared' })
   }
   const repairDefect = (request: AgentOpenRequest): string => {
     if (options.repairNoChange === true) return 'no change'
