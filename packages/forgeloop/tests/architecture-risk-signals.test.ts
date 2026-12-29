@@ -90,3 +90,60 @@ it('omits ambiguous, top-level and anonymous owners instead of merging their evi
     errors: [],
   })
 })
+
+it('tracks collected rejection reasons only when the named function uses that list in its verdict', () => {
+  const source = `
+  function check(input, missing) {
+    if (!input.commit) missing.push('commit')
+    if (!input.trial) { missing.push('trial') }
+    if (input.visible) notices.push('ok')
+    return missing.length === 0
+  }
+  function compare(input) {
+    const reasons = []
+    if (!input.commit) reasons.push('not available')
+    return reasons
+  }
+  function activity(input) {
+    const values = []
+    if (input.visible) values.push(input.id)
+    if (input.debug) errors.push(input.id)
+    return values
+  }
+  function internal(input) {
+    const reasons = []
+    if (!input.trial) reasons.push('detected')
+    const nested=()=>{ return reasons }
+    return true
+  }`
+  const guards = riskSignals('src/check.ts', source).guards
+  expect(guards.map((g) => [g.name, g.line])).toEqual([
+    ['check', 3],
+    ['check', 4],
+    ['compare', 10],
+  ])
+  expect(guards[0]?.digest).toBe(guards[2]?.digest)
+  expect(guards[1]?.digest).not.toBe(guards[0]?.digest)
+  expect(JSON.stringify(guards)).not.toContain('not available')
+})
+
+it('does not count positive collections or logging as business rejection evidence', () => {
+  const signals = riskSignals(
+    'src/search.ts',
+    `
+    function empty(items) {
+      const matches = []
+      for (const item of items) {
+        if (item.selected) matches.push(item)
+      }
+      return matches.length === 0
+    }
+    function ok(x) {
+      const errors=[]
+      if (x.hidden) logger.push(x)
+      return errors.length === 0
+    }
+  `,
+  )
+  expect(signals.guards).toEqual([])
+})

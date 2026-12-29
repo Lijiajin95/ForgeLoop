@@ -27,6 +27,7 @@ export function analysisScope(policy: string, project: string, root: string) {
       './architecture-complexity.ts',
       './architecture-risk-signals.ts',
       './architecture-risk-evidence.ts',
+      './architecture-semantic-risk.ts',
       './architecture-measurements.ts',
       './architecture-source-facts.ts',
       './architecture-observed-source.ts',

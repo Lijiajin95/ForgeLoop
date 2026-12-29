@@ -381,3 +381,24 @@ it('treats a verified first-parent pair without growth as an evaluated zero, not
     result.assessments.find((item) => item.kind === 'coordinator-absorbing-responsibilities'),
   ).toMatchObject({ evaluated: true, active: 0, reason: null })
 })
+
+it('distinguishes zero matches from missing comparable rule conditions and reports the actual component scope', () => {
+  const signals = current.signals.map((f) => ({
+    ...f,
+    guards: f.guards.map((g) => ({ ...g, digest: f.path })),
+  }))
+  const source = riskEvidence({ ...current, signals }, previous, mapped().mappings)
+  expect(source.duplicatedRules).toEqual([])
+  expect(source.semanticScope).toEqual({
+    rules: [{ id: 'may-approve', files: ['a.ts', 'b.ts'], conditions: 2 }],
+    capabilities: [{ id: 'approve', components: ['unit0', 'unit1', 'unit2'], files: paths }],
+  })
+  const partial = signals.map((f) => (f.path === 'b.ts' ? { ...f, guards: [] } : f))
+  const uncovered = riskEvidence({ ...current, signals: partial }, previous, mapped().mappings)
+  expect(uncovered.duplicatedRules).toBeUndefined()
+  expect(uncovered.semanticScope?.rules).toEqual([])
+  expect(riskEvidence(current, previous, mapped('draft').mappings).semanticScope).toEqual({
+    rules: [],
+    capabilities: [],
+  })
+})

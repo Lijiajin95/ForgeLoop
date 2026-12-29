@@ -95,6 +95,13 @@ it('keeps state machine and coordinator risk kinds evaluable for a same-second f
       const snapshot = store.snapshots('same').find((row) => row.commitSha === child)
       const payload = asRecord(snapshot?.payload) ?? {}
       const summary = asRecord(payload['riskSummary']) ?? {}
+      expect(summary['semanticScope']).toMatchObject({
+        rules: [],
+        capabilities: [],
+        duplicateMatches: null,
+        spreadMatches: null,
+        componentThreshold: 3,
+      })
       const assessments = Array.isArray(summary['assessments']) ? summary['assessments'] : []
       const evaluated = assessments
         .map((item) => asRecord(item))
