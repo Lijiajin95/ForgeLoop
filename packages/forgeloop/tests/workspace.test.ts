@@ -151,15 +151,16 @@ describe('command helpers', () => {
     'stops a Windows command with %s',
     async (mode) => {
       vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }))
-      vi.stubEnv('SystemRoot', mode === 'missing utility' ? dir : undefined)
       try {
-        const result = await runCommand(
+        const pending = runCommand(
           process.execPath,
           ['-e', "setTimeout(()=>console.log('late'),4000)"],
           dir,
           200,
         )
-        expect(result.code).toBe(1)
+        vi.stubEnv('SystemRoot', mode === 'missing utility' ? dir : undefined)
+        const result = await pending
+        expect(result.code, result.stderr).toBe(1)
         expect(result.stderr).toContain('超时')
         expect(result.stdout).toBe('')
       } finally {
@@ -168,6 +169,18 @@ describe('command helpers', () => {
       }
     },
   )
+
+  it('reports failure and retains diagnostics when a child terminates itself by signal', async () => {
+    const result = await runCommand(
+      process.execPath,
+      [
+        '-e',
+        "require('node:fs').writeSync(2, 'before signal');process.kill(process.pid, 'SIGTERM')",
+      ],
+      dir,
+    )
+    expect(result).toEqual({ code: 1, stdout: '', stderr: 'before signal' })
+  })
 
   it('returns the exit code and stderr for a failing command', async () => {
     const result = await runCommand(
