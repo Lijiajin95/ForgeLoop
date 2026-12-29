@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { exportCandidate, integrateCandidate } from '../src/runtime/integration.js'
@@ -149,4 +157,58 @@ it('refuses recovery of a differently scoped commit that carries the same candid
   expect(outcome.ok ? '' : outcome.detail).toContain('候选差异')
   expect(git(project, ['rev-parse', 'HEAD'])).toBe(record.baselineCommit)
   expect(existsSync(join(project, 'unexpected.txt'))).toBe(false)
+})
+
+it.each(['pre-commit', 'post-commit'])(
+  'uses the configured budget and reconciles a timed out %s hook',
+  async (hook) => {
+    const project = await repo()
+    const { record } = await candidate(project)
+    const input = {
+      ...base(project, record),
+      checkCommand: ['git', 'rev-parse', 'HEAD'],
+      timeoutMs: 1500,
+    }
+    const path = join(project, '.git', 'hooks', hook)
+    writeFileSync(path, '#!/bin/sh\necho gate-started >&2\nsleep 5\n')
+    chmodSync(path, 0o755)
+    const first = await integrateCandidate(input)
+    expect(first.ok).toBe(false)
+    expect(first.checkPassed).toBe(true)
+    expect(first.detail).toContain('命令超时（1500 毫秒）')
+    const original = readFileSync(first.checkLogPath, 'utf8')
+    expect(original).toContain('gate-started')
+    expect(original).toContain('[git commit] exit_code: 1')
+    expect(git(project, ['rev-parse', 'HEAD'])).toBe(record.baselineCommit)
+    if (hook === 'post-commit') {
+      expect(first.commitSha).toMatch(/^[a-f0-9]{40}$/)
+      expect(git(project, ['rev-parse', 'refs/forgeloop/candidates/' + first.commitSha])).toBe(
+        first.commitSha,
+      )
+    } else expect(first.commitSha).toBe('')
+    writeFileSync(path, '#!/bin/sh\nexit 0\n')
+    const second = await integrateCandidate(input)
+    expect(second.ok, second.detail).toBe(true)
+    expect(
+      readFileSync(join(input.evidenceDir, 'commit-failed-' + first.checkSha256 + '.log'), 'utf8'),
+    ).toBe(original)
+    if (hook === 'post-commit') expect(second.commitSha).toBe(first.commitSha)
+    expect(git(project, ['rev-list', '--count', 'HEAD'])).toBe('2')
+  },
+)
+
+it('refuses to report delivery if the hook replaced the candidate before git returned', async () => {
+  const project = await repo()
+  const { record } = await candidate(project)
+  const hook = join(project, '.git/hooks/pre-commit')
+  writeFileSync(hook, '#!/bin/sh\necho unapproved > extra.txt\ngit add -- extra.txt\n', {
+    mode: 0o755,
+  })
+  const input = base(project, record)
+  const first = await integrateCandidate({ ...input, checkCommand: ['git', 'rev-parse', 'HEAD'] })
+  expect(first.ok).toBe(false)
+  expect(first.detail).toContain('候选差异')
+  expect(readFileSync(first.checkLogPath, 'utf8')).toContain('候选差异')
+  expect(git(project, ['rev-parse', 'HEAD'])).toBe(record.baselineCommit)
+  expect(existsSync(join(project, 'extra.txt'))).toBe(false)
 })

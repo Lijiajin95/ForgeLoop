@@ -406,31 +406,44 @@ async function commitInWorktree(input: {
   const lateRefusal = await preWriteRefusal(target, files, checkPath, checkSha256)
   if (lateRefusal) return lateRefusal
   const commit = await runCommand('git', ['commit', '-m', input.input.commitMessage], worktree, {
-    timeoutMs: 60_000,
+    timeoutMs: input.input.timeoutMs,
+    captureStderr: true,
   })
-  if (commit.code !== 0) {
-    await runCommand('git', ['reset'], worktree, 30_000)
-    return failure(`创建提交失败：${commit.stderr.trim() || commit.stdout.trim()}`, {
+  const head = await requireGit(worktree, ['rev-parse', 'HEAD'])
+  const created = head !== input.input.candidateBaseline
+  if (created) await requireGit(worktree, ['update-ref', `refs/forgeloop/candidates/${head}`, head])
+  const mismatch =
+    commit.code === 0 && !(await matchesCandidate(input.input, head))
+      ? '提交后的基线或候选差异与获准材料不符，保留现场，不自动归并'
+      : ''
+  const log =
+    (await readFile(checkPath, 'utf8')) +
+    redactText(
+      `\n[git commit] exit_code: ${commit.code}\n${commit.stdout}\n${commit.stderr}\n${mismatch}`,
+    )
+  const digest = sha256OfText(log)
+  await writeFile(checkPath, log, 'utf8')
+  if (commit.code !== 0 || mismatch) {
+    await writeFile(join(input.input.evidenceDir, 'commit-failed-' + digest + '.log'), log, 'utf8')
+    const detail =
+      mismatch ||
+      `创建提交失败：${redactText(commit.stderr.trim() || commit.stdout.trim()).slice(0, 2000)}`
+    return failure(detail, {
+      commitSha: created ? head : '',
       checkPassed: true,
       files: [...files],
       checkLogPath: checkPath,
-      checkSha256,
+      checkSha256: digest,
     })
   }
-  const commitSha = (await requireGit(worktree, ['rev-parse', 'HEAD'])).trim()
-  await runCommand(
-    'git',
-    ['update-ref', `refs/forgeloop/candidates/${commitSha}`, commitSha],
-    worktree,
-    30_000,
-  )
+  const commitSha = head
   return {
     ok: true,
     checkPassed: true,
     commitSha,
     files,
     checkLogPath: checkPath,
-    checkSha256,
+    checkSha256: digest,
     detail: `已提交 ${commitSha.slice(0, 12)}（${files.length} 个文件）`,
   }
 }
@@ -514,20 +527,27 @@ async function commitMerged(projectPath: string, commitSha: string): Promise<boo
   return check.code === 0
 }
 
+async function matchesCandidate(
+  input: IntegrateCandidateInput,
+  existing: string,
+): Promise<boolean> {
+  const parent = await git(input.projectPath, ['show', '-s', '--format=%P', existing])
+  const diff = await git(input.projectPath, ['diff', input.candidateBaseline, existing, '--binary'])
+  return (
+    parent.code === 0 &&
+    parent.stdout.trim() === input.candidateBaseline &&
+    diff.code === 0 &&
+    sha256OfText(diff.stdout) === input.expectedDiffSha256
+  )
+}
+
 async function recoverExistingCommit(
   input: IntegrateCandidateInput,
   existing: string,
   checkPath: string,
   checkSha256: string,
 ): Promise<IntegrationResult> {
-  const parent = await git(input.projectPath, ['show', '-s', '--format=%P', existing])
-  const diff = await git(input.projectPath, ['diff', input.candidateBaseline, existing, '--binary'])
-  if (
-    parent.code !== 0 ||
-    parent.stdout.trim() !== input.candidateBaseline ||
-    diff.code !== 0 ||
-    sha256OfText(diff.stdout) !== input.expectedDiffSha256
-  ) {
+  if (!(await matchesCandidate(input, existing))) {
     return failure('已有提交的基线或候选差异与当前获准材料不符，保留现场，不自动归并', {
       commitSha: existing,
       checkPassed: true,
