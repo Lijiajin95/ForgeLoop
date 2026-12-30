@@ -1,4 +1,4 @@
-import { semanticScopePanel } from './architecture-semantic-scope'
+import { cohesionPanel, semanticScopePanel } from './architecture-semantic-scope'
 import { SemanticReview } from './architecture-semantic-review'
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
@@ -1138,13 +1138,16 @@ function semanticSection(t: Translator, view: P1View, reader?: Reader) {
       ),
     ),
     candidateList(t, semantic.candidates ?? []),
-    reader && view.head !== null && (semantic.candidates?.length ?? 0) > 0
+    reader &&
+      view.head !== null &&
+      ((semantic.candidates?.length ?? 0) > 0 || (formalCount ?? 0) > 0)
       ? h(SemanticReview, {
           reader,
           commit: view.head,
           zh: t('reliability.architecture.catalogLanguage') === 'zh',
         })
       : null,
+    cohesionPanel(t('reliability.architecture.catalogLanguage') === 'zh', semantic.capabilities),
     h('h6', null, p1(t, 'semantic.formalReadings')),
     readings.length === 0
       ? h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty'))
