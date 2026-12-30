@@ -2,7 +2,16 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { safeDshCode, type SubmissionDiagnostic } from './real-self-submit.ts'
 
-export type SelfRunStage = 'tenant' | 'submission' | 'record_lookup'
+export type SelfRunStage =
+  | 'snapshot'
+  | 'dependencies'
+  | 'package'
+  | 'web_profile'
+  | 'headless_profile'
+  | 'coordinator'
+  | 'tenant'
+  | 'submission'
+  | 'record_lookup'
 type SubmissionStage = SubmissionDiagnostic & { readonly attempt?: number }
 
 export function stageLine(

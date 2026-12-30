@@ -13,6 +13,7 @@ import {
 } from '../../../scripts/ts/verification-container.ts'
 import {
   baseImageReadinessIssue,
+  verificationScenarioBuildArgs,
   proxyAddress,
   verificationRunName,
   verificationRunIdentity,
@@ -104,6 +105,25 @@ it('gates every model scenario behind the network preflight', () => {
   expect(preflightGateNeeded('real-model-e2e')).toBe(true)
   expect(preflightGateNeeded('model-preflight')).toBe(false)
   expect(preflightGateNeeded('e2e')).toBe(false)
+})
+
+it('selects source preparation only for self delivery and keeps all offline checks on the candidate image', () => {
+  expect(verificationScenarioBuildArgs('real-self-e2e')).toEqual(['--build-arg', 'SELF_SOURCE=1'])
+  for (const name of Object.keys(VERIFICATION_TARGETS)) {
+    if (isVerificationTarget(name) && name !== 'real-self-e2e')
+      expect(verificationScenarioBuildArgs(name)).toEqual([])
+  }
+  const file = readFileSync(
+    new URL('../../../scripts/docker/verification/Dockerfile', import.meta.url),
+    'utf8',
+  )
+  expect(file).toContain('ARG SELF_SOURCE=0')
+  const stages = file.split('if [ "$SELF_SOURCE" = 1 ]; then exit 0; fi')
+  expect(stages).toHaveLength(2)
+  expect(stages[0]).toContain('git add -A')
+  expect(stages[0]).not.toMatch(/git commit|run candidate|dsh --profile/)
+  expect(stages[1]).toContain('run candidate')
+  expect(stages[1]).toContain('dsh --profile')
 })
 
 describe('verification evidence', () => {

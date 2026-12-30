@@ -46,6 +46,18 @@ function verifyProvider(provider: string, cfg: Record<string, unknown>, base: st
     throw new Error('不允许的模型地址或鉴权覆盖')
 }
 
+function verifyReasoning(effort: unknown, supported: unknown) {
+  if (effort === undefined || effort === 'off') return
+  if (
+    typeof effort !== 'string' ||
+    !isRecord(supported) ||
+    !Object.hasOwn(supported, effort) ||
+    typeof supported[effort] !== 'string'
+  ) {
+    throw new Error('当前自定义模型未声明指定的推理档位')
+  }
+}
+
 function validatePatch(
   path: string,
   provider: string,
@@ -69,6 +81,8 @@ function validatePatch(
   const selected = models.filter(isRecord).filter((entry) => entry['id'] === model)
   if (selected.length !== 1 || !selected[0]) throw new Error('未配置指定模型')
   const entry = selected[0]
+  if (provider === 'opendesign-go')
+    verifyReasoning(defaults['reasoningEffort'], entry['reasoningEfforts'])
   if (
     ['apiKeyEnv', 'apiKey', 'api', 'baseUrl', 'baseURL', 'headers'].some((field) => field in entry)
   )

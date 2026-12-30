@@ -47,6 +47,31 @@ const ok = () =>
     choices: [{ message: { role: 'assistant', content: 'O' }, finish_reason: 'length' }],
   })
 
+it('refuses unsupported custom reasoning settings before billing and accepts a declared effort', async () => {
+  const { dir, env, patch, yaml } = fixture()
+  const high = yaml + '\n    reasoningEffort: high\n'
+  let calls = 0
+  const send = () => {
+    calls++
+    return Promise.resolve(ok())
+  }
+  writeFileSync(patch, high)
+  expect(await runSelfModelPreflight(dir, env, send)).toMatchObject({
+    ok: false,
+    kind: 'configuration',
+  })
+  expect(calls).toBe(0)
+  writeFileSync(
+    patch,
+    high.replace(
+      '          - id: ' + model,
+      '          - id: ' + model + '\n            reasoningEfforts: {high: high}',
+    ),
+  )
+  expect((await runSelfModelPreflight(dir, env, send)).ok).toBe(true)
+  expect(calls).toBe(1)
+})
+
 it('allows a one-token reasoning reply and rejects an oversized response', async () => {
   const { dir, env } = fixture()
   const answer = {

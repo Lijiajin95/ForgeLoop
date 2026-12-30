@@ -397,10 +397,15 @@ function installAbortHandlers(): AbortSetup {
 }
 
 interface ImageBuildRequest {
+  readonly target: VerificationTarget
   readonly docker: Docker
   readonly context: string
   readonly imageId: string
   readonly signal: AbortSignal
+}
+
+export function verificationScenarioBuildArgs(target: VerificationTarget): string[] {
+  return target === 'real-self-e2e' ? ['--build-arg', 'SELF_SOURCE=1'] : []
 }
 
 async function buildVerificationImage(request: ImageBuildRequest): Promise<VerificationIdentity> {
@@ -425,6 +430,7 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
         join(context, DOCKERFILE),
         '--iidfile',
         imageId,
+        ...verificationScenarioBuildArgs(request.target),
         ...buildArgs,
         '--label',
         'forgeloop.verification.candidate=1',
@@ -660,6 +666,7 @@ async function verify(target: VerificationTarget): Promise<number> {
     }
     assertVerificationDiskSpace(docker)
     const built = await buildVerificationImage({
+      target,
       docker,
       context: join(tmpdir(), run),
       imageId: join(pending, 'image-id'),
