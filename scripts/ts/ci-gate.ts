@@ -293,11 +293,22 @@ function detailOf(result: CommandResult): string {
   return `退出码 ${String(result.code)}`
 }
 
+function readGithub(path: string): string {
+  for (let attempt = 1; ; attempt++) {
+    const result = runProcess('gh', ['api', path], 30000)
+    if (result.ok) return result.stdout
+    const detail = detailOf(result)
+    const transient =
+      /\b(?:EOF|ECONNRESET|ETIMEDOUT)\b|connection reset by peer|TLS handshake timeout|HTTP 50[234]\b/iu
+    if (attempt >= 3 || !transient.test(detail)) throw new Error(`gh api ${path} 失败：${detail}`)
+    sleep(500 * attempt)
+  }
+}
+
 export function ghApi(path: string): unknown {
-  const result = runProcess('gh', ['api', path])
-  if (!result.ok) throw new Error(`gh api ${path} 失败：${detailOf(result)}`)
+  const raw = readGithub(path)
   try {
-    const parsed: unknown = JSON.parse(result.stdout)
+    const parsed: unknown = JSON.parse(raw)
     return parsed
   } catch {
     throw new Error(`gh api ${path} 输出不是合法 JSON`)
