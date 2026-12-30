@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  engineeringCheckIssue,
   openVerificationFailures,
   parseRequirementVerificationPlan,
   unclosedVerificationFailures,
@@ -28,6 +29,24 @@ function plan(labels: string[]): VerificationPlan {
 }
 
 describe('verification plan change', () => {
+  it.each([
+    { required: false, expectFailure: false },
+    { required: true, expectFailure: true },
+    { required: true, expectFailure: false },
+  ])('requires a mandatory positive engineering check for %o', ({ required, expectFailure }) => {
+    const argv = ['node', 'dev-precheck.js']
+    const scenario = {
+      scenario: 'precheck',
+      acceptanceCriterion: 'ready',
+      method: 'test',
+      required,
+      checks: [{ label: 'gate', argv, expectedOutput: '', expectFailure }],
+    }
+    const issue = engineeringCheckIssue({ scenarios: [scenario] }, argv)
+    if (required && !expectFailure) expect(issue).toBeNull()
+    else expect(issue).toContain('缺少工程静态门禁')
+  })
+
   it('returns null for identical plans', () => {
     expect(verificationPlanChange(plan(['a']), plan(['a']))).toBeNull()
   })
