@@ -55,7 +55,7 @@ import { prepareSelfWorkspace, linkDependencies, workspaceRefusal } from './real
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
-import { observeSubmission, submissionDiagnostic, submitOutcome } from './real-self-submit.ts'
+import { observeSubmission, submitOutcome } from './real-self-submit.ts'
 import { recordStage, submissionPrompt } from './real-self-stages.ts'
 import { protectSelfChecks } from './real-self-scope.ts'
 import {
@@ -728,12 +728,16 @@ function submitRequirement(
       maxBuffer: 64 * 1024 * 1024,
       ...(spec.spawnOptions ?? {}),
     })
-    const observed = observeSubmission(result)
-    const diagnostic = submissionDiagnostic(observed)
-    log(recordStage(join(ROOT, 'reports'), 'submission', diagnostic))
-    const outcome = submitOutcome(observed, attempt)
+    const outcome = submitOutcome(observeSubmission(result), attempt, (diagnostic) => {
+      log(recordStage(join(ROOT, 'reports'), 'submission', { ...diagnostic, attempt }))
+    })
     if (outcome.kind === 'submitted') return outcome.reqId
-    if (outcome.kind === 'failed') throw new Error(`需求提交失败：${diagnostic.kind}`)
+    if (outcome.kind === 'failed') {
+      const { diagnostic } = outcome
+      const status = diagnostic.httpStatus
+      const suffix = status === undefined ? '' : `（HTTP ${status}）`
+      throw new Error(`需求提交失败：${diagnostic.kind}${suffix}`)
+    }
     log(`提交需求未成功（${outcome.reason}），用同一 client_key 重试第 ${attempt + 1} 次`)
   }
 }
