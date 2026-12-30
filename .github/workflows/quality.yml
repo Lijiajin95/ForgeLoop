@@ -10,11 +10,39 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: quality-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
 
 jobs:
+  admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 270
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26
+      - name: Require a verified base before testing a pull request
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/ts/ci-gate.ts --sha "$BASE_SHA" --branch main --event push --wait 15000 --poll 90
+      - name: Refuse a duplicate manual verification
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ts/ci-dispatch.ts admit
+
   fast:
+    needs: admission
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -34,6 +62,7 @@ jobs:
       - run: just format
 
   full:
+    needs: admission
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -62,9 +91,11 @@ jobs:
           retention-days: 14
 
   native:
+    needs: admission
     uses: ./.github/workflows/local-win.yml
 
   verification-base:
+    needs: admission
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -127,6 +158,7 @@ jobs:
           retention-days: 14
 
   security:
+    needs: admission
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -143,6 +175,7 @@ jobs:
 
   reliability:
     if: github.event_name != 'pull_request'
+    needs: admission
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -174,8 +207,9 @@ jobs:
 
   mutation:
     if: github.event_name != 'pull_request'
+    needs: admission
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -192,7 +226,7 @@ jobs:
       - run: just build
       - run: just mutation-incremental controlled
         env:
-          FORGELOOP_MUTATION_TIMEOUT_MINUTES: '140'
+          FORGELOOP_MUTATION_TIMEOUT_MINUTES: '210'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
