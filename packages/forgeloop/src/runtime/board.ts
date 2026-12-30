@@ -9,12 +9,7 @@ import {
 } from '../domain/authorization.js'
 import { candidateIdentityOf } from '../domain/delivery.js'
 import { validateTaskPlan } from '../domain/task-plan.js'
-import {
-  parsePlanReview,
-  parseVerificationReport,
-  type PlanReview,
-  type VerificationReport,
-} from '../domain/verification.js'
+import { parsePlanReview, parseVerificationReport } from '../domain/verification.js'
 import { MAX_ROUNDS_PER_GRANT, type FailureStage } from '../domain/counting.js'
 import { retryDecision } from '../domain/retry-policy.js'
 import { buildTaskFailureAdvice, type TaskFailureAdvice } from '../domain/failure-advice.js'
@@ -155,16 +150,7 @@ export interface BoardRequirementView {
   readonly actions: readonly BoardRequirementAction[]
   readonly stopRequested: boolean
   readonly activeRequest: boolean
-  readonly progress: {
-    readonly total: number
-    readonly delivered: number
-    readonly failed: number
-    readonly awaitingUser: number
-    readonly awaitingInput: number
-    readonly blocked: number
-    readonly running: number
-    readonly pending: number
-  }
+  readonly progress: Readonly<BoardProgress>
   readonly updatedAt: string
 }
 
@@ -748,28 +734,10 @@ export function buildProjectFacts(input: BuildProjectFactsInput): ProjectFacts {
         })
 
   const requirements = selected.map((requirement): ProjectRequirementFact => {
-    const plan = readTaskPlan(repository, requirement)
-    const approval = plan
-      ? authorizePlan(
-          plan,
-          repository.planApproval(requirement.reqId, plan.planVersion) ??
-            repository.latestPlanApproval(requirement.reqId),
-        )
-      : null
-    const execution = resolveRequirementAuthorization({
-      requirementVersion: requirement.versions.length,
-      plan,
-      approval: plan
-        ? (repository.planApproval(requirement.reqId, plan.planVersion) ??
-          repository.latestPlanApproval(requirement.reqId))
-        : null,
-      admission: repository.latestAdmission(requirement.reqId),
-    })
-    const runs = plan ? repository.taskRuns(requirement.reqId, plan.planVersion) : []
-    const artifacts = plan ? repository.taskArtifacts(requirement.reqId, plan.planVersion) : []
-    const delivered = new Set(artifacts.map((artifact) => artifact.taskId))
-    const runByTask = new Map(runs.map((run) => [run.taskId, run]))
-    const analysis = repository.latestAnalysis(requirement.reqId)
+    const { plan, authorization, execution, delivered, runByTask, latestAnalysis } = readPlanFacts(
+      repository,
+      requirement,
+    )
     const tasks = (plan?.tasks ?? []).slice(0, taskLimit).map((task): ProjectTaskFact => {
       const run = runByTask.get(task.taskId)
       return {
@@ -788,9 +756,9 @@ export function buildProjectFacts(input: BuildProjectFactsInput): ProjectFacts {
       version: requirement.versions.length,
       createdAt: createdAtOf(requirement),
       updatedAt: updatedAtOf(requirement),
-      goal: analysis?.requirementVersion === requirement.versions.length ? analysis.goal : '',
+      goal: latestAnalysis?.goal ?? '',
       planVersion: plan?.planVersion ?? null,
-      approval: approvalStatusOf(execution, approval, plan !== null),
+      approval: approvalStatusOf(execution, authorization, plan !== null),
       taskCount: plan?.tasks.length ?? 0,
       tasks,
     }
@@ -808,20 +776,7 @@ export function buildProjectFacts(input: BuildProjectFactsInput): ProjectFacts {
   }
 }
 
-interface IssueContext {
-  readonly requirement: Requirement
-  readonly terminal: boolean
-  readonly latestAnalysis: ReturnType<Repository['latestAnalysis']>
-  readonly plan: TaskPlan | null
-  readonly authorization: ReturnType<typeof authorizePlan> | null
-  readonly execution: RequirementAuthorizationView
-  readonly planReviewView: BoardPlanReviewView | null
-  readonly rounds: ReturnType<Repository['failureRounds']>
-  readonly remainingRounds: number
-  readonly delivered: ReadonlySet<string>
-  readonly requests: ReturnType<Repository['requestsFor']>
-  readonly stopRequested: boolean
-}
+type IssueContext = ReturnType<typeof collectRequirementFacts>
 
 function buildRequirementIssues(context: IssueContext): BoardIssueView[] {
   if (context.terminal) return []
@@ -979,17 +934,9 @@ type BoardProgress = {
   pending: number
 }
 
-function buildTaskViews(context: {
-  readonly requirement: Requirement
-  readonly plan: TaskPlan | null
-  readonly runByTask: Map<string, ReturnType<Repository['taskRuns']>[number]>
-  readonly delivered: ReadonlySet<string>
-  readonly remainingRounds: number
-  readonly failureRounds: ReturnType<Repository['failureRounds']>
-}): { tasks: BoardTaskView[]; progress: BoardProgress } {
-  const { requirement, plan, runByTask, delivered, remainingRounds, failureRounds } = context
-  const progress: BoardProgress = {
-    total: plan?.tasks.length ?? 0,
+export function emptyBoardProgress(total: number): BoardProgress {
+  return {
+    total,
     delivered: 0,
     failed: 0,
     awaitingUser: 0,
@@ -998,19 +945,24 @@ function buildTaskViews(context: {
     running: 0,
     pending: 0,
   }
+}
+
+function buildTaskViews(context: IssueContext) {
+  const { requirement, plan, runByTask, delivered, remainingRounds, rounds } = context
+  const progress = emptyBoardProgress(plan?.tasks.length ?? 0)
   const tasks: BoardTaskView[] = []
   const planVersion = plan?.planVersion ?? 0
   for (const task of plan?.tasks ?? []) {
     const run = runByTask.get(task.taskId)
     const state = boardTaskState({ delivered: delivered.has(task.taskId), run })
-    progress[state === BOARD_TASK_DELIVERED ? 'delivered' : progressKey(state)] += 1
+    progress[progressKey(state)] += 1
     const reason = run?.reason ?? ''
     const failureAdvice = taskAdvice({
       state,
       reason,
       files: task.files,
       remainingRounds,
-      failureStage: latestFailureStage(plan, failureRounds, task.taskId),
+      failureStage: latestFailureStage(plan, rounds, task.taskId),
     })
     tasks.push({
       reqId: requirement.reqId,
@@ -1046,34 +998,17 @@ function taskAdvice(input: {
   })
 }
 
-function progressKey(state: BoardTaskState): keyof BoardProgress {
-  if (state === 'failed') return 'failed'
-  if (state === 'blocked') return 'blocked'
+export function progressKey(state: BoardTaskState): keyof BoardProgress {
   if (state === 'awaiting_user') return 'awaitingUser'
   if (state === BOARD_TASK_AWAITING_INPUT) return 'awaitingInput'
-  if (state === 'running') return 'running'
-  return 'pending'
+  return state
 }
 
-interface ActionContext {
-  readonly requirement: Requirement
+interface ActionContext extends IssueContext {
   readonly preparationBlocked: boolean
-  readonly terminal: boolean
-  readonly plan: TaskPlan | null
-  readonly authorization: ReturnType<typeof authorizePlan> | null
-  readonly execution: RequirementAuthorizationView
-  readonly planReviewView: BoardPlanReviewView | null
-  readonly planValid: boolean
   readonly progress: BoardProgress
   readonly retry: ReturnType<typeof retryDecision>
-  readonly remainingRounds: number
-  readonly activeRequest: boolean
   readonly analysisRetry: boolean
-  readonly verificationFresh: boolean
-  readonly verificationView: BoardVerificationView | null
-  readonly candidateView: BoardCandidateView | null
-  readonly deploymentView: BoardDeploymentView | null
-  readonly businessReviewView: BoardBusinessReviewView | null
 }
 
 function buildRequirementActions(context: ActionContext): BoardRequirementAction[] {
@@ -1209,36 +1144,47 @@ function planIsValid(plan: TaskPlan | null): boolean {
   }
 }
 
-interface RecordViewsInput {
-  readonly repository: Repository
-  readonly requirement: Requirement
-  readonly plan: TaskPlan | null
-  readonly reviewRecord: ReturnType<Repository['planReview']>
-  readonly reviewReport: PlanReview | null
-  readonly verificationRecord: ReturnType<Repository['verification']>
-  readonly verificationReport: VerificationReport | null
-  readonly verificationFresh: boolean
-  readonly currentCandidateSha256: string
+function boardPlanReview(record: ReturnType<Repository['planReview']>): BoardPlanReviewView | null {
+  if (!record) return null
+  const report = bestEffortValue(() => parsePlanReview(record.reportJson), null)
+  return {
+    verdict: record.verdict,
+    summary: report?.summary ?? '',
+    blocking: report?.blocking ?? [],
+    reviewedAt: record.reviewedAt,
+  }
 }
 
-function buildRecordViews(input: RecordViewsInput): {
-  planReviewView: BoardPlanReviewView | null
-  verificationView: BoardVerificationView | null
-  businessReviewView: BoardBusinessReviewView | null
-  candidateView: BoardCandidateView | null
-  deploymentView: BoardDeploymentView | null
-} {
-  const { repository, requirement, plan, reviewRecord, reviewReport } = input
-  const { verificationRecord, verificationReport, verificationFresh, currentCandidateSha256 } =
-    input
-  const planReviewView: BoardPlanReviewView | null = reviewRecord
-    ? {
-        verdict: reviewRecord.verdict,
-        summary: reviewReport?.summary ?? '',
-        blocking: reviewReport?.blocking ?? [],
-        reviewedAt: reviewRecord.reviewedAt,
-      }
-    : null
+export function verificationForPlan(repository: Repository, reqId: string, plan: TaskPlan | null) {
+  if (!plan) return { commit: null, record: null }
+  const commit = planCommit(repository, plan)
+  const record = commit
+    ? repository.verificationForCandidate(reqId, plan.planVersion, commit.candidateSha256)
+    : repository.verification(reqId, plan.planVersion)
+  return { commit, record }
+}
+
+function buildRecordViews(
+  repository: Repository,
+  requirement: Requirement,
+  plan: TaskPlan | null,
+  artifacts: ReturnType<Repository['taskArtifacts']>,
+) {
+  const { reqId } = requirement
+  const reviewRecord = plan ? repository.planReview(reqId, plan.planVersion) : null
+  const { commit, record: verificationRecord } = verificationForPlan(repository, reqId, plan)
+  const verificationReport =
+    verificationRecord &&
+    bestEffortValue(() => parseVerificationReport(verificationRecord.reportJson), null)
+  const currentCandidateSha256 =
+    commit && commit.candidateSha256 !== ''
+      ? commit.candidateSha256
+      : candidateSha256Of(plan, artifacts)
+  const verificationFresh = verificationIsFresh(
+    verificationRecord,
+    currentCandidateSha256,
+    requirement.versions.length,
+  )
   const verificationView: BoardVerificationView | null = verificationRecord
     ? {
         verdict: verificationRecord.verdict,
@@ -1259,7 +1205,8 @@ function buildRecordViews(input: RecordViewsInput): {
       : repository.businessReview(requirement.reqId, plan.planVersion)
     : null
   return {
-    planReviewView,
+    verificationFresh,
+    planReviewView: boardPlanReview(reviewRecord),
     verificationView,
     businessReviewView: buildBusinessReviewView(
       businessReviewRecord,
@@ -1345,46 +1292,11 @@ function remainingRoundsOf(
   return Math.max(0, grants * MAX_ROUNDS_PER_GRANT - used)
 }
 
-function collectRequirementFacts(
-  repository: Repository,
-  requirement: Requirement,
-  remainingFailureRounds?: (reqId: string) => number,
-): {
-  terminal: boolean
-  latestAnalysis: ReturnType<Repository['latestAnalysis']>
-  plan: ReturnType<Repository['latestTaskPlan']>
-  approvalRecord: ReturnType<Repository['planApproval']>
-  authorization: ReturnType<typeof authorizePlan> | null
-  execution: RequirementAuthorizationView
-  artifacts: ReturnType<Repository['taskArtifacts']>
-  runs: ReturnType<Repository['taskRuns']>
-  delivered: Set<string>
-  runByTask: Map<string, ReturnType<Repository['taskRuns']>[number]>
-  rounds: ReturnType<Repository['failureRounds']>
-  grants: number
-  remainingRounds: number
-  requests: ReturnType<Repository['requestsFor']>
-  activeRequest: boolean
-  stopRequested: boolean
-  reviewRecord: ReturnType<Repository['planReview']>
-  reviewReport: PlanReview | null
-  verificationRecord: ReturnType<Repository['verification']>
-  verificationReport: VerificationReport | null
-  currentCandidateSha256: string
-  verificationFresh: boolean
-  planValid: boolean
-  planReviewView: BoardPlanReviewView | null
-  verificationView: BoardVerificationView | null
-  businessReviewView: BoardBusinessReviewView | null
-  candidateView: BoardCandidateView | null
-  deploymentView: BoardDeploymentView | null
-} {
-  const terminal = isTerminal(requirement.status)
+function readPlanFacts(repository: Repository, requirement: Requirement) {
   const analysis = repository.latestAnalysis(requirement.reqId)
   const latestAnalysis =
     analysis?.requirementVersion === requirement.versions.length ? analysis : null
   const plan = readTaskPlan(repository, requirement)
-  const commitRecord = planCommit(repository, plan)
   const approvalRecord = plan
     ? (repository.planApproval(requirement.reqId, plan.planVersion) ??
       repository.latestPlanApproval(requirement.reqId))
@@ -1400,6 +1312,15 @@ function collectRequirementFacts(
   const runs = plan ? repository.taskRuns(requirement.reqId, plan.planVersion) : []
   const delivered = new Set(artifacts.map((artifact) => artifact.taskId))
   const runByTask = new Map(runs.map((run) => [run.taskId, run]))
+  return { latestAnalysis, plan, authorization, execution, artifacts, runs, delivered, runByTask }
+}
+
+function collectRequirementFacts(
+  repository: Repository,
+  requirement: Requirement,
+  remainingFailureRounds?: (reqId: string) => number,
+) {
+  const facts = readPlanFacts(repository, requirement)
   const rounds = repository.failureRounds(requirement.reqId)
   const grants = repository.grantCount(requirement.reqId)
   const remainingRounds = remainingRoundsOf(
@@ -1413,84 +1334,18 @@ function collectRequirementFacts(
     (request) => request.state === 'pending' || request.state === 'claimed',
   )
   const stopRequested = repository.activeStop(requirement.reqId) !== null
-  const reviewRecord = plan ? repository.planReview(requirement.reqId, plan.planVersion) : null
-  const reviewReport: PlanReview | null = (() => {
-    if (!reviewRecord) return null
-    try {
-      return parsePlanReview(reviewRecord.reportJson)
-    } catch {
-      return null
-    }
-  })()
-  const verificationRecord = plan
-    ? commitRecord
-      ? repository.verificationForCandidate(
-          requirement.reqId,
-          plan.planVersion,
-          commitRecord.candidateSha256,
-        )
-      : repository.verification(requirement.reqId, plan.planVersion)
-    : null
-  const verificationReport: VerificationReport | null = (() => {
-    if (!verificationRecord) return null
-    try {
-      return parseVerificationReport(verificationRecord.reportJson)
-    } catch {
-      return null
-    }
-  })()
-  const commitCandidateSha256 = commitRecord?.candidateSha256
-  const currentCandidateSha256 =
-    commitCandidateSha256 !== undefined && commitCandidateSha256 !== ''
-      ? commitCandidateSha256
-      : candidateSha256Of(plan, artifacts)
-  const verificationFresh = verificationIsFresh(
-    verificationRecord,
-    currentCandidateSha256,
-    requirement.versions.length,
-  )
-  const planValid = planIsValid(plan)
-  const { planReviewView, verificationView, businessReviewView, candidateView, deploymentView } =
-    buildRecordViews({
-      repository,
-      requirement,
-      plan,
-      reviewRecord,
-      reviewReport,
-      verificationRecord,
-      verificationReport,
-      verificationFresh,
-      currentCandidateSha256,
-    })
   return {
-    terminal,
-    latestAnalysis,
-    plan,
-    approvalRecord,
-    artifacts,
-    authorization,
-    execution,
-    runs,
-    delivered,
-    runByTask,
+    ...facts,
+    ...buildRecordViews(repository, requirement, facts.plan, facts.artifacts),
+    requirement,
+    terminal: isTerminal(requirement.status),
+    planValid: planIsValid(facts.plan),
     rounds,
     grants,
     remainingRounds,
     requests,
     activeRequest,
     stopRequested,
-    currentCandidateSha256,
-    verificationFresh,
-    reviewRecord,
-    reviewReport,
-    verificationRecord,
-    verificationReport,
-    planValid,
-    planReviewView,
-    verificationView,
-    businessReviewView,
-    candidateView,
-    deploymentView,
   }
 }
 
@@ -1499,38 +1354,19 @@ function buildRequirementChunk(
   requirement: Requirement,
   remainingFailureRounds?: (reqId: string) => number,
 ): RequirementChunk {
+  const facts = collectRequirementFacts(repository, requirement, remainingFailureRounds)
   const {
-    terminal,
-    latestAnalysis,
     plan,
+    latestAnalysis,
     authorization,
     execution,
-    runs,
-    delivered,
-    runByTask,
-    rounds,
-    grants,
     remainingRounds,
-    requests,
     activeRequest,
     stopRequested,
-    verificationFresh,
-    planValid,
-    planReviewView,
-    verificationView,
-    businessReviewView,
-    candidateView,
-    deploymentView,
-  } = collectRequirementFacts(repository, requirement, remainingFailureRounds)
-
-  const { tasks: requirementTasks, progress } = buildTaskViews({
-    requirement,
-    plan,
-    runByTask,
-    delivered,
-    remainingRounds,
-    failureRounds: repository.failureRounds(requirement.reqId),
-  })
+    grants,
+    rounds,
+  } = facts
+  const { tasks, progress } = buildTaskViews(facts)
 
   const retry = retryDecision({
     status: requirement.status,
@@ -1549,28 +1385,15 @@ function buildRequirementChunk(
     repository.analysisStore.preparation(requirement.reqId, requirement.versions.length)
       ?.outcome === 'blocked'
   const actions = buildRequirementActions({
-    requirement,
+    ...facts,
     preparationBlocked,
-    terminal,
-    plan,
-    authorization,
-    execution,
-    planReviewView,
-    planValid,
     progress,
     retry,
-    remainingRounds,
-    activeRequest,
     analysisRetry:
       (canRetryAnalysis(requirement.status) || preparationBlocked) &&
       !activeRequest &&
       !stopRequested &&
-      latestAnalysis?.requirementVersion !== requirement.versions.length,
-    verificationFresh,
-    verificationView,
-    candidateView,
-    deploymentView,
-    businessReviewView,
+      latestAnalysis === null,
   })
 
   const view: BoardRequirementView = {
@@ -1582,12 +1405,12 @@ function buildRequirementChunk(
     approval: approvalStatusOf(execution, authorization, plan !== null),
     source: requirement.source,
     submittedBy: requirement.submittedBy,
-    planReview: planReviewView,
-    verification: verificationView,
-    businessReview: businessReviewView,
+    planReview: facts.planReviewView,
+    verification: facts.verificationView,
+    businessReview: facts.businessReviewView,
     retry,
-    candidate: candidateView,
-    deployment: deploymentView,
+    candidate: facts.candidateView,
+    deployment: facts.deploymentView,
     clarifications: latestAnalysis?.clarifications.length ?? 0,
     failureRounds: rounds.length,
     grants,
@@ -1599,36 +1422,12 @@ function buildRequirementChunk(
     updatedAt: updatedAtOf(requirement),
   }
 
-  const requirementIssues = buildRequirementIssues({
-    requirement,
-    terminal,
-    latestAnalysis,
-    plan,
-    authorization,
-    execution,
-    planReviewView,
-    rounds,
-    remainingRounds,
-    delivered,
-    requests,
-    stopRequested,
-  })
-
+  const issues = buildRequirementIssues(facts)
   return {
     requirement,
     view,
-    tasks: requirementTasks,
-    issues: requirementIssues,
-    haystack: haystackOf({
-      requirement,
-      view,
-      tasks: requirementTasks,
-      issues: requirementIssues,
-      analysis: latestAnalysis,
-      plan,
-      runs,
-      rounds,
-      requests,
-    }),
+    tasks,
+    issues,
+    haystack: haystackOf({ ...facts, view, tasks, issues, analysis: latestAnalysis }),
   }
 }

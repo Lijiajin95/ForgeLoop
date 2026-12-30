@@ -735,33 +735,11 @@ export class VerificationCheckRegistry {
     issues: string[]
     result: Awaited<ReturnType<typeof executeVerificationControls>>['results'][number] | undefined
   }> {
-    const outcome = await executeVerificationControls({
-      workspace: context.activation.workspace,
-      dir: context.activation.dir,
-      commands: [{ label: check.label, argv: check.argv }],
-      controls: [spec],
-      dependencyRoot: context.activation.workspace,
-      run: async ({ argv, cwd, logPath }) => {
-        const test = await this.deps.formalTest({
-          ctx: this.deps.ctx,
-          config: this.deps.config,
-          cwd,
-          argv,
-          timeoutMs: context.activation.timeoutMs,
-          logPath,
-          signal: context.activation.signal,
-        })
-        return {
-          exitCode: test.exitCode,
-          timedOut: test.timedOut,
-          aborted: test.aborted,
-          durationMs: test.durationMs,
-          output: test.output,
-          logPath: test.logPath,
-          logSha256: test.logSha256,
-        }
-      },
-    })
+    const outcome = await this.runControls(
+      context,
+      [{ label: check.label, argv: check.argv }],
+      [spec],
+    )
     return { issues: outcome.issues, result: outcome.results[0] }
   }
 
@@ -812,32 +790,31 @@ export class VerificationCheckRegistry {
         issues: swapped.map((control) => `敏感性对照补丁在登记后发生变化：${control.label}`),
       }
     }
+    return this.runControls(context, input.commands, input.controls)
+  }
+
+  private runControls(
+    { activation }: ActiveContext,
+    commands: readonly Pick<VerificationCheckPlan, 'label' | 'argv'>[],
+    controls: readonly VerificationControlSpec[],
+  ) {
+    const { workspace, dir, timeoutMs, signal } = activation
     return executeVerificationControls({
-      workspace: context.activation.workspace,
-      dir: context.activation.dir,
-      commands: input.commands,
-      controls: input.controls,
-      dependencyRoot: context.activation.workspace,
-      run: async ({ argv, cwd, logPath }) => {
-        const test = await this.deps.formalTest({
+      workspace,
+      dir,
+      commands,
+      controls,
+      dependencyRoot: workspace,
+      run: ({ argv, cwd, logPath }) =>
+        this.deps.formalTest({
           ctx: this.deps.ctx,
           config: this.deps.config,
-          cwd,
           argv,
-          timeoutMs: context.activation.timeoutMs,
+          cwd,
           logPath,
-          signal: context.activation.signal,
-        })
-        return {
-          exitCode: test.exitCode,
-          timedOut: test.timedOut,
-          aborted: test.aborted,
-          durationMs: test.durationMs,
-          output: test.output,
-          logPath: test.logPath,
-          logSha256: test.logSha256,
-        }
-      },
+          timeoutMs,
+          signal,
+        }),
     })
   }
 
