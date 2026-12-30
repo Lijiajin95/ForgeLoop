@@ -1117,7 +1117,10 @@ function reqStatus(): string {
   return repo.getRequirement(REQ_ID)?.status ?? ''
 }
 
-function seedPassingVerification(built: ReturnType<typeof setup>): {
+function seedPassingVerification(
+  built: ReturnType<typeof setup>,
+  withControl = false,
+): {
   reportPath: string
   verificationSha256: string
 } {
@@ -1131,6 +1134,14 @@ function seedPassingVerification(built: ReturnType<typeof setup>): {
   mkdirSync(dir, { recursive: true })
   const logPath = join(dir, 'verification-1-smoke.log')
   writeFileSync(logPath, OUTPUT, 'utf8')
+  const negative = {
+    label: 'reject',
+    argv: ['node', 'check.cjs', 'invalid'],
+    expectFailure: true,
+    expectedOutput: 'INVALID_ORDER',
+  }
+  const negativeLog = join(dir, 'reject.log')
+  if (withControl) writeFileSync(negativeLog, negative.expectedOutput)
   const reportPath = join(dir, 'verification.json')
   const reportJson = `${JSON.stringify(
     {
@@ -1142,6 +1153,19 @@ function seedPassingVerification(built: ReturnType<typeof setup>): {
       workspaceSha256: 'tree',
       verdict: 'pass',
       summary: '候选通过独立测试',
+      verificationPlan: withControl
+        ? {
+            scenarios: [
+              {
+                scenario: SCENARIO,
+                method: 'run',
+                acceptanceCriterion: CRITERION,
+                required: true,
+                checks: [{ label: LABEL, argv: ['node', '-e', '0'] }, negative],
+              },
+            ],
+          }
+        : undefined,
       blocking: [],
       scenarios: [{ scenario: SCENARIO, status: 'pass', evidence: OUTPUT, commands: [LABEL] }],
       commands: [
@@ -1155,6 +1179,17 @@ function seedPassingVerification(built: ReturnType<typeof setup>): {
           logSha256: sha256OfText(OUTPUT),
           durationMs: 1,
         },
+        ...(withControl
+          ? [
+              {
+                label: negative.label,
+                argv: negative.argv,
+                exitCode: 1,
+                logPath: negativeLog,
+                logSha256: sha256OfText(negative.expectedOutput),
+              },
+            ]
+          : []),
       ],
     },
     null,
@@ -1281,6 +1316,31 @@ describe('executeBusinessReview', () => {
       state: 'failed',
       detail: `需求 ${REQ_ID} 尚无分析结论；不能做业务终审`,
     })
+  })
+})
+
+describe('recovered business review', () => {
+  it.each([true, false])('requires the recovered negative control, cited=%s', async (cited) => {
+    const commands = cited ? [LABEL, 'reject'] : [LABEL]
+    const built = setup({
+      business: (request) =>
+        agentResult(
+          request,
+          JSON.stringify({
+            verdict: 'pass',
+            summary: '业务终审通过',
+            findings: [],
+            blocking: [],
+            scenarios: [{ scenario: SCENARIO, status: 'pass', evidence: OUTPUT, commands }],
+            acceptance: [{ criterion: CRITERION, status: 'pass', evidence: OUTPUT, commands }],
+          }),
+        ),
+    })
+    seedPassingVerification(built, true)
+    const outcome = await built.pipeline.executeBusinessReview(REQ_ID, signal)
+    expect(outcome.state).toBe(cited ? 'done' : 'failed')
+    if (!cited) expect(outcome.detail).toContain('没有引用错误对照命令')
+    expect(repo.businessReview(REQ_ID, 1)?.verdict).toBe(cited ? 'pass' : 'block')
   })
 
   it('passes the business review and reuses it on the next attempt', async () => {

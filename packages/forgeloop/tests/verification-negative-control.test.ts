@@ -128,3 +128,20 @@ describe('negative control judgement', () => {
     }
   })
 })
+
+it.each([
+  ['empty', '', ''],
+  ['undeclared', '', 'UNRELATED_FAILURE'],
+  ['only whitespace', '   ', 'does not matter'],
+  ['missing output', 'INVALID_DOCUMENT', ''],
+])(
+  'does not count a non-zero exit without the planned failure evidence (%s)',
+  (_, expected, output) => {
+    const result = judge(
+      [positive('pos'), negative('neg', expected)],
+      [run({ label: 'pos' }), run({ label: 'neg', output, exitCode: 1 })],
+    )
+    expect(result.verdict).toBe('failed')
+    expect(result.failures.join(' ')).toContain('neg')
+  },
+)

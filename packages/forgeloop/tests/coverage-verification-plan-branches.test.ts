@@ -341,7 +341,9 @@ describe('verification execution preparation', () => {
 describe('verification judging branches', () => {
   const negativePlan = (): VerificationPlan => ({
     scenarios: [
-      scenarioOf([check({ label: 'negative', expectedOutput: '', expectFailure: true })]),
+      scenarioOf([
+        check({ label: 'negative', expectedOutput: 'invalid input', expectFailure: true }),
+      ]),
     ],
   })
 
@@ -353,7 +355,7 @@ describe('verification judging branches', () => {
     timedOut: false,
     aborted: false,
     durationMs: 1,
-    output: '',
+    output: 'invalid input',
   })
 
   it('requires error controls to fail with a real non-zero exit code', () => {

@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       evidence:
-        description: Archive raw self-delivery transcripts (contains model output; diagnostic runs only)
+        description: Archive raw self-delivery transcripts (private repositories only)
         type: boolean
         default: false
       real_host:
@@ -130,7 +130,10 @@ jobs:
         if: always()
         with:
           name: docker-release-verification-attempt-${{ github.run_attempt }}
-          path: reports/docker-verification/
+          path: |
+            reports/docker-verification/*/container.json
+            reports/docker-verification/*/scenario.json
+            reports/docker-verification/*/verification-usage.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -150,8 +153,14 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           SELF: ${{ inputs.real_self }}
           HOST: ${{ inputs.real_host }}
+          RAW_EVIDENCE: ${{ inputs.evidence }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
           set -eu
+          if [[ "$RAW_EVIDENCE" == true && "$PRIVATE_REPO" != true ]]; then
+            echo "::error::Raw transcripts require a private repository."
+            exit 1
+          fi
           if [[ "$ENABLED" != true || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ||
                 "$SELF" != true || "$HOST" != false || "$GITHUB_RUN_ATTEMPT" != 1 ||
                 ! "$FORGELOOP_VERIFY_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
@@ -178,7 +187,7 @@ jobs:
           FORGELOOP_TEST_MODEL_KEY_ENV: OPENCODE_GO_API_KEY
           FORGELOOP_REAL_SELF_AGENT_PROVIDER: opencode-go
           FORGELOOP_REAL_SELF_AGENT_MODEL: deepseek-v4.1-flash
-          FORGELOOP_REAL_SELF_EVIDENCE: ${{ inputs.evidence && '1' || '0' }}
+          FORGELOOP_REAL_SELF_EVIDENCE: ${{ inputs.evidence && github.event.repository.private && '1' || '0' }}
         run: |
           set -eu
           : "${OPENCODE_GO_API_KEY:?Missing FORGELOOP_TEST_OPENCODE_GO_API_KEY}"
@@ -207,6 +216,19 @@ jobs:
         if: always()
         with:
           name: fl-001-self-delivery-attempt-${{ github.run_attempt }}
-          path: reports/docker-verification/
+          path: |
+            reports/docker-verification/*/container.json
+            reports/docker-verification/*/scenario.json
+            reports/docker-verification/*/verification-usage.json
+            reports/docker-verification/*/real-self-e2e.json
+            reports/docker-verification/*/real-self-stages.jsonl
           if-no-files-found: error
           retention-days: 14
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always() && inputs.evidence && github.event.repository.private
+        with:
+          name: fl-001-private-diagnostics-attempt-${{ github.run_attempt }}
+          path: reports/docker-verification/*/real-self-evidence/
+          if-no-files-found: warn
+          retention-days: 1

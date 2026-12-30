@@ -809,6 +809,12 @@ export function verificationPlanBudgetIssues(plan: VerificationPlan): string[] {
   ]
 }
 
+export function negativeChecks(plan: VerificationPlan): VerificationCheckPlan[] {
+  return plan.scenarios
+    .flatMap((scenario) => scenario.checks ?? [])
+    .filter((check) => check.expectFailure)
+}
+
 export function validateRequirementVerificationPlan(
   analysis: {
     readonly scenarios: readonly string[]
@@ -846,6 +852,10 @@ export function validateRequirementVerificationPlan(
   if (plan.scenarios.some((scenario) => (scenario.checks ?? []).length > 0)) {
     issues.push(...validateExceptionMarkers(analysis.exceptions ?? [], plan))
     issues.push(...verificationControlReadinessIssues(plan))
+  }
+  for (const check of negativeChecks(plan)) {
+    if (!check.expectedOutput.trim())
+      issues.push(`错误对照 ${check.label} 必须用 expected_output 声明目标业务错误输出`)
   }
   issues.push(...verificationPlanBudgetIssues(plan))
   issues.push(...verificationArgFilterIssues(plan))
@@ -1250,7 +1260,7 @@ function failureOutput(output: string): string {
   return `；输出：${tail}`
 }
 
-function judgeCheck(check: VerificationCheckPlan, run: JudgedRun): string | null {
+export function judgeCheck(check: VerificationCheckPlan, run: JudgedRun): string | null {
   if (run.aborted) return `测试命令被中止：${check.label}${failureOutput(run.output)}`
   if (run.timedOut) return `测试命令超时：${check.label}${failureOutput(run.output)}`
   if (check.expectFailure) {
@@ -1262,6 +1272,7 @@ function judgeCheck(check: VerificationCheckPlan, run: JudgedRun): string | null
     if (UNRELATED_FAILURES.some((pattern) => pattern.test(run.output))) {
       return `错误对照的失败不是目标业务断言：${check.label}`
     }
+    if (!check.expectedOutput.trim()) return `错误对照缺少预先声明的业务错误输出：${check.label}`
     return null
   }
   if (run.exitCode !== 0) {

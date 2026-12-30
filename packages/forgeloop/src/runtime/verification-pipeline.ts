@@ -1200,8 +1200,8 @@ export class VerificationPipeline {
         label: fact.label,
         output: fact.logTail,
         exitCode: fact.exitCode,
+        expectFailure: fact.expectFailure === true,
       })),
-      requireControls: false,
     })
     const verdict: 'pass' | 'block' =
       review.verdict === 'pass' && issues.length === 0 ? 'pass' : 'block'

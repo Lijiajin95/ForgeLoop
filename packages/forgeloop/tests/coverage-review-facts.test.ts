@@ -150,3 +150,83 @@ it('skips nested array fragments and retains the following command evidence', ()
     facts: [{ label: 'valid', argv: [], logTail: 'original evidence', exitCode: 0 }],
   })
 })
+
+describe('negative control recovery', () => {
+  function saved(
+    output: string,
+    fields: Record<string, unknown> = {},
+    expectedOutput = 'INVALID_ORDER',
+  ) {
+    const log = 'command: check --expected INVALID_ORDER\n--- output ---\n' + output
+    const logPath = write('control.log', log)
+    const label = 'reject'
+    const argv = ['node', 'verification/check.cjs', 'invalid']
+    const check = { label, argv, expectedOutput, expectFailure: true }
+    return write(
+      'report.json',
+      JSON.stringify({
+        verificationPlan: {
+          scenarios: [
+            {
+              scenario: 'reject invalid order',
+              method: 'run',
+              acceptanceCriterion: 'reject',
+              required: true,
+              checks: [check],
+            },
+          ],
+        },
+        commands: [
+          {
+            label,
+            argv,
+            exitCode: 1,
+            timedOut: false,
+            aborted: false,
+            logPath,
+            logSha256: sha256OfText(log),
+            ...fields,
+          },
+        ],
+      }),
+    )
+  }
+  it('restores a failing label from the archived plan and reads only the command output', () => {
+    const result = reviewFacts(saved('INVALID_ORDER'))
+    expect(result).toMatchObject({
+      ok: true,
+      facts: [{ label: 'reject', expectFailure: true, logTail: 'INVALID_ORDER' }],
+    })
+  })
+  it.each(['', 'unrelated', 'SyntaxError: INVALID_ORDER'])(
+    'rejects control evidence that cannot be verified: %s',
+    (output) => {
+      expect(reviewFacts(saved(output)).ok).toBe(false)
+    },
+  )
+  it.each([
+    { exitCode: 0 },
+    { exitCode: null },
+    { timedOut: true },
+    { aborted: true },
+    { argv: ['node', '-e', 'process.exit(1)'] },
+    { logSha256: undefined },
+    { logPath: undefined },
+  ])('rejects incomplete or unsuccessful control %j', (fields) => {
+    expect(reviewFacts(saved('INVALID_ORDER', fields)).ok).toBe(false)
+  })
+  it('blocks a legacy negative lacking a declared error marker', () => {
+    expect(reviewFacts(saved('INVALID_ORDER', {}, '')).ok).toBe(false)
+  })
+})
+
+it('does not trust a negative flag without a plan', () => {
+  const logPath = write('negative.log', 'bad input')
+  const file = write(
+    'orphan.json',
+    JSON.stringify({
+      commands: [{ label: 'bad', argv: [], expectFailure: true, logPath, exitCode: 1 }],
+    }),
+  )
+  expect(reviewFacts(file)).toMatchObject({ ok: false, detail: '错误对照 bad 缺少验证计划' })
+})
