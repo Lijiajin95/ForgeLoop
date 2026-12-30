@@ -2,9 +2,29 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from '
 import { join } from 'node:path'
 import { parseJsonRecord, recordOf } from './support/runtime.ts'
 
-type Phase = 'analysis' | 'development' | 'plan' | 'preparation' | 'execution' | 'review' | 'other'
+type Phase =
+  | 'analysis'
+  | 'development'
+  | 'plan'
+  | 'preparation'
+  | 'execution'
+  | 'review'
+  | 'other'
+  | 'unattributed'
 type Tokens = { totalTokens: number; outputTokens: number | null; cacheReadTokens: number | null }
-type Reply = Tokens & { id: string; phase: Phase; end: number }
+type Reply = Tokens & { id: string; phase: Phase; end: number; turn?: number; predecessor?: string }
+const verificationPhases = new Set<Phase>([
+  'plan',
+  'preparation',
+  'execution',
+  'review',
+  'unattributed',
+])
+
+function turnNumber(event: Record<string, unknown>): number | undefined {
+  const value = recordOf(event['data'])['turn']
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
 
 function phaseOf(name: string): Phase {
   if (name.startsWith('verify-plan')) return 'plan'
@@ -38,7 +58,16 @@ function replyOf(event: Record<string, unknown>, phase: Phase): Reply {
   const cache =
     cacheReadTokens ??
     (outputTokens !== null && usage['inputTokens'] === totalTokens - outputTokens ? 0 : null)
-  return { id, phase, end: 0, totalTokens, outputTokens, cacheReadTokens: cache }
+  const turn = turnNumber(event)
+  return {
+    id,
+    phase,
+    end: 0,
+    totalTokens,
+    outputTokens,
+    cacheReadTokens: cache,
+    ...(turn === undefined ? {} : { turn }),
+  }
 }
 
 function sum(replies: Reply[]) {
@@ -70,17 +99,49 @@ class Observations {
   add(text: string, phase: Phase): void {
     const snapshot: Reply[] = []
     let end = 0
+    let finalTurn: number | undefined
+    let sessionId: string | undefined
     for (const line of text.split(/\r?\n/u)) {
       if (!line.trim()) continue
       try {
         const event = parseJsonRecord(line)
         if (typeof event['time'] === 'number') end = Math.max(end, count(event['time']))
+        if (
+          event['type'] === 'turn/start' ||
+          event['type'] === 'turn/end' ||
+          event['type'] === 'assistant/message'
+        )
+          finalTurn = turnNumber(event) ?? finalTurn
         if (event['type'] === 'assistant/message') snapshot.push(replyOf(event, phase))
+        if (event['type'] === 'session' && typeof event['sessionId'] === 'string')
+          sessionId = event['sessionId']
+        if (
+          event['type'] === 'status' &&
+          event['phase'] === 'step_end' &&
+          sessionId !== undefined
+        ) {
+          const id = JSON.stringify([sessionId, count(event['turn']), count(event['step'])])
+          snapshot.push(replyOf({ data: { message: { id }, usage: event['usage'] } }, phase))
+        }
       } catch {
         this.invalid++
       }
     }
-    for (const reply of snapshot) this.observe({ ...reply, end })
+    this.recordSnapshot(snapshot, end, finalTurn)
+  }
+
+  private recordSnapshot(snapshot: Reply[], end: number, finalTurn: number | undefined) {
+    const last = snapshot.at(-1)
+    const prior = snapshot.at(-2)
+    for (const reply of snapshot) {
+      if (verificationPhases.has(reply.phase)) {
+        if (finalTurn !== undefined) {
+          if (reply.turn !== finalTurn) reply.phase = 'unattributed'
+        } else if (reply !== last) reply.phase = 'unattributed'
+        else if (prior) reply.predecessor = prior.id
+      }
+      this.observe({ ...reply, end })
+    }
   }
 
   private observe(reply: Reply) {
@@ -99,7 +160,11 @@ class Observations {
         return
       }
       this.duplicates++
-      if (seen.end <= reply.end) return
+      if (
+        reply.phase === 'unattributed' ||
+        (seen.phase !== 'unattributed' && seen.end <= reply.end)
+      )
+        return
     }
     this.replies.set(id, reply)
   }
@@ -153,16 +218,25 @@ export function summarizeUsage(roots: readonly string[], direct?: string) {
   }
   if (direct !== undefined && direct !== '') observed.add(direct, 'other')
   const replies = [...observed.replies.values()]
+  for (const reply of replies.slice().sort((a, b) => a.end - b.end)) {
+    if (reply.predecessor === undefined) continue
+    const prior = observed.replies.get(reply.predecessor)
+    if (!prior || prior.end >= reply.end || prior.phase === 'unattributed')
+      reply.phase = 'unattributed'
+  }
   const stage = (phase: Phase) => sum(replies.filter((reply) => reply.phase === phase))
   return {
     status: !replies.length ? 'unknown' : observed.invalid ? 'partial' : 'observed',
+    stageStatus: replies.every((r) => r.phase === 'unattributed')
+      ? 'unknown'
+      : replies.some((r) => r.phase === 'unattributed') || observed.invalid
+        ? 'partial'
+        : 'observed',
     transcriptFiles: observed.files,
     invalid: observed.invalid,
     duplicates: observed.duplicates,
     total: sum(replies),
-    verification: sum(
-      replies.filter((r) => ['plan', 'preparation', 'execution', 'review'].includes(r.phase)),
-    ),
+    verification: sum(replies.filter((r) => verificationPhases.has(r.phase))),
     byStage: {
       analysis: stage('analysis'),
       development: stage('development'),
@@ -170,6 +244,7 @@ export function summarizeUsage(roots: readonly string[], direct?: string) {
       preparation: stage('preparation'),
       execution: stage('execution'),
       review: stage('review'),
+      unattributed: stage('unattributed'),
       other: stage('other'),
     },
   }

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+import { assertStatusTurn } from './verification-assertions.ts'
 import { writeUsage } from './verification-usage.ts'
 import { requireVerificationContainer, verificationCandidate } from './verification-container.ts'
 
@@ -59,9 +60,7 @@ try {
     '--json',
     'Call the forgeloop_status tool with empty arguments, then answer with the tool ok flag.',
   ])
-  if (!output.includes('"tool":"forgeloop_status"') || !output.includes('"kind":"completed"')) {
-    throw new Error('真实模型未完成 forgeloop_status 工具回合')
-  }
+  const turn = assertStatusTurn(output)
   const dbPath = join(records, 'projects', 'verify-plugin', 'records.sqlite')
   if (!existsSync(dbPath)) throw new Error('没有核对到本轮隔离记录库')
   const reports = join(root, 'reports')
@@ -69,7 +68,7 @@ try {
   writeFileSync(
     join(reports, 'verify-plugin.json'),
     JSON.stringify(
-      { candidateSha256: candidate.sha256, profile, dbPath, tool: 'forgeloop_status' },
+      { candidateSha256: candidate.sha256, profile, dbPath, tool: 'forgeloop_status', ...turn },
       null,
       2,
     ) + '\n',

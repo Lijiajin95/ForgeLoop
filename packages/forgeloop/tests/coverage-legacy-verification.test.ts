@@ -1060,6 +1060,7 @@ describe('legacy verification attempt boundaries', () => {
     snapshot = { runs: [], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
     const first = requireValue((await verify()).verification)
     rmSync(join(dirname(first.reportPath), 'verification-plan.json'))
+    writeFileSync(join(dirname(first.reportPath), 'verification-prep-material.jsonl'), '{}\n')
     const next = await verify()
     expect(next.verification?.attemptNumber).toBe(2)
     expect(next.detail).toContain('验证计划缺少命令执行记录')

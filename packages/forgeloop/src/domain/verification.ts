@@ -914,11 +914,39 @@ const SUITE_OPTIONS = new Set([
   '--config',
   '-c',
   '--maxWorkers',
+  '--max-workers',
   '--pool',
   '--root',
   '--mode',
+  '--testTimeout',
+  '--test-timeout',
+  '--hookTimeout',
+  '--hook-timeout',
+  '--bail',
+  '--exclude',
+  '--environment',
+  '--retry',
+  '--project',
+  '--dir',
+  '--outputFile',
+  '--output-file',
+])
+const SUITE_SWITCHES = new Set([
+  '--run',
+  '--silent',
+  '--coverage',
+  '--passWithNoTests',
+  '--no-file-parallelism',
+  '--watch',
+  '--no-watch',
+  '--isolate',
+  '--no-isolate',
 ])
 const INFORMATION_FLAGS = new Set(['--version', '-v', '--help', '-h'])
+
+function hasNameFilter(value: string): boolean {
+  return !['', '.*', '^.*$', '^', '$'].includes(value.trim()) && !value.startsWith('-')
+}
 
 function suiteArguments(argv: readonly string[]): readonly string[] | null {
   const executable = runnerName(argv)
@@ -938,21 +966,25 @@ function suiteArguments(argv: readonly string[]): readonly string[] | null {
 function isUnfilteredSuite(argv: readonly string[]): boolean {
   const args = suiteArguments(argv)
   if (!args) return false
-  let optionValue = false
-  for (const arg of args) {
-    if (optionValue) {
-      optionValue = false
-      continue
-    }
+  let targeted = false
+  const rest = args.values()
+  for (const arg of rest) {
     if (arg === '--') break
-    if (INFORMATION_FLAGS.has(arg) || /^(?:-t|--testNamePattern)=.+/u.test(arg)) return false
-    if (arg.startsWith('-')) {
-      optionValue = SUITE_OPTIONS.has(arg)
-      continue
+    if (INFORMATION_FLAGS.has(arg)) return false
+    if (/^(?:-t|--testNamePattern|--test-name-pattern)(?:=|$)/u.test(arg)) {
+      const pattern = arg.includes('=')
+        ? arg.slice(arg.indexOf('=') + 1)
+        : (rest.next().value ?? '')
+      if (hasNameFilter(pattern)) targeted = true
+    } else if (SUITE_OPTIONS.has(arg)) {
+      rest.next()
+    } else if (arg.startsWith('-')) {
+      if (!arg.includes('=') && !SUITE_SWITCHES.has(arg)) return true
+    } else if (!/^(?:run|true|false|\d+|(?:\.\/?)?(?:tests?\/?)?)$/u.test(arg)) {
+      targeted = true
     }
-    if (arg !== 'run' && !/^(?:\.\/?)?(?:tests?\/?)?$/u.test(arg)) return false
   }
-  return true
+  return !targeted
 }
 
 export function verificationArgFilterIssues(plan: VerificationPlan): string[] {

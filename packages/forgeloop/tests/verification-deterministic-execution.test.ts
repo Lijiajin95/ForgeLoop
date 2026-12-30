@@ -241,13 +241,14 @@ it('honors cancellation reported by the process host without a caller signal', a
   expect(controls?.issues).toContain('独立测试命令被停止')
 })
 
-it('blocks a stored broad plan before any subprocess starts', async () => {
+it.each([
+  'pnpm --filter forgeloop-dsh run test',
+  'vitest run --testTimeout 5000',
+  'vitest run --bail 1',
+])('blocks a stored broad plan before any subprocess starts: %s', async (line) => {
   const launched: string[] = []
   const { execute, snapshot } = setup(
-    [
-      command('first', 'console.log(1)'),
-      { ...command('run89', ''), argv: ['pnpm', '--filter', 'forgeloop-dsh', 'run', 'test'] },
-    ],
+    [command('first', 'console.log(1)'), { ...command('run89', ''), argv: line.split(' ') }],
     (request) => {
       launched.push(request.logPath)
       return Promise.reject(new Error('unexpected launch'))

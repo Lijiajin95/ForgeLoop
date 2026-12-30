@@ -1749,7 +1749,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
             ),
           }),
           timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-          transcriptPath: join(dir, 'verification-execution.jsonl'),
+          transcriptPath: join(dir, 'verification-prep-material.jsonl'),
           signal: request.signal,
         })
         agentNote = agentNoteOf(run.text)

@@ -82,3 +82,89 @@ it('does not follow links to other runs or expose prompt text in the public rece
   expect(report).not.toContain('secret')
   expect(report).not.toContain('sensitive')
 })
+
+function turn(id: string, n: number, tokens: number) {
+  return JSON.stringify({
+    type: 'assistant/message',
+    time: n,
+    data: { turn: n, message: { id }, usage: { totalTokens: tokens } },
+  })
+}
+it('keeps the total and assigns only the final turn to review when earlier snapshots are missing', () => {
+  save(
+    'verifications/r/v1/a/attempt-1/business-review.jsonl',
+    turn('a', 1, 40),
+    turn('b', 2, 60),
+    turn('c', 3, 90),
+  )
+  expect(summarizeUsage([root])).toMatchObject({
+    status: 'observed',
+    stageStatus: 'partial',
+    total: { totalTokens: 190 },
+    verification: { totalTokens: 190 },
+    byStage: { review: { totalTokens: 90 }, unattributed: { totalTokens: 100 } },
+  })
+})
+it('leaves an isolated cumulative legacy snapshot without turn boundaries unattributed', () => {
+  save(
+    'verifications/r/v1/a/attempt-1/business-review.jsonl',
+    message('a', 1, 40),
+    message('b', 2, 60),
+    message('c', 3, 90),
+  )
+  expect(summarizeUsage([root])).toMatchObject({
+    status: 'observed',
+    stageStatus: 'unknown',
+    total: { totalTokens: 190 },
+    verification: { totalTokens: 190 },
+    byStage: { review: null, unattributed: { totalTokens: 190 } },
+  })
+})
+it('does not charge earlier replies to a failed final turn without a reply', () => {
+  save(
+    'verifications/r/v1/a/attempt-1/business-review.jsonl',
+    turn('a', 1, 40),
+    JSON.stringify({ type: 'turn/start', data: { turn: 2 } }),
+  )
+  expect(summarizeUsage([root]).byStage).toMatchObject({
+    review: null,
+    unattributed: { totalTokens: 40 },
+  })
+})
+it('preserves every reply in the same preparation turn and ignores repetitions in review', () => {
+  const first = turn('a', 1, 40)
+  const second = turn('b', 1, 60)
+  save('verifications/r/v1/a/attempt-1/verification-prep-material.jsonl', first, second)
+  save('verifications/r/v1/a/attempt-1/business-review.jsonl', first, second, turn('c', 2, 90))
+  expect(summarizeUsage([root])).toMatchObject({
+    stageStatus: 'observed',
+    total: { totalTokens: 190 },
+    byStage: {
+      preparation: { totalTokens: 100 },
+      execution: null,
+      review: { totalTokens: 90 },
+      unattributed: null,
+    },
+  })
+})
+it('collects headless step totals and discloses missing usage', () => {
+  const stream = [
+    { type: 'session', sessionId: 's1' },
+    {
+      type: 'status',
+      phase: 'step_end',
+      turn: 1,
+      step: 1,
+      usage: { totalTokens: 100, outputTokens: 5 },
+    },
+    { type: 'status', phase: 'step_end', turn: 1, step: 2 },
+    { type: 'final', sessionId: 's1', reason: { kind: 'completed' } },
+  ]
+    .map((x) => JSON.stringify(x))
+    .join('\n')
+  expect(summarizeUsage([root], stream)).toMatchObject({
+    status: 'partial',
+    total: { totalTokens: 100 },
+    invalid: 1,
+  })
+})
