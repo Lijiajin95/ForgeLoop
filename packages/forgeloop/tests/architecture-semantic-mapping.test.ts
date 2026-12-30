@@ -123,7 +123,7 @@ function checkoutAnalysis() {
 
 describe('semantic mapping: confirmed formal mappings', () => {
   it('exposes a versioned algorithm name', () => {
-    expect(SEMANTIC_MAPPING_ALGORITHM_VERSION).toBe('semantic-mapping-v1')
+    expect(SEMANTIC_MAPPING_ALGORITHM_VERSION).toBe('semantic-mapping-v2')
   })
 
   it('parses fenced semantic mapping blocks and reports malformed blocks', () => {
@@ -190,6 +190,8 @@ describe('semantic mapping: confirmed formal mappings', () => {
     expect(analysis.formal.capabilities).toEqual([
       {
         capabilityId: 'cap.audit',
+        ruleIds: ['rule.audit'],
+        comparableFileCount: 1,
         componentCount: 0,
         productionFileCount: 1,
         ruleCount: 1,
@@ -197,6 +199,8 @@ describe('semantic mapping: confirmed formal mappings', () => {
       },
       {
         capabilityId: 'cap.checkout',
+        ruleIds: ['rule.receipt', 'rule.tax'],
+        comparableFileCount: 3,
         componentCount: 1,
         productionFileCount: 3,
         ruleCount: 2,

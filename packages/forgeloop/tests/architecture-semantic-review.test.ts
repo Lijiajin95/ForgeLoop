@@ -322,3 +322,57 @@ it('rejects a forged rule designation for a non-rule version without creating a 
   expect(read().confirmed).toBe(0)
   expect(read(request).confirmed).toBe(1)
 })
+
+it('requires a separate decision for a capability to own an implemented rule and supports revising effective mappings', () => {
+  const { request } = prepare()
+  const implementation = { ...request, ruleImplementation: true }
+  expect(() => read({ ...request, ruleAttribution: true })).toThrow(/归属/)
+  expect(() => read({ ...implementation, ruleAttribution: 'true' })).toThrow(/归属/)
+  read(implementation)
+  const prior = sample(reviewAt)
+  expect(prior.formal.capabilities[0]).toMatchObject({ ruleCount: 0, cohesion: null })
+  const next = 'b'.repeat(40)
+  const inputs = [...commits, { sha: next, files: [revised] }]
+  repo.architectureP1.replaceSemanticMapping(project, next, prior.algorithmVersion, prior)
+  const entry = read({ commit: next }).candidates[0]
+  expect(entry).toMatchObject({
+    action: 'confirm',
+    target: revised,
+    revision: 1,
+    ruleAttribution: false,
+  })
+  if (!entry) throw Error('missing implementation')
+  const change = {
+    ...implementation,
+    ruleAttribution: true,
+    commit: next,
+    revision: 1,
+    digest: entry.digest,
+  }
+  expect(read(change).candidates[0]).toMatchObject({ ruleAttribution: true, revision: 2 })
+  expect(sample(reviewAt).formal.capabilities[0]?.cohesion).toBeNull()
+  const formal = sample(reviewAt, inputs).formal
+  expect(formal.capabilities[0]).toMatchObject({
+    capabilityId: 'delivery',
+    ruleIds: ['rules.entry'],
+    comparableFileCount: 1,
+    cohesion: 1,
+  })
+  expect(sample(reviewAt, inputs, [file]).counts.formal).toBe(0)
+  expect(() => read(change)).toThrow(/变化/)
+  read({ ...change, revision: 2, ruleAttribution: undefined })
+  expect(sample(reviewAt, inputs).formal.capabilities[0]?.cohesion).toBeNull()
+})
+
+it('keeps original citations reviewable when old snapshots lack formal review proof', () => {
+  prepare()
+  const data = sample(cutoff)
+  for (const confirmedFormal of [null, [null, {}, { evidence: ['manual:review:999@' + commit] }]]) {
+    repo.architectureP1.replaceSemanticMapping(project, commit, data.algorithmVersion, {
+      ...data,
+      mappings: { ...data.mappings, confirmedFormal },
+    })
+    expect(read().candidates).toHaveLength(1)
+    expect(read().confirmed).toBe(0)
+  }
+})
