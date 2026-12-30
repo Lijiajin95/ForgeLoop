@@ -197,11 +197,15 @@ export class ForgeLoopRuntime {
       new SqliteRequirementQueueStore(this.repo.db),
       () => this.clock(),
     )
+    const runtime = { config: this.config, repo: this.repo, now: () => this.now() }
+    const openAgent = (request: AgentOpenRequest) => this.openAgent(request)
+    const recordRun = this.recordRun.bind(this)
+    const charge = (reqId: string, started: number) => this.charge(reqId, started)
+    const remainingFailureRounds = this.remainingFailureRounds.bind(this)
+    const requireAuthorizedPlan = this.requireAuthorizedPlan.bind(this)
     this.analysisQueue = new AnalysisQueue({
-      config: this.config,
-      repo: this.repo,
+      ...runtime,
       queue: this.requirementQueue,
-      now: () => this.now(),
       requestOperation: (input) => this.requestOperation(input),
       intakeQueuedRequirement: () => this.intakeQueuedRequirement(),
     })
@@ -230,10 +234,8 @@ export class ForgeLoopRuntime {
     })
     this.buildMaterials = new BuildMaterialValidator(this.config.projectPath)
     this.executionDev = new ExecutionDev({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
-      recordRun: this.recordRun.bind(this),
+      ...runtime,
+      recordRun,
       previousTaskFailure: (reqId, planVersion, taskId) =>
         this.previousTaskFailure(reqId, planVersion, taskId),
       formalTest: this.formalTest,
@@ -243,23 +245,19 @@ export class ForgeLoopRuntime {
       applyDiffFile,
     })
     this.legacyVerification = new LegacyVerification({
-      config: this.config,
-      repo: this.repo,
-      now: this.now.bind(this),
-      charge: this.charge.bind(this),
-      openAgent: async (request) => await this.openAgent(request),
+      ...runtime,
+      charge,
+      openAgent,
       checks: this.verificationChecks,
     })
     this.verificationPipeline = new VerificationPipeline({
-      config: this.config,
-      repo: this.repo,
-      now: this.now.bind(this),
-      charge: this.charge.bind(this),
+      ...runtime,
+      charge,
       runner: this.runner,
       formalTest: this.formalTest,
       ctx: this.ctx,
       candidateIdentity: this.candidateIdentity.bind(this),
-      requireAuthorizedPlan: this.requireAuthorizedPlan.bind(this),
+      requireAuthorizedPlan,
       applyDiffFile,
       openBlackBoxSession: this.legacyVerification.openVerification.bind(this.legacyVerification),
       verifyCandidateBlackBox: this.legacyVerification.verifyCandidate.bind(
@@ -267,36 +265,29 @@ export class ForgeLoopRuntime {
       ),
     })
     this.taskViews = new TaskViews({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
+      ...runtime,
       analysisProgress: this.analysisProgress.bind(this),
-      remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      remainingFailureRounds,
       retryEligibility: this.retryEligibility.bind(this),
       ops: this.ops,
     })
     this.sessionRouting = new SessionRouting({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
+      ...runtime,
       runner: this.runner,
-      openAgent: async (request) => await this.openAgent(request),
+      openAgent,
       executionDev: this.executionDev,
     })
     this.advancePipeline = new AdvancePipeline({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
+      ...runtime,
       issues: this.issues,
       executionDev: this.executionDev,
-      recordRun: this.recordRun.bind(this),
-      verificationPipeline: this.verificationPipeline,
+      recordRun,
       legacyVerification: this.legacyVerification,
       devSessions: this.sessionRouting.devSessions,
       orchestrator: this.sessionRouting.orchestrator,
       currentAdmission: this.currentAdmission.bind(this),
-      requireAuthorizedPlan: this.requireAuthorizedPlan.bind(this),
-      remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      requireAuthorizedPlan,
+      remainingFailureRounds,
       ciGate: createCiGate({
         ci: this.config.ci,
         readChecks: (repo, sha) => readGithubChecks(repo, sha, this.config.projectPath),
@@ -305,12 +296,8 @@ export class ForgeLoopRuntime {
       }),
     })
     this.executionPlan = new ExecutionPlan({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
-      charge: (reqId, started) => {
-        this.charge(reqId, started)
-      },
+      ...runtime,
+      charge,
       runner: this.runner,
       existingPackages: () => this.existingPackages(),
       reviewPlan: async (requirement, analysis, plan, signal) =>
@@ -318,9 +305,7 @@ export class ForgeLoopRuntime {
       admitRequirement: (reqId) => this.admitRequirement(reqId),
     })
     this.candidatePipeline = new CandidatePipeline({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
+      ...runtime,
       validateBuildMaterials: (input) => this.buildMaterials.validateBuildMaterials(input),
       currentAdmission: (reqId) => this.currentAdmission(reqId),
       candidateIdentity: (plan, artifacts) => this.candidateIdentity(plan, artifacts),
