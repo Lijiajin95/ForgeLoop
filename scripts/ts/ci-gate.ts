@@ -293,7 +293,7 @@ function detailOf(result: CommandResult): string {
   return `退出码 ${String(result.code)}`
 }
 
-function ghApi(path: string): unknown {
+export function ghApi(path: string): unknown {
   const result = runProcess('gh', ['api', path])
   if (!result.ok) throw new Error(`gh api ${path} 失败：${detailOf(result)}`)
   try {
@@ -304,7 +304,7 @@ function ghApi(path: string): unknown {
   }
 }
 
-function readOriginRepo(): string | null {
+export function readOriginRepo(): string | null {
   const result = runProcess('git', ['remote', 'get-url', 'origin'])
   return result.ok ? remoteRepo(result.stdout) : null
 }
@@ -327,16 +327,21 @@ function readGitHead(): string {
   return head
 }
 
-function readRemoteBranchSha(repo: string, branch: string): string {
-  const response = ghApi(`repos/${repo}/commits/${encodeURIComponent(branch)}`)
-  const sha = isRecord(response) ? response['sha'] : undefined
+export function readRemoteBranchSha(repo: string, branch: string): string {
+  const path = branch.split('/').map(encodeURIComponent).join('/')
+  const response = ghApi(`repos/${repo}/git/ref/heads/${path}`)
+  const object =
+    isRecord(response) && response['ref'] === 'refs/heads/' + branch
+      ? response['object']
+      : undefined
+  const sha = isRecord(object) && object['type'] === 'commit' ? object['sha'] : undefined
   if (typeof sha !== 'string' || !SHA_PATTERN.test(sha)) {
     throw new Error(`无法解析远端分支 ${branch} 的完整提交 SHA`)
   }
   return sha
 }
 
-function readRuns(
+export function readRuns(
   repo: string,
   sha: string,
   branch: string,
@@ -348,14 +353,24 @@ function readRuns(
     event,
     per_page: '100',
   })
-  return parseWorkflowRuns(ghApi(`repos/${repo}/actions/runs?${query.toString()}`))
+  const result = ghApi(`repos/${repo}/actions/runs?${query.toString()}`)
+  const runs = parseWorkflowRuns(result)
+  if (
+    !isRecord(result) ||
+    !Array.isArray(result['workflow_runs']) ||
+    result['workflow_runs'].length !== runs.length ||
+    runs.length === 100
+  ) {
+    throw new Error('工作流清单不完整，无法确认最新运行')
+  }
+  return runs
 }
 
-function readRun(repo: string, runId: number): WorkflowRun {
+export function readRun(repo: string, runId: number): WorkflowRun {
   return parseWorkflowRun(ghApi(`repos/${repo}/actions/runs/${String(runId)}`))
 }
 
-function readJobs(repo: string, runId: number, attempt: number): readonly CheckRun[] {
+export function readJobs(repo: string, runId: number, attempt: number): readonly CheckRun[] {
   return parseWorkflowJobs(
     ghApi(
       `repos/${repo}/actions/runs/${String(runId)}/attempts/${String(attempt)}/jobs?per_page=100`,
@@ -404,11 +419,9 @@ function resolveTarget(options: GateOptions, repo: string): WorkflowRunTarget {
     const workflow = normalizeWorkflowPath(options.workflow)
     const sha = options.sha !== null ? commitShaOf(options.sha) : run.headSha
     if (sha === null) throw new Error(`无法在本地解析提交 ${String(options.sha)}`)
-    if (options.branch !== null) {
-      const remote = readRemoteBranchSha(repo, branch)
-      if (remote !== sha) {
-        throw new Error(`分支 ${branch} 当前为 ${remote}，不是目标提交 ${sha}`)
-      }
+    const remote = readRemoteBranchSha(repo, branch)
+    if (remote !== sha) {
+      throw new Error(`分支 ${branch} 当前为 ${remote}，不是目标提交 ${sha}`)
     }
     const target: WorkflowRunTarget = { sha, branch, event, workflow }
     assertRunMatches(run, target)
@@ -603,6 +616,19 @@ function writeHuman(outcome: GateOutcome): void {
   )
 }
 
+function assertStillCurrent(repo: string, target: WorkflowRunTarget, outcome: GateOutcome): void {
+  const latest = selectWorkflowRun(readRuns(repo, target.sha, target.branch, target.event), target)
+  if (
+    !latest ||
+    latest.id !== outcome.run?.id ||
+    latest.runAttempt !== outcome.attempt ||
+    latest.status !== 'completed' ||
+    latest.conclusion !== 'success' ||
+    readRemoteBranchSha(repo, target.branch) !== target.sha
+  )
+    throw new Error('分支、最新运行或尝试发生变化，请重新核对门禁')
+}
+
 function poll(options: GateOptions, repo: string, target: WorkflowRunTarget): GateOutcome {
   const deadline = Date.now() + options.waitSeconds * 1000
   for (;;) {
@@ -642,6 +668,7 @@ function poll(options: GateOptions, repo: string, target: WorkflowRunTarget): Ga
       })
     }
     const expired = Date.now() >= deadline
+    if (outcome.state === 'pass') assertStillCurrent(repo, target, outcome)
     if (outcome.state !== 'pending' || expired) return outcome
     const remaining = Math.max(0, deadline - Date.now())
     sleep(Math.min(options.pollSeconds * 1000, remaining))
