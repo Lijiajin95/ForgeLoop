@@ -7,7 +7,40 @@ type TestsView = ReliabilityContract.ReliabilityTests
 type CoverageView = ReliabilityContract.ReliabilityCoverage
 type MutationView = ReliabilityContract.ReliabilityMutation
 
-function rateText(value: number | null): string {
+export function metricTable(
+  t: Translator,
+  className: string,
+  group: string,
+  rows: readonly (readonly [string, string | number])[],
+) {
+  return h(
+    'table',
+    { className: 'flb-rel-table ' + className },
+    h(
+      'tbody',
+      null,
+      rows.map(([key, value]) =>
+        h(
+          'tr',
+          { key },
+          h('th', { scope: 'row' }, t(`reliability.${group}.${key}`)),
+          h('td', null, String(value)),
+        ),
+      ),
+    ),
+  )
+}
+
+export function rateKpi(label: string, value: number | null, note: string) {
+  return h(ReliabilityKpi, {
+    label,
+    value: rateText(value),
+    note,
+    tone: value === null ? 'idle' : 'brand',
+  })
+}
+
+export function rateText(value: number | null): string {
   return value === null ? '—' : `${String(value)}%`
 }
 
@@ -195,22 +228,7 @@ function testsTable(t: Translator, tests: TestsView) {
     ],
     ['duration', reliabilityDuration(tests.durationMs)],
   ]
-  return h(
-    'table',
-    { className: 'flb-rel-table flb-test-execution-table' },
-    h(
-      'tbody',
-      null,
-      rows.map(([key, value]) =>
-        h(
-          'tr',
-          { key },
-          h('th', { scope: 'row' }, t(`reliability.sections.${key}`)),
-          h('td', null, value),
-        ),
-      ),
-    ),
-  )
+  return metricTable(t, 'flb-test-execution-table', 'sections', rows)
 }
 
 export function snapshotExecutionSection(props: {
@@ -397,22 +415,7 @@ export function snapshotMutationSection(props: {
           tone: 'brand',
         }),
       ),
-      h(
-        'table',
-        { className: 'flb-rel-table flb-test-mutation-table' },
-        h(
-          'tbody',
-          null,
-          details.map(([key, value]) =>
-            h(
-              'tr',
-              { key },
-              h('th', { scope: 'row' }, t(`reliability.sections.${key}`)),
-              h('td', null, value),
-            ),
-          ),
-        ),
-      ),
+      metricTable(t, 'flb-test-mutation-table', 'sections', details),
       reason === null ? null : h('p', { className: 'flb-rel-note' }, reason),
       h(
         'p',
@@ -483,18 +486,16 @@ export function snapshotDeliverySection(props: {
         note: `${t('reliability.sections.deliveryCommitted')} ${String(totals.committed)} · ${t('reliability.sections.deliveryBlocked')} ${String(totals.blocked)}`,
         tone: 'brand',
       }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.deliveryFirstAttempt'),
-        value: rateText(firstAttemptRate),
-        note: `${String(totals.firstAttemptPass)}/${String(totals.requirements)}`,
-        tone: firstAttemptRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.sections.deliveryFirstCandidate'),
-        value: rateText(firstCandidateRate),
-        note: `${String(totals.firstCandidateSuccess)}/${String(totals.requirements)}`,
-        tone: firstCandidateRate === null ? 'idle' : 'brand',
-      }),
+      rateKpi(
+        t('reliability.sections.deliveryFirstAttempt'),
+        firstAttemptRate,
+        `${String(totals.firstAttemptPass)}/${String(totals.requirements)}`,
+      ),
+      rateKpi(
+        t('reliability.sections.deliveryFirstCandidate'),
+        firstCandidateRate,
+        `${String(totals.firstCandidateSuccess)}/${String(totals.requirements)}`,
+      ),
     ),
     h(
       'table',
