@@ -31,6 +31,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { ForgeLoopRuntime } from '../../packages/forgeloop/lib/runtime/service.js'
 import { resolveConfig } from '../../packages/forgeloop/lib/config.js'
 
+import { writeUsage } from './verification-usage.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import {
   MAX_VERIFICATION_EVIDENCE_FILE_BYTES,
@@ -1294,6 +1295,7 @@ async function cleanupRun(input: {
 }): Promise<void> {
   if (input.residentHost !== undefined) await stopChild(input.residentHost)
   if (input.webChild !== undefined) await stopChild(input.webChild)
+  writeUsage(join(ROOT, 'reports'), [input.site.recordsRoot])
   exportVerificationEvidence(input.site.recordsRoot)
   exportRecordsDatabase(input.site.dbPath)
   if (process.env['FORGELOOP_REAL_MODEL_KEEP'] === '1') {

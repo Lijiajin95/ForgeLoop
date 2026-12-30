@@ -33,6 +33,7 @@ import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 
+import { writeUsage } from './verification-usage.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { asyncResult } from './support/runtime.ts'
@@ -1817,6 +1818,7 @@ function finalizeRun(request: FinalizeRunRequest): void {
       `${JSON.stringify(summary['evidenceArchive'], null, 2)}\n`,
     )
   }
+  writeUsage(reports, [paths.recordsRoot, join(paths.targetDir, 'records')])
   collectVerificationRounds(summary, paths.dbPath)
   const report = publicSelfReport(summary)
   if (summary['workspaceRefusal'] === true)

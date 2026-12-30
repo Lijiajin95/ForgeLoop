@@ -117,6 +117,15 @@ describe('verification evidence', () => {
       recordVerificationEvidence({
         report,
         target: 'real-self-e2e',
+        budget: {
+          batch: 'trial',
+          maxStarts: 2,
+          number: 1,
+          timeoutSeconds: 30,
+          elapsedMs: 1024,
+          status: 'failed',
+          startedAt: '2026-12-30T00:00:00Z',
+        },
         run: 'run-1',
         network: 'net-1',
         identity: null,
@@ -125,6 +134,11 @@ describe('verification evidence', () => {
         docker,
         usesModel: false,
         proxy: 'proxy-1',
+      })
+      expect(JSON.parse(readFileSync(join(report, 'container.json'), 'utf8'))).toMatchObject({
+        run: 'run-1',
+        exitCode: 1,
+        budget: { batch: 'trial', number: 1, status: 'failed', elapsedMs: 1024 },
       })
       expect(readFileSync(join(report, 'container.log'), 'utf8')).toBe('coordinator exited 1')
       expect(calls.some((args) => args[0] === 'cp')).toBe(true)

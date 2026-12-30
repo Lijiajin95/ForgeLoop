@@ -25,6 +25,7 @@ import { request, type APIRequestContext } from 'playwright-core'
 import { launch, terminate } from './platform.ts'
 import { createWorkspaceSession, ensureWorkspace, promptSession, readBoard } from './web-rpc.ts'
 
+import { writeUsage } from './verification-usage.ts'
 import { requireVerificationContainer, verificationCandidate } from './verification-container.ts'
 import { parseJsonRecord, recordOf } from './support/runtime.ts'
 
@@ -341,6 +342,7 @@ try {
 } finally {
   await context?.dispose()
   terminate(child)
+  writeUsage(join(ROOT, 'reports'), [RECORDS])
   rmSync(workspace, { recursive: true, force: true })
 }
 process.exitCode = exitCode

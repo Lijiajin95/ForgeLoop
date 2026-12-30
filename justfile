@@ -202,6 +202,10 @@ real-ops-e2e:
 real-self-e2e:
     {{ node }} scripts/ts/docker-verify.ts real-self-e2e
 
+[positional-arguments]
+verification-replay +archives: build-server
+    {{ node }} scripts/ts/verification-replay.ts "$@"
+
 # 本机 Web 浏览器只读凭据（参数或 WEB_URL）
 web-auth url=env_var_or_default("WEB_URL", env_var_or_default("DSH_WEB_URL", "")):
     @if [ -z {{ quote(url) }} ]; then echo "请设置 WEB_URL，例如 just web-auth http://192.168.3.13:3080" >&2; exit 1; fi

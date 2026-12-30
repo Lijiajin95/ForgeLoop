@@ -41,6 +41,7 @@ const PYTHON =
 
 import { attachCoordinatorTenant, type TenantHostPaths } from './real-self-tenant.ts'
 import { realOpsRuntimeConfig } from './deploy-fixture-config.ts'
+import { writeUsage } from './verification-usage.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import { seedCredentialsInto } from '../../packages/forgeloop/lib/runtime/credentials-seed.js'
 import { runCommand } from './support/run-command.ts'
@@ -1179,6 +1180,15 @@ async function main(): Promise<void> {
   const root =
     process.env['FORGELOOP_REAL_OPS_ROOT'] ?? mkdtempSync(join(tmpdir(), 'forgeloop-ops-'))
   const layout = makeLayout(root)
+  try {
+    await executeScenario(layout)
+  } finally {
+    writeUsage(join(ROOT, 'reports'), [layout.recordsRoot])
+  }
+}
+
+async function executeScenario(layout: Layout): Promise<void> {
+  const { root } = layout
   writeProjectFiles(layout)
   writeInstallScript(layout)
   writeConfig(layout)
