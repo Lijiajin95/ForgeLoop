@@ -56,6 +56,7 @@ import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
 import { observeSubmission, submitOutcome } from './real-self-submit.ts'
+import { runSelfModelPreflight } from './real-self-preflight.ts'
 import { recordStage, submissionPrompt } from './real-self-stages.ts'
 import { protectSelfChecks } from './real-self-scope.ts'
 import {
@@ -1843,6 +1844,16 @@ async function main(): Promise<void> {
     )
     return
   }
+  const availability = await runSelfModelPreflight(join(ROOT, 'reports'), process.env)
+  log(JSON.stringify(availability))
+  if (!availability.ok) {
+    process.exitCode = 1
+    return
+  }
+  await executeSelfRun()
+}
+
+async function executeSelfRun(): Promise<void> {
   const configuredRoot = process.env['FORGELOOP_REAL_SELF_ROOT']?.trim()
   const root =
     configuredRoot === undefined || configuredRoot === ''

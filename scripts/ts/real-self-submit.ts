@@ -79,7 +79,7 @@ export function safeDshCode(code: unknown): string | undefined {
   return typeof code === 'string' && DSH_CODES.has(code) ? code : undefined
 }
 
-export function httpSubmissionKind(status: number): SubmissionKind {
+export function httpSubmissionKind(status: number): Exclude<SubmissionKind, 'receipt'> {
   if (status >= 500) return 'upstream'
   if (status === 401 || status === 403) return 'authentication'
   if (status === 402) return 'payment_required'
