@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { copyFileSync, readFileSync } from 'node:fs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import ts from 'typescript'
 
@@ -29,25 +29,22 @@ const measurementSha256 = createHash('sha256')
   .update(readFileSync(new URL('./support/architecture-observed-source.ts', entry)))
   .digest('hex')
 
+const compiler = new URL(import.meta.resolve('typescript'))
+const compilerFile = './architecture-typescript.cjs'
+const outdir = 'lib/cli'
 await build({
   entryPoints: {
     'architecture-evaluator': fileURLToPath(entry),
     'architecture-compare': fileURLToPath(new URL('./architecture-compare.ts', entry)),
     'architecture-p1': fileURLToPath(new URL('./architecture-p1.ts', entry)),
   },
-  outdir: 'lib/cli',
+  outdir,
   bundle: true,
   format: 'esm',
   platform: 'node',
   target: 'node26',
-  banner: {
-    js: [
-      "import { createRequire as evaluatorCreateRequire } from 'node:module';",
-      'const require = evaluatorCreateRequire(import.meta.url);',
-      'const __filename = import.meta.filename;',
-      'const __dirname = import.meta.dirname;',
-    ].join('\n'),
-  },
+  alias: { typescript: compilerFile },
+  external: [compilerFile],
   define: {
     __forgeloopCheckerSha256: JSON.stringify(checkerSha256),
     __forgeloopMeasurementSha256: JSON.stringify(measurementSha256),
@@ -55,4 +52,8 @@ await build({
   legalComments: 'eof',
   logLevel: 'info',
 })
-await import(new URL('../lib/cli/architecture-evaluator.js', import.meta.url).href)
+copyFileSync(compiler, `${outdir}/${compilerFile}`)
+for (const file of ['LICENSE.txt', 'ThirdPartyNoticeText.txt']) {
+  copyFileSync(new URL('../' + file, compiler), `${outdir}/typescript-${file}`)
+}
+await import(pathToFileURL(`${outdir}/architecture-evaluator.js`).href)

@@ -8,7 +8,7 @@
     ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "rootDir": "src/client",
+    "rootDir": "src",
     "declaration": false,
     "sourceMap": false,
     "strict": true,
