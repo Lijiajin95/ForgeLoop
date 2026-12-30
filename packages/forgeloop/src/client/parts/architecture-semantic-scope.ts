@@ -116,3 +116,77 @@ export function semanticScopePanel(zh: boolean, value: unknown) {
     capabilities.map((item) => subject(item, zh, false)),
   )
 }
+
+export function cohesionPanel(zh: boolean, raw: unknown) {
+  const rows = items(raw)
+    .map(record)
+    .filter((row) => Array.isArray(row['ruleIds']))
+  if (!rows.length) return null
+  return h(
+    'section',
+    { 'data-capability-cohesion': true },
+    h('h6', null, zh ? '能力与规则直接归属' : 'Direct rule attribution'),
+    h(
+      'p',
+      { className: 'flb-rel-note' },
+      zh
+        ? '按文件计算归属本能力的规则占比，再取平均。无规则证据的文件（如仅负责存储的文件）不计入均值。缺少归属的能力单独列示。'
+        : 'Average the share of rules belonging to this capability across files with rule evidence. Storage-only files without rules are excluded. Missing attribution is listed separately.',
+    ),
+
+    h(
+      'div',
+      { className: 'flb-rel-table-wrap' },
+      h(
+        'table',
+        { className: 'flb-rel-table' },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            ...(zh
+              ? ['业务能力', '直接归属规则', '可比较文件 / 生产文件', '语义内聚度']
+              : [
+                  'Capability',
+                  'Attributed rules',
+                  'Comparable / production files',
+                  'Semantic cohesion',
+                ]
+            ).map((label) => h('th', { key: label, scope: 'col' }, label)),
+          ),
+        ),
+        h(
+          'tbody',
+          null,
+          rows.map((row) => cohesionRow(zh, row)),
+        ),
+      ),
+    ),
+  )
+}
+
+function cohesionRow(zh: boolean, row: Record<string, unknown>) {
+  const rules = names(row['ruleIds'])
+  const id = String(row['capabilityId'])
+  const value = row['cohesion']
+  const reading =
+    rules.length === 0
+      ? zh
+        ? '缺少直接归属'
+        : 'No direct rule attribution'
+      : typeof value !== 'number'
+        ? zh
+          ? '缺少可比较文件'
+          : 'No comparable files'
+        : (value * 100).toFixed(2) + '%'
+  return h(
+    'tr',
+    { key: id },
+    h('th', { scope: 'row' }, id),
+    h('td', null, rules.join(' · ') || '—'),
+    h('td', null, count(row['comparableFileCount']) + ' / ' + count(row['productionFileCount'])),
+    h('td', null, reading),
+  )
+}

@@ -10,6 +10,7 @@ export interface ReviewKey {
 
 export interface SemanticReview extends ReviewKey {
   readonly ruleImplementation?: true
+  readonly ruleAttribution?: true
   readonly revision: number
   readonly commit: string
   readonly action: string
@@ -37,7 +38,7 @@ export function reviewHistory(db: DatabaseSync, project: string, cutoff: string)
     .prepare(
       `SELECT * FROM architecture_semantic_reviews WHERE project=? AND julianday(reviewed_at)<=julianday(?)
    AND actor GLOB 'web-session:?*' AND (source='architecture-mapping-review'
-      OR (source='architecture-rule-review' AND action='confirm' AND EXISTS (
+      OR (source IN ('architecture-rule-review','architecture-rule-attribution-review') AND action='confirm' AND EXISTS (
         SELECT 1 FROM library_entry_versions v WHERE v.id=entry_id AND v.version=entry_version
         AND v.body_sha256=architecture_semantic_reviews.body_sha256 AND v.domain='rule'
       ))) ORDER BY revision`,
@@ -50,7 +51,12 @@ export function reviewHistory(db: DatabaseSync, project: string, cutoff: string)
     path: String(row['original_path']),
     revision: Number(row['revision']),
     action: String(row['action']),
-    ...(row['source'] === 'architecture-rule-review' ? { ruleImplementation: true as const } : {}),
+    ...(row['source'] !== 'architecture-mapping-review'
+      ? { ruleImplementation: true as const }
+      : {}),
+    ...(row['source'] === 'architecture-rule-attribution-review'
+      ? { ruleAttribution: true as const }
+      : {}),
     commit: String(row['commit_sha']),
     target: String(row['target_path']),
     capability: String(row['capability']),
@@ -89,7 +95,11 @@ export function appendReview(
     input.component,
     input.reason,
     'web-session:' + proof.sessionId,
-    input.ruleImplementation === true ? 'architecture-rule-review' : 'architecture-mapping-review',
+    input.ruleImplementation !== true
+      ? 'architecture-mapping-review'
+      : input.ruleAttribution === true
+        ? 'architecture-rule-attribution-review'
+        : 'architecture-rule-review',
     input.reviewedAt,
   )
 }
@@ -107,12 +117,13 @@ export function reviewedMappings(decision: SemanticReview): MappingDeclaration[]
     requirementIds: [decision.id],
     evidence: ['review:' + decision.revision + '@' + decision.commit, 'digest:' + decision.digest],
   })
+  const rule: SemanticRef = { kind: 'rule', id: decision.id }
   return [
     pair({ kind: 'requirement', id: decision.id }, file),
     pair(component, file),
     pair(capability, component),
     ...(decision.ruleImplementation === true
-      ? [pair({ kind: 'rule', id: decision.id }, file)]
+      ? [pair(rule, file), ...(decision.ruleAttribution === true ? [pair(capability, rule)] : [])]
       : []),
   ]
 }

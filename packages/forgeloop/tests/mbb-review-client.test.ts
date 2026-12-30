@@ -371,3 +371,35 @@ it.each([true, false])(
     expect(read).toHaveBeenCalledTimes(1)
   },
 )
+
+it.each([true, false])(
+  'sends only explicitly attributed rules and resets the choice on capability edits (%#)',
+  async (zh) => {
+    const read = vi.fn<Reader['read']>().mockResolvedValue({
+      ...initial,
+      candidates: [{ ...row, ruleEligible: true, ruleImplementation: true }],
+    })
+    const ui = page(zh, read)
+    ui.toggle(true)
+    expect(await ui.settle()).toContain(
+      zh ? '该规则直接归属此能力' : 'This rule belongs directly to this capability',
+    )
+    ui.change('delivery', 2)
+    ui.change('test reason', 3)
+    ui.change('engine', 1)
+    expect(ui.find('input', 5)['checked']).toBe(false)
+    ui.find('input', 5).onChange?.({ currentTarget: { value: 'on' } })
+    ui.render()
+    ui.click(0)
+    expect(read).toHaveBeenLastCalledWith(
+      endpoint,
+      expect.objectContaining({ ruleAttribution: true, ruleImplementation: true }),
+    )
+    await ui.settle()
+    ui.change('changed', 2)
+    expect(ui.find('input', 5)['checked']).toBe(false)
+    ui.find('input', 4).onChange?.({ currentTarget: { value: 'off' } })
+    ui.render()
+    expect(ui.nodes.filter((n) => n.props['type'] === 'checkbox')).toHaveLength(1)
+  },
+)
