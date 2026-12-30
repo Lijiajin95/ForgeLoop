@@ -1,108 +1,113 @@
-/**
- * 合并一个 worktree 分支并自动清理：
- * 1) 只允许从干净的 main 快进合并；
- * 2) 分支必须在 worktree 中（若有）保持干净；
- * 3) 合并后移除 worktree，删除已合并分支。
- *
- * 用法：just worktree-merge fix/xxx
- */
-import { execFileSync } from 'node:child_process'
-import { join } from 'node:path'
-import { acquireMergeLock } from './merge-lock.ts'
-import { findWorkspaceLinks, unlinkWorkspaceLink } from './worktree-links.ts'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Queue, verifyProtection } from './branch-queue.ts'
+import { acquireMergeLock, MergeBusy } from './merge-lock.ts'
+import { errorOf, requireValue } from './support/runtime.ts'
+import { ghApi, readOriginRepo, readRemoteBranchSha } from './ci-gate.ts'
+import { advance, syncMain } from './worktree-remote.ts'
+import { git, ensureClean, inspectTask } from './worktree-local.ts'
 
-function fail(message: string): never {
-  console.error(`[worktree-merge] ${message}`)
-  process.exit(1)
+function repoRoot() {
+  const root = git(process.cwd(), 'rev-parse', '--show-toplevel')
+  const common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+  if (common !== join(root, '.git') || git(root, 'branch', '--show-current') !== 'main')
+    throw new Error('请从主工作树 main 运行')
+  return { root, common, repo: requireValue(readOriginRepo(), 'GitHub origin') }
 }
 
-function git(args: string[], cwd?: string): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-}
-
-function isAncestor(ancestor: string, descendant: string): boolean {
+function processOne(q: Queue, root: string, repo: string) {
+  const t = q.first()
+  if (!t) return false
+  if (t.repo !== repo) throw new Error('仓库身份已改变')
   try {
-    git(['merge-base', '--is-ancestor', ancestor, descendant])
-    return true
-  } catch {
+    ensureClean(root)
+    verifyProtection(ghApi('repos/' + repo + '/branches/main/protection'))
+    const state = advance(root, q, t)
+    console.log('[归并]', t.branch, t.sha.slice(0, 12), state)
+    return state === 'wait'
+  } catch (error) {
+    const message = errorOf(error).message
+    const active = q.pending().find((x) => x.id === t.id)
+    if (active) q.update({ ...active, blocked: message })
+    console.error('[归并] 已保留 ' + t.branch + '，' + message)
     return false
   }
 }
 
-interface WorktreeEntry {
-  readonly path: string
-  readonly branch: string
-}
-
-function entryOf(current: { path?: string; branch?: string }): WorktreeEntry | undefined {
-  if (current.path === undefined || current.branch === undefined) return undefined
-  return { path: current.path, branch: current.branch }
-}
-
-function worktrees(): WorktreeEntry[] {
-  const entries: WorktreeEntry[] = []
-  let current: { path?: string; branch?: string } = {}
-  for (const line of git(['worktree', 'list', '--porcelain']).split('\n')) {
-    if (line.startsWith('worktree ')) current.path = line.slice('worktree '.length)
-    else if (line.startsWith('branch ')) current.branch = line.slice('branch '.length)
-    else if (line === '') {
-      const entry = entryOf(current)
-      if (entry !== undefined) {
-        entries.push(entry)
-        current = {}
+function drain(q: Queue, context: ReturnType<typeof repoRoot>, branch: string) {
+  const { root, common, repo } = context
+  let submitted = branch === '--resume'
+  const deadline = Date.now() + 8 * 3600_000
+  for (;;) {
+    if (Date.now() > deadline)
+      throw new Error('等待超时，已保留任务，执行 just worktree-resume 继续')
+    let pause = true
+    try {
+      const lock = acquireMergeLock(common)
+      try {
+        if (!submitted) {
+          const existing = q.pending().find((t) => t.branch === branch)
+          if (existing) {
+            q.update({ ...existing, blocked: '' })
+          } else {
+            const task = inspectTask(root, branch, repo)
+            if (readRemoteBranchSha(repo, branch) !== task.sha)
+              throw new Error('请先按授权推送准确的任务分支')
+            q.submit(task)
+          }
+          submitted = true
+        }
+        const pending = q.pending()
+        if (!pending.some((t) => t.blocked === '')) {
+          if (pending.length > 0) throw new Error('仍有阻塞任务，请用 just worktree-status 查看')
+          console.log('[归并] 队列已完成')
+          return
+        }
+        pause = processOne(q, root, repo)
+      } finally {
+        lock.release()
       }
+    } catch (error) {
+      if (!(error instanceof MergeBusy)) throw error
     }
+    if (pause) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)
   }
-  const last = entryOf(current)
-  if (last !== undefined) entries.push(last)
-  return entries
 }
 
-const branch = process.argv[2]?.trim() ?? ''
-if (!branch) fail('用法：just worktree-merge <branch>')
-if (branch === 'main') fail('不能合并 main 自身')
-
-if (git(['rev-parse', '--abbrev-ref', 'HEAD']) !== 'main') fail('必须在 main 工作树中执行')
-if (git(['status', '--porcelain']) !== '') fail('main 工作树不干净；先提交或还原改动')
-
-const exists = git(['branch', '--list', branch])
-if (!exists) fail(`分支不存在：${branch}`)
-if (!isAncestor('main', branch)) {
-  fail(`分支 ${branch} 不是 main 的快进后继；先 rebase 或手工处理分叉`)
-}
-
-const entry = worktrees().find((item) => item.branch === `refs/heads/${branch}`)
-if (entry) {
-  if (git(['status', '--porcelain'], entry.path) !== '') {
-    fail(`worktree 不干净：${entry.path}`)
-  }
-  console.log(`[worktree-merge] 合并 ${branch}（worktree ${entry.path}）`)
-} else {
-  console.log(`[worktree-merge] 合并 ${branch}（无 worktree）`)
-}
-
-const lock = acquireMergeLock(join(git(['rev-parse', '--show-toplevel']), '.cache', 'worktrees'))
-process.on('exit', () => lock.release())
-
-git(['merge', '--ff-only', branch])
-if (entry) {
-  // 先摘掉复用依赖的链接：递归删除工作树会顺着链接删到主工作树的 node_modules。
-  for (const link of ['node_modules', join('packages', 'forgeloop', 'node_modules')]) {
-    if (unlinkWorkspaceLink(join(entry.path, link))) {
-      console.log(`[worktree-merge] 已摘除链接 ${join(entry.path, link)}`)
+function run(branch: string) {
+  const { root, common, repo } = repoRoot()
+  const q = new Queue(common)
+  try {
+    if (branch === '--status') {
+      console.log(JSON.stringify(q.pending(), null, 2))
+      return
     }
+    if (branch === '--withdraw' || branch === '--sync') {
+      const lock = acquireMergeLock(common)
+      try {
+        if (branch === '--withdraw') q.withdraw(process.argv[3] ?? '', process.argv[4] ?? '')
+        else {
+          verifyProtection(ghApi('repos/' + repo + '/branches/main/protection'))
+          const head = syncMain(root, repo)
+          if (head === null) throw new Error('当前主线仍在验证')
+          console.log('main', head)
+        }
+      } finally {
+        lock.release()
+      }
+      return
+    }
+    drain(q, { root, common, repo }, branch)
+  } finally {
+    q.close()
   }
-  // 兜底：链接识别/摘除失败时绝不能继续递归删除，否则会越过工作树删到主工作树。
-  const remaining = findWorkspaceLinks(entry.path)
-  if (remaining.length > 0) {
-    fail(`worktree 里仍有目录链接，拒绝删除：${remaining.join('、')}。请先手工摘除链接后重试`)
-  }
-  if (git(['status', '--porcelain'], entry.path) !== '') {
-    fail(`摘除链接后 worktree 仍不干净：${entry.path}；请手工核对后再清理`)
-  }
-  git(['worktree', 'remove', entry.path])
-  console.log(`[worktree-merge] 已移除 worktree ${entry.path}`)
 }
-git(['branch', '-d', branch])
-console.log(`[worktree-merge] 已删除分支 ${branch}`)
-lock.release()
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    run(process.argv[2] ?? '')
+  } catch (error) {
+    console.error('[worktree-merge] ' + errorOf(error).message)
+    process.exitCode = 1
+  }
+}
