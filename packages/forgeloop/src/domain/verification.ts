@@ -971,12 +971,16 @@ export function engineeringCheckIssue(
 ): string | null {
   if (command.length === 0) return null
   const wanted = JSON.stringify(command)
-  const present = plan.scenarios.some((scenario) =>
-    (scenario.checks ?? []).some((check) => JSON.stringify(check.argv) === wanted),
+  const present = plan.scenarios.some(
+    (scenario) =>
+      scenario.required &&
+      (scenario.checks ?? []).some(
+        (check) => !check.expectFailure && JSON.stringify(check.argv) === wanted,
+      ),
   )
   return present
     ? null
-    : `验证计划缺少工程静态门禁检查：必须包含一条 argv 为 ${wanted} 的检查（与研发预检同源，不得省略或改写）`
+    : `验证计划缺少工程静态门禁检查：必需场景必须包含一条 argv 为 ${wanted} 的正向检查（与研发预检同源，不得省略或改写）`
 }
 
 export interface VerificationPlanChange {
