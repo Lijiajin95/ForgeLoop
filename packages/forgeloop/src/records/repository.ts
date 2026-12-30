@@ -456,6 +456,10 @@ export class Repository extends DevSessionStore {
     return this.analysisStore.attempts(reqId, requirementVersion)
   }
 
+  libraryReviewForQuestion(reqId: string, questionId: string, question: string): string {
+    return this.analysisStore.reviewForQuestion(reqId, questionId, question)
+  }
+
   latestLibraryReview(reqId: string): string {
     return this.analysisStore.latestReview(reqId)
   }

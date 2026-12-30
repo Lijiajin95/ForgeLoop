@@ -70,6 +70,29 @@ describe('逐条发布不误标记其它条目缺失', () => {
       body('storage.both').replace('# storage.both', '# 旧副本'),
     )
     const question = '交付是否包含安装说明？'
+    const transcriptPath = join(records, 'analysis.jsonl')
+    repo.submit({
+      reqId: 'req-1',
+      text: '交付文档',
+      project: 'demo',
+      submittedBy: 'test',
+      source: 'test',
+      now,
+    })
+    repo.recordAnalysis(
+      {
+        reqId: 'req-1',
+        analysisVersion: 1,
+        requirementVersion: 1,
+        goal: '交付文档',
+        scenarios: [],
+        acceptanceCriteria: [],
+        clarifications: [question],
+        transcriptPath,
+        createdAt: now,
+      },
+      { questions: [question], updates: [] },
+    )
     repo.recordAnalysisAttempt({
       reqId: 'req-1',
       requirementVersion: 1,
@@ -79,7 +102,7 @@ describe('逐条发布不误标记其它条目缺失', () => {
       model: 'test',
       promptVersion: 'v1',
       detail: '',
-      transcriptPath: '',
+      transcriptPath,
       toolCalls: [],
       createdAt: now,
       libraryReview: JSON.stringify({
@@ -101,13 +124,15 @@ describe('逐条发布不误标记其它条目缺失', () => {
       repo,
       now,
       reqId: 'req-1',
-      questions: [{ questionId: 'Q1', text: question }],
+      questions: [{ questionId: 'Q1-1', text: question }],
       answer: '包含',
     })
     expect(outcome).toBe('')
-    expect(repo.libraryStore.versions('decision.req-1.q1')).toMatchObject([{ triggerReq: 'req-1' }])
+    expect(repo.libraryStore.versions('decision.req-1.q1-1')).toMatchObject([
+      { triggerReq: 'req-1' },
+    ])
     repo.syncLibrary(loadLibrary(dir).entries, now)
-    expect(repo.libraryEntry('decision.req-1.q1')).toMatchObject({
+    expect(repo.libraryEntry('decision.req-1.q1-1')).toMatchObject({
       missing: false,
       status: 'confirmed',
     })
