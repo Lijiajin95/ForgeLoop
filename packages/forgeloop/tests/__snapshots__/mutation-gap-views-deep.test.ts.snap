@@ -427,21 +427,33 @@ exports[`prompt builders: full-string branches > renders business review with ex
   - label: check-1
     argv: ["node","-e","0"]
     预期输出: ok
+  - label: reject-status
+    argv: ["node","verification/filter.cjs","invalid"]
+    预期输出: INVALID_STATUS
 
 候选身份：cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 
 同一会话通过工具实际执行的命令（真实退出码与输出，不是测试 Agent 的结论）：
 ### check-1
+正向检查
 argv: ["node","-e","0"]
 exit_code: 0
 输出摘录（开头与末尾，中间可能省略）：
 ok
 
 ### check-2
+正向检查
 argv: ["node","-e","1"]
 exit_code: null
 输出摘录（开头与末尾，中间可能省略）：
 （无输出）
+
+### reject-status
+错误对照（预期失败）
+argv: ["node","verification/filter.cjs","invalid"]
+exit_code: 1
+输出摘录（开头与末尾，中间可能省略）：
+INVALID_STATUS
 
 验收证据契约（研发、测试、终审共同遵守）：
 - 需求点名的业务字段（如 state、evidence、waitingFor、handler）必须给出命令输出中逐字可核对的实际取值，不能只写「测试通过」计数或模型自述。
@@ -506,6 +518,7 @@ kind 取值：implementation_defect（候选实现确实违反已批准需求）
 
 规则：
 - 有结构化业务要点时，每个业务要点必须出现在 points 中并按编号核对；旧需求没有业务要点时，每个业务场景、验收标准、业务规则和异常边界都必须出现。所有条目都要引用实际执行的命令与可在其输出中逐字核对的证据；非目标不是验收项。
+- 每个判为 pass 的条目都要在 commands 中同时引用正向检查和错误对照的 label。evidence 逐字摘录正向检查的真实输出。核对错误对照是否因目标业务规则失败。
 - blocking 只能针对已批准需求、验收标准、业务规则与异常边界里已经写明的条目。原始需求没有写的新场景、新字段或新边界（例如需求未提及的优先级、恢复、回退）只能写入 findings 或建议走需求评审，不得作为 blocking。
 - 不能只复述测试 Agent 的结论，也不能用“代码看起来正确”“测试通过”代替业务结果；缺证据就判 not_verified。
 - 命令输出摘录被截断（出现“中间省略”）时，不得把被省略的中段当作已核对；需要时按“证据引用”的 log 路径/摘要反查原始日志，无法取得就如实判 not_verified。

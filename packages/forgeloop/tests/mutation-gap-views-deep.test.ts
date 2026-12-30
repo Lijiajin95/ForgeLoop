@@ -374,6 +374,12 @@ describe('prompt builders: full-string branches', () => {
                   expectedOutput: 'ok',
                   expectFailure: false,
                 },
+                {
+                  label: 'reject-status',
+                  argv: ['node', 'verification/filter.cjs', 'invalid'],
+                  expectedOutput: 'INVALID_STATUS',
+                  expectFailure: true,
+                },
               ],
             },
           ],
@@ -382,6 +388,13 @@ describe('prompt builders: full-string branches', () => {
         commands: [
           { label: 'check-1', argv: ['node', '-e', '0'], exitCode: 0, logTail: 'ok' },
           { label: 'check-2', argv: ['node', '-e', '1'], exitCode: null, logTail: '' },
+          {
+            label: 'reject-status',
+            argv: ['node', 'verification/filter.cjs', 'invalid'],
+            exitCode: 1,
+            logTail: 'INVALID_STATUS',
+            expectFailure: true,
+          },
         ],
       }),
     ).toMatchSnapshot('business-review-structured-commands')

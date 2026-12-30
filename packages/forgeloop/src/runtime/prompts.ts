@@ -1120,6 +1120,7 @@ export function parseReviewVerdict(raw: string): ReviewVerdict {
   return { verdict, blocking, findings, summary }
 }
 export interface BusinessReviewCommandFact {
+  readonly expectFailure?: boolean
   readonly label: string
   readonly argv: readonly string[]
   readonly exitCode: number | null
@@ -1183,6 +1184,24 @@ ${
 - 只输出 JSON。`
 }
 
+function businessReviewCommands(facts: readonly BusinessReviewCommandFact[]) {
+  const paired = facts.some((command) => command.expectFailure === true)
+  const controlRule = paired
+    ? '\n- 每个判为 pass 的条目都要在 commands 中同时引用正向检查和错误对照的 label。evidence 逐字摘录正向检查的真实输出。核对错误对照是否因目标业务规则失败。'
+    : ''
+  const commands = facts
+    .map(
+      (command) =>
+        `### ${command.label}\n${paired ? (command.expectFailure === true ? '错误对照（预期失败）\n' : '正向检查\n') : ''}argv: ${JSON.stringify(command.argv)}\nexit_code: ${command.exitCode === null ? 'null' : command.exitCode}\n${
+          command.logPath === undefined
+            ? ''
+            : `证据引用: label=${command.label} log=${command.logPath} log_sha256=${command.logSha256 ?? ''} candidate_sha256=${command.candidateSha256 ?? ''} attempt_id=${command.attemptId ?? ''}\n`
+        }输出摘录（开头与末尾，中间可能省略）：\n${command.logTail || '（无输出）'}`,
+    )
+    .join('\n\n')
+  return { commands, controlRule }
+}
+
 export function businessReviewPrompt(input: {
   requirement: Requirement
   analysis: RequirementAnalysis
@@ -1198,16 +1217,7 @@ export function businessReviewPrompt(input: {
         `- ${task.taskId}｜${task.goal}\n  验收标准：${task.acceptance}\n  允许文件：${task.files.join('、') || '（无，验证任务）'}`,
     )
     .join('\n')
-  const commands = input.commands
-    .map(
-      (command) =>
-        `### ${command.label}\nargv: ${JSON.stringify(command.argv)}\nexit_code: ${command.exitCode === null ? 'null' : command.exitCode}\n${
-          command.logPath === undefined
-            ? ''
-            : `证据引用: label=${command.label} log=${command.logPath} log_sha256=${command.logSha256 ?? ''} candidate_sha256=${command.candidateSha256 ?? ''} attempt_id=${command.attemptId ?? ''}\n`
-        }输出摘录（开头与末尾，中间可能省略）：\n${command.logTail || '（无输出）'}`,
-    )
-    .join('\n\n')
+  const { commands, controlRule } = businessReviewCommands(input.commands)
   const rules = input.analysis.businessRules ?? []
   const exceptions = input.analysis.exceptions ?? []
   const nonGoals = input.analysis.nonGoals ?? []
@@ -1306,7 +1316,7 @@ ${ACCEPTANCE_EVIDENCE_CONTRACT}
 ${ATTRIBUTION_CONTRACT}
 
 规则：
-- 有结构化业务要点时，每个业务要点必须出现在 points 中并按编号核对；旧需求没有业务要点时，每个业务场景、验收标准、业务规则和异常边界都必须出现。所有条目都要引用实际执行的命令与可在其输出中逐字核对的证据；非目标不是验收项。
+- 有结构化业务要点时，每个业务要点必须出现在 points 中并按编号核对；旧需求没有业务要点时，每个业务场景、验收标准、业务规则和异常边界都必须出现。所有条目都要引用实际执行的命令与可在其输出中逐字核对的证据；非目标不是验收项。${controlRule}
 - blocking 只能针对已批准需求、验收标准、业务规则与异常边界里已经写明的条目。原始需求没有写的新场景、新字段或新边界（例如需求未提及的优先级、恢复、回退）只能写入 findings 或建议走需求评审，不得作为 blocking。
 - 不能只复述测试 Agent 的结论，也不能用“代码看起来正确”“测试通过”代替业务结果；缺证据就判 not_verified。
 - 命令输出摘录被截断（出现“中间省略”）时，不得把被省略的中段当作已核对；需要时按“证据引用”的 log 路径/摘要反查原始日志，无法取得就如实判 not_verified。

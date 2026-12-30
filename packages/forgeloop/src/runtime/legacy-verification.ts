@@ -440,6 +440,7 @@ ${feedback}`
         label: item.label,
         argv: item.argv,
         exitCode: item.exitCode,
+        expectFailure: item.expectFailure === true,
         output: item.output,
         logPath: item.logPath,
         logSha256: item.logSha256,

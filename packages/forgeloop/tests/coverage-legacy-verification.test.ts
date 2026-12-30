@@ -776,15 +776,16 @@ describe('legacy verification script repair', () => {
 
   it('rejects a live business review that cites only the positive result', async () => {
     snapshot = { ...scripts, runs: scripts.runs.filter((r) => r.label !== 'check-broken') }
-    const outcome = await verify(repairDesign, (turn) =>
-      Promise.resolve(
-        completed(
-          turn.prompt.includes('只做执行准备')
-            ? preparation('fixed', false)
-            : repairedBusinessReview.replaceAll(',"check-guard"', ''),
-        ),
-      ),
-    )
+    const prompts: string[] = []
+    const outcome = await verify(repairDesign, (turn) => {
+      if (turn.prompt.includes('只做执行准备'))
+        return Promise.resolve(completed(preparation('fixed', false)))
+      prompts.push(turn.prompt)
+      return Promise.resolve(completed(repairedBusinessReview.replaceAll(',"check-guard"', '')))
+    })
+    expect(prompts[0]).toContain('### check-ok\n正向检查')
+    expect(prompts[0]).toContain('### check-guard\n错误对照（预期失败）')
+    expect(prompts[0]).toContain('同时引用正向检查和错误对照')
     expect(outcome.state).toBe('block')
     expect(outcome.detail).toContain('错误对照')
   })
