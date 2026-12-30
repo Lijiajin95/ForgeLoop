@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+import { writeUsage } from './verification-usage.ts'
 import { requireVerificationContainer, verificationCandidate } from './verification-container.ts'
 
 requireVerificationContainer()
@@ -23,6 +24,7 @@ function dsh(args: readonly string[]): string {
     timeout: 300_000,
     maxBuffer: 16 * 1024 * 1024,
   })
+  if (args.includes('--json')) writeUsage(join(root, 'reports'), [records], result.stdout)
   if (result.error || result.status !== 0) {
     throw new Error(
       'DSH 验证命令失败：' + (result.error?.message ?? result.stderr.trim().slice(-800)),

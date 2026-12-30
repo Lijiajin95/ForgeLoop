@@ -114,6 +114,20 @@ node packages/forgeloop/lib/cli/document-backup.js restore --project "$PROJECT" 
 单次场景可包含多个模型请求和内部重试。此限制控制容器运行次数和时长，供应商金额及 Token 上限需在供应商侧管理。
 每次运行的 `reports/docker-verification/<run>/container.json` 保留批次、序号、限额、耗时和退出状态。异常退出时可能仅留下台账记录。
 
+## 离线回放与 Token 用量
+
+在仓库根目录执行以下命令，参数是含有 `container.json` 和 `real-self-evidence/` 的完整自交付归档目录。可按顺序传入多个目录，每个目录输出一行 JSON。
+
+```sh
+just verification-replay "$RUN_DIR"
+```
+
+回放在本地构建当前服务端，按当前命令范围规则评估历史验证尝试。只读核对 SQLite 快照、报告摘要和候选身份，不执行归档命令、不请求模型、不更改历史结论。原始退出码、受理前失败、超时和缺少的材料应分别核对。被拦截命令的历史累计时间包含超时，不能直接当作节约时间。缺少原始归档时不推算逐条结果。
+
+付费场景正常收尾时在容器报告中写入 `verification-usage.json`。统计仅限观察到的 DSH 消息，按消息 ID 去重，重复快照按最早覆盖该条消息的轨迹划分阶段。单条回复不一定对应一次供应商请求。总 Token 已包含缓存读数，不再叠加。
+`observed` 表示取得了可核对的用量，不能证明供应商记录完整。`partial` 表示部分记录异常，统计排除了冲突或不可用的记录。`unknown` 和 `null` 表示没有足够证据，不按零计算。超时强制停止可能来不及生成用量文件。
+汇总不写原文或密钥，原始归档依然可能包含敏感内容。不要为了查看汇总而开启原始会话上传。
+
 ## 云端验证
 
 GitHub Actions 在托管 Runner 上执行仓库验证。工程门禁在 PR、`main` 更新和手动触发时执行。
