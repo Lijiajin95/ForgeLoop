@@ -328,7 +328,7 @@ function inside(target: VerificationTarget): number {
       if (gateCode !== 0) return gateCode
     }
     const names = process.env['FORGELOOP_VERIFICATION_KEY_NAMES']
-    if (names !== undefined && names !== '')
+    if (target !== 'real-self-e2e' && names !== undefined && names !== '')
       process.env['FORGELOOP_VERIFICATION_CREDENTIALS'] = writeVerificationCredentials(
         mkdtempSync(join(tmpdir(), 'fl-keys-')),
         names.split(','),

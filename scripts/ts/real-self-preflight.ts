@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import { isRecord, recordOf } from './support/runtime.ts'
-import { selectedCredentials } from './verification-credentials.ts'
+import { selectedCredentials, writeVerificationCredentials } from './verification-credentials.ts'
 import { httpSubmissionKind, type SubmissionKind } from './real-self-submit.ts'
 
 type Request = (url: string, init: RequestInit) => Promise<Response>
@@ -104,7 +104,12 @@ function resolveTarget(env: NodeJS.ProcessEnv) {
   validatePatch(path, provider, model, route)
   const key = selectedCredentials([route.key], env)[route.key]
   if (key === undefined) throw new Error('缺少验收密钥')
-  return { url: route.base + '/chat/completions', model, key }
+  return { url: route.base + '/chat/completions', model, key, keyName: route.key }
+}
+
+export function writeSelfCredentials(homes: readonly string[], env: NodeJS.ProcessEnv) {
+  const { keyName } = resolveTarget(env)
+  for (const home of homes) writeVerificationCredentials(home, [keyName], env)
 }
 
 async function completion(response: Response): Promise<boolean> {

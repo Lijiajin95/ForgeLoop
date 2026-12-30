@@ -34,7 +34,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 
 import { requireVerificationContainer } from './verification-container.ts'
-import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { asyncResult } from './support/runtime.ts'
 import {
   REQUIREMENT,
@@ -60,7 +59,7 @@ import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
 import { observeSubmission, submitOutcome } from './real-self-submit.ts'
-import { runSelfModelPreflight } from './real-self-preflight.ts'
+import { runSelfModelPreflight, writeSelfCredentials } from './real-self-preflight.ts'
 import { recordStage, submissionPrompt } from './real-self-stages.ts'
 import { REAL_SELF_CHECK_SCRIPT, SELF_CHECK_CONFIG } from './real-self-check.ts'
 import * as taskDelivery from './real-self-task-delivery.ts'
@@ -1210,9 +1209,8 @@ function preparePaths(root: string): Paths {
   const recordsRoot = join(root, 'records')
   const targetDir = join(root, 'target')
   mkdirSync(coordinatorHome, { recursive: true })
-  seedCredentialsInto({ home: coordinatorHome })
   mkdirSync(targetHome, { recursive: true })
-  seedCredentialsInto({ home: targetHome })
+  writeSelfCredentials([coordinatorHome, targetHome], process.env)
   return {
     root,
     project,

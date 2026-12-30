@@ -1,12 +1,47 @@
 import { afterEach, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runSelfModelPreflight } from '../../../scripts/ts/real-self-preflight.ts'
+import {
+  runSelfModelPreflight,
+  writeSelfCredentials,
+} from '../../../scripts/ts/real-self-preflight.ts'
 
 const dirs: string[] = []
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+it('writes only the selected key into fresh isolated homes and preserves existing credentials', () => {
+  const { dir, env } = fixture()
+  const home = mkdtempSync(join(dir, 'isolated-'))
+  const file = join(home, '.credentials.yaml')
+  const mixed = {
+    ...env,
+    FORGELOOP_VERIFICATION_KEY_NAMES: 'FORGELOOP_TEST_OD_API_KEY,OPENCODE_GO_API_KEY',
+    OPENCODE_GO_API_KEY: 'unrelated',
+  }
+  writeSelfCredentials([home], mixed)
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+    version: 1,
+    records: {},
+    refs: { FORGELOOP_TEST_OD_API_KEY: key },
+  })
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
+  expect(() =>
+    writeSelfCredentials([home], { ...mixed, FORGELOOP_TEST_OD_API_KEY: 'new' }),
+  ).toThrow(/EEXIST/)
+  expect(readFileSync(file, 'utf8')).toContain(key)
+})
+
+it('does not fall back to an ambient credential file for a missing route key', () => {
+  const { dir, env } = fixture()
+  const home = mkdtempSync(join(dir, 'empty-'))
+  delete env['FORGELOOP_TEST_OD_API_KEY']
+  env['FORGELOOP_VERIFICATION_CREDENTIALS'] = join(dir, 'ambient')
+  writeFileSync(env['FORGELOOP_VERIFICATION_CREDENTIALS'], 'private')
+  expect(() => writeSelfCredentials([home], env)).toThrow(/密钥/)
+  expect(existsSync(join(home, '.credentials.yaml'))).toBe(false)
 })
 
 const endpoint = 'https://amr-link.open-design.ai/v1'
