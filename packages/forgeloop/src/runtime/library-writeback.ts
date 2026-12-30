@@ -12,6 +12,7 @@ import {
 } from '../domain/library.js'
 import type { LibraryStore } from '../records/library-store.js'
 import { libraryEntryPath, publishLibraryEntry } from './library-storage.js'
+import { resolveLibraryVersion } from './library-versions.js'
 import { resolveProjectDoc } from './project-docs.js'
 
 interface DecisionTarget {
@@ -27,7 +28,7 @@ export interface AnswerDecisionInput extends DecisionTarget {
     readonly question: string
     readonly answer: string
   }>
-  readonly gaps: readonly LibraryGap[]
+  readonly gaps: readonly (LibraryGap & { readonly questionId?: string })[]
   readonly existing: ReadonlyArray<{
     readonly id: string
     readonly status: string
@@ -158,7 +159,12 @@ export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecision
   const skipped: string[] = []
   const documents: ReturnType<typeof answerDecision>[] = []
   for (const answer of input.answers) {
-    const gap = input.gaps.find((item) => item.question === answer.question)
+    const [gap, duplicate] = input.gaps.filter(
+      (item) =>
+        item.question === answer.question &&
+        (item.questionId === undefined || item.questionId === answer.questionId),
+    )
+    if (duplicate) throw new LibraryError(`问题 ${answer.questionId} 对应多个库缺口`)
     if (!gap) {
       skipped.push(`${answer.questionId}：没有对应的库缺口`)
       continue
@@ -188,12 +194,32 @@ export function writeAnswerDecisions(input: AnswerDecisionInput): AnswerDecision
 
 export function writeBackClarificationAnswers(
   input: DecisionTarget & {
-    readonly repo: { latestLibraryReview(reqId: string): string }
+    readonly repo: {
+      libraryReviewForQuestion(reqId: string, questionId: string, question: string): string
+    }
     readonly questions: ReadonlyArray<{ readonly questionId: string; readonly text: string }>
     readonly answer: string
   },
 ): string {
   try {
+    const gaps = input.questions.flatMap(({ questionId, text }) => {
+      const review = input.repo.libraryReviewForQuestion(input.reqId, questionId, text)
+      return gapsFromReviewText(review)
+        .filter((gap) => gap.question === text)
+        .map((gap) => ({ ...gap, questionId }))
+    })
+    if (gaps.length === 0) return ''
+    const library = input.repo.libraryStore
+    const existing = library
+      .list()
+      .filter((row) => !row.missing)
+      .map((row) => {
+        if (row.status !== 'draft' || row.entryVersion <= 1) return row
+        const version = resolveLibraryVersion({ recordsRoot: input.recordsRoot, library, row })
+        if (!version.ok) throw new LibraryError(`无法核对 ${row.id} 的生效版本`)
+        return version.value.entry
+      })
+
     writeAnswerDecisions({
       ...input,
       answers: input.questions.map((question) => ({
@@ -201,8 +227,8 @@ export function writeBackClarificationAnswers(
         question: question.text,
         answer: input.answer,
       })),
-      gaps: gapsFromReviewText(input.repo.latestLibraryReview(input.reqId)),
-      existing: input.repo.libraryStore.list().filter((entry) => !entry.missing),
+      gaps,
+      existing,
     })
     return ''
   } catch (error) {

@@ -514,6 +514,27 @@ export class AnalysisStore {
     }))
   }
 
+  reviewForQuestion(reqId: string, questionId: string, question: string): string {
+    const [review, duplicate] = this.db
+      .prepare(
+        `SELECT t.library_review
+           FROM requirement_clarification_questions q
+           JOIN requirement_analyses a USING (req_id, analysis_version)
+           LEFT JOIN requirement_analysis_attempts t
+             ON t.req_id = a.req_id AND t.requirement_version = a.requirement_version
+            AND a.transcript_path <> '' AND t.transcript_path = a.transcript_path
+            AND t.outcome = 'done'
+          WHERE q.req_id = ? AND ('Q' || q.analysis_version || '-' || q.question_index) = ?
+            AND q.question_text = ? AND q.status = 'open'
+            AND (a.transcript_path = '' OR t.req_id IS NOT NULL)
+          LIMIT 2`,
+      )
+      .all(reqId, questionId, question)
+    if (duplicate) throw new RuleViolationError(`问题 ${questionId} 的原分析存在多份成功回执`)
+    if (!review) throw new RuleViolationError(`问题 ${questionId} 没有可核对的原始分析回执`)
+    return text(review, 'library_review')
+  }
+
   latestReview(reqId: string): string {
     const row = this.db
       .prepare(
