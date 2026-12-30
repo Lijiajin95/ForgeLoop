@@ -140,12 +140,13 @@ describe('semantic mapping with distributed or incomplete evidence', () => {
       tests: [{ testPath: 'tests/discount.test.ts' }],
     })
     expect(report.formal.capabilities).toMatchObject([
-      { capabilityId: 'applied', productionFileCount: 1, cohesion: 0 },
+      { capabilityId: 'applied', productionFileCount: 1, cohesion: null },
       { capabilityId: 'pending', productionFileCount: 0, cohesion: null },
     ])
     expect(report.formal.summary.capabilitySemanticCohesion).toMatchObject({
-      denominator: 1,
-      value: 0,
+      denominator: null,
+      value: null,
+      reason: 'no-comparable-rule-files',
     })
     expect(report.formal.summary.ruleTestCoverageRatio).toMatchObject({
       state: 'missing',
@@ -236,5 +237,33 @@ describe('semantic mapping evidence attribution', () => {
       denominator: 1,
       value: 1,
     })
+  })
+})
+
+it('separates missing ownership and storage-only files from measured zero and mixed rule overlap', () => {
+  const cap = { kind: 'capability', id: 'cart' } as const
+  const other = { kind: 'rule', id: 'unrelated' } as const
+  const shared = { kind: 'file', path: 'src/shared.ts' } as const
+  const store = { kind: 'file', path: 'src/store.ts' } as const
+  const facts = [formal(cap, rule), formal(cap, shared), formal(cap, store)]
+  const evaluate = (extra: MappingDeclaration[]) =>
+    analyzeSemanticMapping({
+      library,
+      productionFiles: [shared.path, store.path, target.path],
+      mappings: [...facts, ...extra],
+    }).formal
+  expect(evaluate([]).capabilities[0]).toMatchObject({ cohesion: null, comparableFileCount: 0 })
+  expect(evaluate([formal(other, shared)]).summary.capabilitySemanticCohesion).toMatchObject({
+    state: 'measured',
+    value: 0,
+    denominator: 1,
+  })
+  expect(
+    evaluate([formal(other, shared), formal(rule, shared), formal(rule, target)]).capabilities[0],
+  ).toMatchObject({
+    ruleIds: ['discount'],
+    productionFileCount: 3,
+    comparableFileCount: 2,
+    cohesion: 0.75,
   })
 })

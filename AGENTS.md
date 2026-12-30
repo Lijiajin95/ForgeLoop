@@ -58,10 +58,13 @@
 - 每个可独立提交的任务使用一个 worktree 与分支，放在仓库已忽略的 `.cache/worktrees/<task>`，
   从当前 `HEAD` 创建（`feat/…`、`fix/…`、`chore/…`）；依赖在 worktree 内用 `pnpm install`
   安装（共享 pnpm store），不复用主工作树的 `node_modules`，不复制记录、缓存或构建产物。
-- 在 worktree 内按本文提交规范提交并运行检查；完成后由主工作树合并（优先 `--ff-only`），
-  不在主工作树重复编辑同一改动。合并统一用 `just worktree-merge <branch>`：
-  脚本要求 main 干净、分支可快进；合并后自动移除 worktree 并删除已合并分支，
-  不保留已合入 main 的冗余分支。
+- 提交前在独立现场执行轻量检查。经所有者授权推送任务分支后，在主工作树运行
+  `just worktree-merge <branch>`，将已完成的分支交给[归并队列](CONTRIBUTING.md#归并队列)。
+  该命令会创建 PR、按需将最新基线合入远端任务分支、核验并合并 PR、复验 main 并清理该任务。
+  不直接向 main 推送，不在其他入口重复提交。未交接的现场不得按“已合入”推断为可清理。
+- `just worktree-status` 查看队列，进程中断后用 `just worktree-resume` 继续。
+  保护弱化、内容冲突、身份变化、检查失败或证据缺失时保留现场。另一个任务仍可独立推进。
+  仅在已验证的 origin/main 上快进本地主线。拒绝以旧 SHA、其他工作流或手动运行替代主线复验。
 - 不删除、不复用他人的 worktree 与分支；清理自己的 worktree 用 `git worktree remove`，
   保留分支与提交供审阅。
 
