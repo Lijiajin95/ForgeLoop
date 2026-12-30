@@ -1,6 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -78,6 +87,51 @@ function run(ref: string, db: string, ...flags: string[]): unknown {
     }),
   )
 }
+
+it('builds a single compiler payload for three standalone architecture commands', () => {
+  const { base, fix, ref } = fixture()
+  const script = fileURLToPath(new URL('../scripts/build-architecture.ts', import.meta.url))
+  const cli = join(root, 'lib', 'cli')
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }))
+  execFileSync(process.execPath, [script], { cwd: root, stdio: 'pipe' })
+  const bytes = readdirSync(cli).reduce((sum, file) => sum + statSync(join(cli, file)).size, 0)
+  const compiler = statSync(fileURLToPath(import.meta.resolve('typescript'))).size
+  expect(bytes).toBeLessThan(2 * compiler)
+
+  function evaluate(command: string, ...args: string[]): unknown {
+    const entry = realpathSync(join(cli, 'architecture-' + command + '.js'))
+    return JSON.parse(
+      execFileSync(process.execPath, [entry, ...args], {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      }),
+    )
+  }
+  expect(evaluate('evaluator', '--commit', ref)).toMatchObject({ commit: ref, parentCommit: fix })
+  expect(evaluate('compare', '--base', base, '--target', ref)).toMatchObject({
+    baseCommit: base,
+    targetCommit: ref,
+  })
+  expect(
+    evaluate(
+      'p1',
+      '--ref',
+      ref,
+      '--db',
+      join(root, 'package.sqlite'),
+      '--project',
+      project,
+      '--limit',
+      '3',
+      '--library-root',
+      root,
+    ),
+  ).toMatchObject({
+    ref,
+    counts: { windowCommits: 3 },
+  })
+})
 
 it('evaluates the whole mainline with tip policy and stages only requested details plus caches', () => {
   const { complex, fix, ref, policy } = fixture()

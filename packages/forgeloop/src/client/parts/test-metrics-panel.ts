@@ -3,6 +3,9 @@ import { Chip, formatMoment } from './shared'
 import { ReliabilityKpi, reliabilityDuration } from './part-apply-01'
 import {
   TestScopeCatalog,
+  metricTable,
+  rateKpi,
+  rateText,
   snapshotCoverageSection,
   snapshotDeliverySection,
   snapshotExecutionSection,
@@ -28,14 +31,6 @@ function runKindOf(
   return 'unknown'
 }
 
-function ratePercent(rate: { readonly rate: number | null }): string {
-  return rate.rate === null ? '—' : `${String(rate.rate)}%`
-}
-
-function rateTone(rate: { readonly rate: number | null }): string {
-  return rate.rate === null ? 'idle' : 'brand'
-}
-
 function attemptsSection(t: Translator, evidence: ReliabilityContract.VerificationEvidenceMetrics) {
   const rate = evidence.reviewBlockRate
   if (!rate) return null
@@ -47,7 +42,7 @@ function attemptsSection(t: Translator, evidence: ReliabilityContract.Verificati
       { className: 'flb-rel-block-title' },
       t('reliability.trace.review'),
       ' ',
-      ratePercent(rate),
+      rateText(rate.rate),
       ' · ',
       mathText(rate.pass, rate.total),
     ),
@@ -102,7 +97,6 @@ function attemptsSection(t: Translator, evidence: ReliabilityContract.Verificati
 }
 
 function evidenceSection(t: Translator, evidence: ReliabilityContract.VerificationEvidenceMetrics) {
-  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
   const rows: readonly (readonly [string, number | string])[] = [
     ['evaluatedRequirements', evidence.evaluatedRequirements],
     ['validReports', evidence.validReports],
@@ -126,24 +120,21 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
     h(
       'div',
       { className: 'flb-rel-kpis' },
-      h(ReliabilityKpi, {
-        label: t('reliability.evidence.requiredScenario'),
-        value: percent(evidence.requiredScenarioRate),
-        note: `${String(evidence.requiredScenariosPassed)}/${String(evidence.requiredScenarios)}`,
-        tone: evidence.requiredScenarioRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.evidence.acceptance'),
-        value: percent(evidence.acceptanceCoverage),
-        note: `${String(evidence.acceptanceCovered)}/${String(evidence.acceptanceCriteria)}`,
-        tone: evidence.acceptanceCoverage === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.evidence.negative'),
-        value: percent(evidence.negativeCoverage),
-        note: `${String(evidence.negativeCovered)}/${String(evidence.requiredScenarios)}`,
-        tone: evidence.negativeCoverage === null ? 'idle' : 'brand',
-      }),
+      rateKpi(
+        t('reliability.evidence.requiredScenario'),
+        evidence.requiredScenarioRate,
+        mathText(evidence.requiredScenariosPassed, evidence.requiredScenarios),
+      ),
+      rateKpi(
+        t('reliability.evidence.acceptance'),
+        evidence.acceptanceCoverage,
+        mathText(evidence.acceptanceCovered, evidence.acceptanceCriteria),
+      ),
+      rateKpi(
+        t('reliability.evidence.negative'),
+        evidence.negativeCoverage,
+        mathText(evidence.negativeCovered, evidence.requiredScenarios),
+      ),
       h(ReliabilityKpi, {
         label: t('reliability.evidence.identity'),
         value: String(evidence.identityMismatches),
@@ -160,22 +151,7 @@ function evidenceSection(t: Translator, evidence: ReliabilityContract.Verificati
     ),
     evidence.evaluatedRequirements === 0 && evidence.invalidReports === 0
       ? h('div', { className: 'flb-rel-empty' }, t('reliability.evidence.noSample'))
-      : h(
-          'table',
-          { className: 'flb-rel-table flb-test-evidence-table' },
-          h(
-            'tbody',
-            null,
-            rows.map(([key, value]) =>
-              h(
-                'tr',
-                { key },
-                h('th', { scope: 'row' }, t(`reliability.evidence.${key}`)),
-                h('td', null, String(value)),
-              ),
-            ),
-          ),
-        ),
+      : metricTable(t, 'flb-test-evidence-table', 'evidence', rows),
     evidence.identityMismatchFields.length > 0
       ? h(
           'p',
@@ -263,22 +239,7 @@ function versionSection(props: {
     'section',
     { className: 'flb-rel-block flb-test-version' },
     h('div', { className: 'flb-rel-block-title' }, t('reliability.version.title')),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-test-version-table' },
-      h(
-        'tbody',
-        null,
-        rows.map(([key, value]) =>
-          h(
-            'tr',
-            { key },
-            h('th', { scope: 'row' }, t(`reliability.version.${key}`)),
-            h('td', null, value),
-          ),
-        ),
-      ),
-    ),
+    metricTable(t, 'flb-test-version-table', 'version', rows),
     snapshot.warnings.length > 0
       ? h('p', { className: 'flb-rel-note' }, snapshot.warnings.join('；'))
       : null,
@@ -293,7 +254,6 @@ function stabilitySection(
   t: Translator,
   stability: ReliabilityContract.ReliabilityStability | null,
 ) {
-  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
   if (stability === null) {
     return h(
       'section',
@@ -322,18 +282,16 @@ function stabilitySection(
     h(
       'div',
       { className: 'flb-rel-kpis' },
-      h(ReliabilityKpi, {
-        label: t('reliability.stability.flakyRate'),
-        value: percent(stability.flakyRate),
-        note: `${String(stability.flakyFiles)}/${String(stability.files)}`,
-        tone: stability.flakyRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.stability.repeatConsistency'),
-        value: percent(stability.repeatConsistency),
-        note: `${String(stability.consistentFiles)}/${String(stability.files)}`,
-        tone: stability.repeatConsistency === null ? 'idle' : 'brand',
-      }),
+      rateKpi(
+        t('reliability.stability.flakyRate'),
+        stability.flakyRate,
+        mathText(stability.flakyFiles, stability.files),
+      ),
+      rateKpi(
+        t('reliability.stability.repeatConsistency'),
+        stability.repeatConsistency,
+        mathText(stability.consistentFiles, stability.files),
+      ),
       h(ReliabilityKpi, {
         label: t('reliability.stability.rounds'),
         value: String(stability.rounds),
@@ -341,22 +299,7 @@ function stabilitySection(
         tone: 'brand',
       }),
     ),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-test-stability-table' },
-      h(
-        'tbody',
-        null,
-        rows.map(([key, value]) =>
-          h(
-            'tr',
-            { key },
-            h('th', { scope: 'row' }, t(`reliability.stability.${key}`)),
-            h('td', null, value),
-          ),
-        ),
-      ),
-    ),
+    metricTable(t, 'flb-test-stability-table', 'stability', rows),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.stability.footnote')),
   )
 }
@@ -365,7 +308,6 @@ function efficiencySection(
   t: Translator,
   efficiency: ReliabilityContract.VerificationEfficiencyMetrics,
 ) {
-  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
   const rows: readonly (readonly [string, number | string])[] = [
     ['attemptsWithCommandStats', efficiency.attemptsWithCommandStats],
     ['commandRecords', efficiency.commandRecords],
@@ -383,12 +325,11 @@ function efficiencySection(
     h(
       'div',
       { className: 'flb-rel-kpis' },
-      h(ReliabilityKpi, {
-        label: t('reliability.efficiency.commandReuseRate'),
-        value: percent(efficiency.commandReuseRate),
-        note: `${String(efficiency.commandsReused)}/${String(efficiency.commandRecords)}`,
-        tone: efficiency.commandReuseRate === null ? 'idle' : 'brand',
-      }),
+      rateKpi(
+        t('reliability.efficiency.commandReuseRate'),
+        efficiency.commandReuseRate,
+        mathText(efficiency.commandsReused, efficiency.commandRecords),
+      ),
       h(ReliabilityKpi, {
         label: t('reliability.efficiency.executedCommandTime'),
         value: reliabilityDuration(efficiency.executedDurationMs),
@@ -408,32 +349,16 @@ function efficiencySection(
         tone: efficiency.reuseViolations === 0 ? 'success' : 'error',
       }),
     ),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-test-efficiency-table' },
-      h(
-        'tbody',
-        null,
-        rows.map(([key, value]) =>
-          h(
-            'tr',
-            { key },
-            h('th', { scope: 'row' }, t(`reliability.efficiency.${key}`)),
-            h('td', null, String(value)),
-          ),
-        ),
-      ),
-    ),
+    metricTable(t, 'flb-test-efficiency-table', 'efficiency', rows),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.efficiency.footnote')),
   )
 }
 
 function faultInjectionSection(t: Translator, fault: ReliabilityContract.FaultInjectionMetrics) {
-  const percent = (value: number | null): string => (value === null ? '—' : `${String(value)}%`)
   const collected = fault.records > 0
   const rows: readonly (readonly [string, string])[] = [
-    ['classificationAccuracy', percent(fault.classificationAccuracy)],
-    ['autoRecovery', percent(fault.autoRecoverySuccessRate)],
+    ['classificationAccuracy', rateText(fault.classificationAccuracy)],
+    ['autoRecovery', rateText(fault.autoRecoverySuccessRate)],
     ['consistencyAnomalies', String(fault.consistencyAnomalies)],
     ['recoveryP50Ms', reliabilityDuration(fault.recoveryP50Ms)],
     ['recoveryP95Ms', reliabilityDuration(fault.recoveryP95Ms)],
@@ -452,22 +377,20 @@ function faultInjectionSection(t: Translator, fault: ReliabilityContract.FaultIn
       { className: 'flb-rel-kpis' },
       h(ReliabilityKpi, {
         label: t('reliability.fault.scenarioCoverage'),
-        value: collected ? percent(fault.scenarioCoverageRate) : '—',
-        note: `${String(fault.coveredScenarios)}/${String(fault.totalScenarios)}`,
+        value: collected ? rateText(fault.scenarioCoverageRate) : '—',
+        note: mathText(fault.coveredScenarios, fault.totalScenarios),
         tone: collected ? 'brand' : 'idle',
       }),
-      h(ReliabilityKpi, {
-        label: t('reliability.fault.detection'),
-        value: percent(fault.detectionRate),
-        note: t('reliability.sample', { count: fault.records }),
-        tone: fault.detectionRate === null ? 'idle' : 'brand',
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.fault.recoveryCorrect'),
-        value: percent(fault.recoveryCorrectRate),
-        note: t('reliability.sample', { count: fault.records }),
-        tone: fault.recoveryCorrectRate === null ? 'idle' : 'brand',
-      }),
+      rateKpi(
+        t('reliability.fault.detection'),
+        fault.detectionRate,
+        t('reliability.sample', { count: fault.records }),
+      ),
+      rateKpi(
+        t('reliability.fault.recoveryCorrect'),
+        fault.recoveryCorrectRate,
+        t('reliability.sample', { count: fault.records }),
+      ),
       h(ReliabilityKpi, {
         label: t('reliability.fault.duplicateSideEffects'),
         value: collected ? String(fault.duplicateSideEffects) : '—',
@@ -511,22 +434,7 @@ function faultInjectionSection(t: Translator, fault: ReliabilityContract.FaultIn
         ),
       ),
     ),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-test-fault-metrics' },
-      h(
-        'tbody',
-        null,
-        rows.map(([key, value]) =>
-          h(
-            'tr',
-            { key },
-            h('th', { scope: 'row' }, t(`reliability.fault.${key}`)),
-            h('td', null, value),
-          ),
-        ),
-      ),
-    ),
+    metricTable(t, 'flb-test-fault-metrics', 'fault', rows),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.fault.footnote')),
     h('div', { className: 'flb-rel-footnote' }, t('reliability.fault.archiveNote')),
   )
@@ -594,6 +502,8 @@ export function TestMetricsPanel(props: {
   const t = props.t
   const view = props.metrics
   const value: AttemptMetrics = view.verification
+  const sampleKpi = (label: string, sample: ReliabilityContract.ReliabilityRateView) =>
+    rateKpi(label, sample.rate, t('reliability.sample', { count: sample.total }))
   return h(
     'section',
     { className: 'flb-rel-section flb-test-metrics' },
@@ -621,81 +531,34 @@ export function TestMetricsPanel(props: {
       { className: 'flb-rel-kpis' },
       h(ReliabilityKpi, {
         label: t('reliability.tests.attemptPass'),
-        value: ratePercent({ rate: value.passRate }),
+        value: rateText(value.passRate),
         note: `${t('reliability.tests.attempts')} ${String(value.attempts)}`,
         tone: value.passRate === null ? 'idle' : value.passRate >= 90 ? 'success' : 'brand',
       }),
-      h(ReliabilityKpi, {
-        label: t('reliability.tests.firstAttempt'),
-        value: ratePercent(value.firstAttempt),
-        note: t('reliability.sample', { count: value.firstAttempt.total }),
-        tone: rateTone(value.firstAttempt),
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.tests.firstCandidate'),
-        value: ratePercent(value.firstCandidateSuccess),
-        note: t('reliability.sample', { count: value.firstCandidateSuccess.total }),
-        tone: rateTone(value.firstCandidateSuccess),
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.tests.repairSuccess'),
-        value: ratePercent(value.repairSuccess),
-        note: t('reliability.sample', { count: value.repairSuccess.total }),
-        tone: rateTone(value.repairSuccess),
-      }),
+      sampleKpi(t('reliability.tests.firstAttempt'), value.firstAttempt),
+      sampleKpi(t('reliability.tests.firstCandidate'), value.firstCandidateSuccess),
+      sampleKpi(t('reliability.tests.repairSuccess'), value.repairSuccess),
     ),
     h(
       'div',
       { className: 'flb-rel-kpis' },
-      h(ReliabilityKpi, {
-        label: t('reliability.tests.firstCandidateVerification'),
-        value: ratePercent(value.firstCandidateVerification),
-        note: t('reliability.sample', { count: value.firstCandidateVerification.total }),
-        tone: rateTone(value.firstCandidateVerification),
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.tests.firstCandidateReview'),
-        value: ratePercent(value.firstCandidateReview),
-        note: t('reliability.sample', { count: value.firstCandidateReview.total }),
-        tone: rateTone(value.firstCandidateReview),
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.tests.firstCandidateDelivery'),
-        value: ratePercent(value.firstCandidateDelivery),
-        note: t('reliability.sample', { count: value.firstCandidateDelivery.total }),
-        tone: rateTone(value.firstCandidateDelivery),
-      }),
-      h(ReliabilityKpi, {
-        label: t('reliability.tests.finalDeliverySuccess'),
-        value: ratePercent(value.finalDeliverySuccess),
-        note: t('reliability.sample', { count: value.finalDeliverySuccess.total }),
-        tone: rateTone(value.finalDeliverySuccess),
-      }),
-    ),
-    h(
-      'table',
-      { className: 'flb-rel-table flb-test-metrics-table' },
-      h(
-        'tbody',
-        null,
-        [
-          ['attempts', value.attempts],
-          ['passed', value.passed],
-          ['blocked', value.blocked],
-          ['requirements', value.requirements],
-          ['attemptsPerRequirement', value.attemptsPerRequirement ?? '—'],
-          ['distinctCandidates', value.distinctCandidates],
-          ['repeatedAttempts', value.repeatedAttempts],
-        ].map(([key, text]) =>
-          h(
-            'tr',
-            { key: String(key) },
-            h('th', { scope: 'row' }, t(`reliability.tests.${String(key)}`)),
-            h('td', null, String(text)),
-          ),
-        ),
+      sampleKpi(
+        t('reliability.tests.firstCandidateVerification'),
+        value.firstCandidateVerification,
       ),
+      sampleKpi(t('reliability.tests.firstCandidateReview'), value.firstCandidateReview),
+      sampleKpi(t('reliability.tests.firstCandidateDelivery'), value.firstCandidateDelivery),
+      sampleKpi(t('reliability.tests.finalDeliverySuccess'), value.finalDeliverySuccess),
     ),
+    metricTable(t, 'flb-test-metrics-table', 'tests', [
+      ['attempts', value.attempts],
+      ['passed', value.passed],
+      ['blocked', value.blocked],
+      ['requirements', value.requirements],
+      ['attemptsPerRequirement', value.attemptsPerRequirement ?? '—'],
+      ['distinctCandidates', value.distinctCandidates],
+      ['repeatedAttempts', value.repeatedAttempts],
+    ]),
     value.failureKinds.length > 0
       ? h(
           'div',
