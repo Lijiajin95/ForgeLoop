@@ -332,12 +332,14 @@ describe('isolated self-upgrade dispatch', () => {
     SELF: 'true',
     HOST: 'false',
     GITHUB_RUN_ATTEMPT: '1',
+    FORGELOOP_VERIFY_TIMEOUT_SECONDS: '3600',
     ENABLED: 'true',
     GITHUB_REF: 'refs/heads/main',
     DEFAULT_BRANCH: 'main',
   }
   it.each([
     { name: 'authorized first run', env: allowed, code: 0 },
+    { name: 'missing timeout', env: { ...allowed, FORGELOOP_VERIFY_TIMEOUT_SECONDS: '' }, code: 1 },
     { name: 'missing opt-in', env: { ...allowed, SELF: 'false' }, code: 1 },
     { name: 'simultaneous host run', env: { ...allowed, HOST: 'true' }, code: 1 },
     { name: 'rerun', env: { ...allowed, GITHUB_RUN_ATTEMPT: '2' }, code: 1 },
@@ -351,4 +353,19 @@ describe('isolated self-upgrade dispatch', () => {
     })
     expect(result.status, result.stderr).toBe(code)
   })
+})
+
+it('bounds both paid release paths and leaves the offline candidate unmetered', () => {
+  const workflow = read('.github/workflows/release.yml')
+  const host = jobSection(workflow, 'real-host')
+  const self = jobSection(workflow, 'real-self')
+  expect(jobSection(workflow, 'candidate')).not.toContain('FORGELOOP_VERIFY_BATCH')
+  expect(host).toMatch(/just verify-image-build[\s\S]+just verify-plugin verify-e2e/)
+  expect(host).toContain("FORGELOOP_VERIFY_MAX_STARTS: '2'")
+  expect(self).toContain("FORGELOOP_VERIFY_MAX_STARTS: '1'")
+  for (const job of [host, self]) {
+    expect(job).toContain('FORGELOOP_VERIFY_BATCH: release-${{ github.run_id }}')
+    expect(job).toContain('FORGELOOP_VERIFY_TIMEOUT_SECONDS: ${{ inputs.paid_timeout_seconds }}')
+    expect(job).toMatch(/GITHUB_RUN_ATTEMPT|github.run_attempt != 1/)
+  }
 })

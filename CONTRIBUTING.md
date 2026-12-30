@@ -95,6 +95,25 @@ node packages/forgeloop/lib/cli/document-backup.js restore --project "$PROJECT" 
 
 核对三次返回的摘要和数量，并从新记录根读回关键正文。恢复不会切换运行中的宿主，也不包含需求执行会话、模型配置或凭据。完整工作现场需另行备份。
 
+## 付费验收预算
+
+`just verify-plugin`、`verify-e2e`、`real-model-e2e`、`real-ops-e2e` 和 `real-self-e2e` 需要单独的付费授权与测试凭据。
+离线场景和不带密钥的 `just model-preflight` 不消耗名额。预算配置本身不授予付费权限。
+
+在已有授权的启动环境中同时设置以下变量。缺少或不合法时拒绝启动。
+
+| 变量 | 取值 |
+| --- | --- |
+| `FORGELOOP_VERIFY_BATCH` | 授权批次 ID，1–64 位小写字母、数字、下划线或连字符，以字母或数字开头 |
+| `FORGELOOP_VERIFY_MAX_STARTS` | 该批次所有付费场景共享的启动次数上限，正整数 |
+| `FORGELOOP_VERIFY_TIMEOUT_SECONDS` | 单次容器运行秒数上限，1–2147483 |
+
+同一 Git 仓库的工作树共享主工作树下的 `reports/verification-budget/starts.sqlite`。首次启动锁定批次额度与时限。
+镜像构建失败不计次。启动容器之前原子扣一次，计时含容器内预检。启动失败、预检失败、中断和超时均保留该次记录。
+预算用尽后不得通过更换 ID 或删除台账绕过。不同克隆和不同云端派发之间不共享台账。
+单次场景可包含多个模型请求和内部重试。此限制控制容器运行次数和时长，供应商金额及 Token 上限需在供应商侧管理。
+每次运行的 `reports/docker-verification/<run>/container.json` 保留批次、序号、限额、耗时和退出状态。异常退出时可能仅留下台账记录。
+
 ## 云端验证
 
 GitHub Actions 在托管 Runner 上执行仓库验证。工程门禁在 PR、`main` 更新和手动触发时执行。
@@ -110,7 +129,9 @@ Linux 容器使用仓库维护的验证镜像和隔离启动器。离线场景�
 验证镜像的 base 固定与候选层约束由 `just verify-image-static` 在静态门禁校验；
 重建 base 用 `just verify-image-build`，镜像源只在该入口传入。
 测试和容器证据通过 Actions 工件按尝试次数保存，运行日志记录安装、构建及超时等基础设施错误。
-真实模型验证限默认分支，需人工选中 `real_host` 并配置 `ENABLE_REAL_HOST` 和专用测试密钥。
+云端真实模型验收限默认分支和首次运行，须开启 `ENABLE_REAL_HOST`、配置专用测试密钥并手动填写 `paid_timeout_seconds`。
+`real_host` 启动工具冒烟和主路径两个场景，`real_self` 启动一次隔离自交付，可附选 `dual_upgrade`。两种入口互斥。
+每次手动派发的 run ID 对应一个批次，重新执行旧作业不能追加预算。整个作业仍受工作流总时限约束。
 Stryker 变异仍按需执行。定时任务曾因 runner 插件装载失败被撤下。
 
 从 Mac 使用已登录的 GitHub CLI，工作流可接收 GitHub 已有的分支。使用运行详情中的 SHA 核对被测提交，
