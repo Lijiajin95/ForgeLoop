@@ -331,6 +331,34 @@ describe('isolated self-upgrade dispatch', () => {
     expect(self).toContain('github.event.repository.default_branch')
   })
 
+  it('pins the preflight route and limits paid task attempts', () => {
+    const step = stepScript(self, 'Verify isolated self-delivery')
+    expect(step).toContain('api: openai-completions')
+    expect(step).toContain('baseURL: https://opencode.ai/inference/go/openai/v1')
+    expect(step).toContain('apiKeyEnv: OPENCODE_GO_API_KEY')
+    expect(step).toMatch(/reasoningEfforts:\s+max: max/)
+    expect(self).toContain(
+      "FORGELOOP_REAL_SELF_MAX_TASK_ATTEMPTS: ${{ inputs.dual_upgrade && '1' || '3' }}",
+    )
+    expect(self).toContain(
+      "FORGELOOP_REAL_SELF_MAX_FAILURE_ROUNDS: ${{ inputs.dual_upgrade && '1' || '5' }}",
+    )
+  })
+
+  it('keeps the second upgrade check without submitting a third requirement', () => {
+    const entry = read('scripts/ts/real-self-e2e.ts')
+    expect(entry).not.toContain('submitFollowup:')
+    expect(entry).not.toContain('FL-003')
+    expect(entry).toContain('await runUpgradeCheck(')
+  })
+
+  it('stops at a failed stage and disables submission replay for both requirements', () => {
+    const entry = read('scripts/ts/real-self-e2e.ts')
+    expect(entry).toContain('SUCCESSOR && failures.length === 0')
+    expect(entry).toContain('!UPGRADE_CHECK || request.failures.length > 0')
+    expect(entry).toMatch(/submitOutcome\([\s\S]+?!SUCCESSOR,?\s*\)/)
+  })
+
   const allowed = {
     SELF: 'true',
     HOST: 'false',
