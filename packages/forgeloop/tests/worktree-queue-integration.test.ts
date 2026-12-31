@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Queue } from '../../../scripts/ts/branch-queue.ts'
 import { inspectTask } from '../../../scripts/ts/worktree-local.ts'
 import { advance } from '../../../scripts/ts/worktree-remote.ts'
+import { processOne } from '../../../scripts/ts/worktree-merge.ts'
 import { requireValue } from '../../../scripts/ts/support/runtime.ts'
 
 const mock = vi.hoisted(() => ({
@@ -84,6 +85,78 @@ afterEach(() => {
   db.close()
   vi.resetAllMocks()
   rmSync(home, { recursive: true, force: true, maxRetries: 8 })
+})
+
+function prepareQueuePair() {
+  const initial = requireValue(db.first())
+  db.submit({
+    ...initial,
+    branch: 'feat/next',
+    workspace: join(project, '.cache', 'worktrees', 'next'),
+  })
+  mock.head.mockImplementation((_: string, name: string) => onServer(name))
+  mock.api.mockImplementation((path: string) => {
+    if (path.endsWith('/protection'))
+      return {
+        enforce_admins: { enabled: true },
+        required_status_checks: {
+          strict: true,
+          checks: [
+            { context: 'quality', app_id: 15368 },
+            { context: 'security', app_id: 15368 },
+          ],
+        },
+        required_pull_request_reviews: {},
+        allow_force_pushes: { enabled: false },
+        allow_deletions: { enabled: false },
+      }
+    if (path.includes('actions/runs?')) return { workflow_runs: [] }
+    if (path.includes('pulls?')) return []
+    throw new Error(path)
+  })
+  mock.request.mockReturnValue('{"number":11}')
+  return {
+    id: 123,
+    headBranch: 'main',
+    headSha: onServer('main'),
+    event: 'push',
+    path: '.github/workflows/quality.yml',
+    status: 'completed',
+    runAttempt: 1,
+    conclusion: 'failure',
+    createdAt: '',
+  }
+}
+
+it('keeps FIFO handoffs intact across a failed main run and a later successful attempt', () => {
+  const failure = prepareQueuePair()
+  const submitted = db.pending()
+  mock.run.mockReturnValue(failure)
+  expect(processOne(db, project, repo)).toBe(true)
+  expect(db.pending()).toEqual(submitted)
+  expect(mock.request).not.toHaveBeenCalled()
+  db.close()
+  db = new Queue(join(project, '.git'))
+  mock.run.mockReturnValue({ ...failure, runAttempt: 2, conclusion: 'success' })
+  expect(processOne(db, project, repo)).toBe(false)
+  expect(db.first()).toMatchObject({ branch, pr: 11, blocked: '' })
+  expect(db.pending()[1]).toEqual(submitted[1])
+})
+
+it('does not assign a shared checkout error to a task but isolates a changed task workspace', () => {
+  const run = prepareQueuePair()
+  const submitted = db.pending()
+  mock.run.mockReturnValue({ ...run, conclusion: 'success' })
+  writeFileSync(join(project, 'local-draft'), 'keep')
+  expect(() => processOne(db, project, repo)).toThrow('未提交')
+  expect(db.pending()).toEqual(submitted)
+  rmSync(join(project, 'local-draft'))
+  writeFileSync(join(workspace, 'task-draft'), 'keep')
+  expect(processOne(db, project, repo)).toBe(false)
+  expect(db.pending()[0]?.blocked).toContain('未提交')
+  expect(db.first()?.branch).toBe('feat/next')
+  expect(existsSync(join(workspace, 'task-draft'))).toBe(true)
+  expect(mock.request).not.toHaveBeenCalled()
 })
 
 it('integrates a parallel base, rechecks after a lost merge response and protects local work until the main gate passes', () => {
