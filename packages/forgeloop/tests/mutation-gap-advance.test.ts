@@ -83,7 +83,6 @@ let issueRecords: RequirementIssue[]
 let issueUpdates: Array<[string, string, string]>
 let issueResolves: Array<[string, string]>
 let latestOpenIssue: RequirementIssue | null
-let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
 let repairSend: (turn: { prompt?: string; transcriptPath?: string }) => Promise<AgentRunResult>
 let repairSends: number
 let runtimes: ForgeLoopRuntime[]
@@ -327,12 +326,6 @@ function makePipeline(
     recordRun: (...args: unknown[]) => {
       runs.push(args)
     },
-    verificationPipeline: {
-      executeVerification: () =>
-        asyncResult(() => {
-          return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
-        }),
-    },
     legacyVerification: {
       openVerification: () =>
         asyncResult(() => {
@@ -476,7 +469,6 @@ function resetScenarioState(): void {
   issueUpdates = []
   issueResolves = []
   latestOpenIssue = null
-  verificationOutcomes = []
   repairSend = () => asyncResult(() => completedResult())
   repairSends = 0
   runtimes = []

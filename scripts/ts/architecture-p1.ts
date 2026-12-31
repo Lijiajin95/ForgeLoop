@@ -37,9 +37,8 @@ import {
   EVOLUTION_ALGORITHM_VERSION,
   STANDARD_EVOLUTION_WINDOWS,
   WEIGHTED_PROPAGATION_ALGORITHM_VERSION,
-  evaluateEvolutionWindow,
-  evaluateWeightedPropagationCost,
-  evolutionWindowLabel,
+  evaluateEvolutionWindows,
+  type EvolutionPropagationReport,
   type EvolutionCommit,
   type EvolutionComplexitySnapshot,
   type EvolutionFileChange,
@@ -856,19 +855,18 @@ export function historicalRange(root: string, base: string, target: string) {
     committedAt: info.committedAt,
     files: changesFor(root, info.sha, cache),
   }))
-  const args = { window, commits, cutoff: target, graphSnapshots: snapshots.graphSnapshots }
   const layerMap: Record<string, string> = {}
   for (const snapshot of snapshots.graphSnapshots)
     for (const node of snapshot.nodes)
       if (node.layer !== undefined) layerMap[node.path] = node.layer
-  return {
-    evolution: evaluateEvolutionWindow({
-      ...args,
-      layerMap,
-      complexitySnapshots: snapshots.complexitySnapshots,
-    }),
-    propagation: evaluateWeightedPropagationCost(args),
-  }
+  const [range] = evaluateEvolutionWindows({
+    windows: [window],
+    commits,
+    cutoff: target,
+    layerMap,
+    ...snapshots,
+  })
+  return range ?? null
 }
 
 function prepareCollection(
@@ -945,8 +943,7 @@ interface PersistInput {
   readonly log: (line: string) => void
   readonly refFiles: readonly FileComplexity[]
   readonly snapshotIndices: ReadonlySet<number>
-  readonly reports: ReturnType<typeof evaluateEvolutionWindow>[]
-  readonly propagationReports: ReturnType<typeof evaluateWeightedPropagationCost>[]
+  readonly reports: ReturnType<typeof evaluateEvolutionWindows>
   readonly series: readonly SeriesEntry[]
   readonly riskHistory: ReadonlyMap<string, MeasuredRisks>
   readonly semantics: ReadonlyMap<string, SemanticMappingAnalysis>
@@ -1030,29 +1027,15 @@ function writeHistoricalDetails(
   })
   const graph = facts.graph ?? []
   const layerMap = Object.fromEntries(graph.map((node) => [node.path, node.layer]))
-  let hotspotRows = 0
-  for (const window of windowSpecs) {
-    const params = {
-      commits: history,
-      cutoff: info.sha,
-      window,
-      graphSnapshots: snapshot.graphSnapshots,
-    }
-    const label = evolutionWindowLabel(window)
-    const report = evaluateEvolutionWindow({
-      ...params,
-      complexitySnapshots: snapshot.complexitySnapshots,
-      layerMap,
-    })
-    hotspotRows += report.files.length
-    store.replaceEvolution(input.project, info.sha, label, report)
-    store.replaceWeightedPropagation(
-      input.project,
-      info.sha,
-      label,
-      evaluateWeightedPropagationCost({ ...params, topLimit: 20 }),
-    )
-  }
+  const reports = evaluateEvolutionWindows({
+    commits: history,
+    cutoff: info.sha,
+    windows: windowSpecs,
+    layerMap,
+    ...snapshot,
+    topLimit: 20,
+  })
+  const hotspotRows = writeEvolutionReports(store, input.project, info.sha, reports)
   const semantic = input.semantics.get(info.sha)
   if (!semantic) throw new Error('历史语义快照缺失 ' + info.sha)
   store.replaceSemanticMapping(
@@ -1105,7 +1088,12 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
     const risk = input.riskHistory.get(info.sha)
     if (!risk || !point) throw new Error('历史度量不完整 ' + info.sha)
     const detail = isRef
-      ? { hotspotRows: input.reports.reduce((sum, report) => sum + report.files.length, 0) }
+      ? {
+          hotspotRows: input.reports.reduce(
+            (sum, { evolution }) => sum + evolution.files.length,
+            0,
+          ),
+        }
       : writeHistoricalDetails(store, input, info, facts)
     store.replaceSnapshot({
       project: input.project,
@@ -1150,25 +1138,25 @@ function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void 
   }
 }
 
+function writeEvolutionReports(
+  store: ArchitectureP1Store,
+  project: string,
+  sha: string,
+  reports: ReturnType<typeof evaluateEvolutionWindows>,
+) {
+  let count = 0
+  for (const { evolution, propagation } of reports) {
+    const label = evolution.window.label
+    store.replaceEvolution(project, sha, label, evolution)
+    store.replaceWeightedPropagation(project, sha, label, propagation)
+    count += evolution.files.length
+  }
+  return count
+}
+
 function writeRefRows(store: ArchitectureP1Store, input: PersistInput): void {
   const { prepared } = input
-  for (const report of input.reports) {
-    store.replaceEvolution(
-      input.project,
-      prepared.ref,
-      evolutionWindowLabel(report.window.spec),
-      report,
-    )
-  }
-  for (const report of input.propagationReports) {
-    store.replaceWeightedPropagation(
-      input.project,
-      prepared.ref,
-      evolutionWindowLabel(report.window.spec),
-      report,
-    )
-  }
-
+  writeEvolutionReports(store, input.project, prepared.ref, input.reports)
   store.replaceSemanticMapping(
     input.project,
     prepared.ref,
@@ -1242,7 +1230,7 @@ function growthSummary(aggregate: ReturnType<typeof aggregateComplexity>) {
       }
 }
 
-function propagationSummary(last: ReturnType<typeof evaluateWeightedPropagationCost> | undefined) {
+function propagationSummary(last: EvolutionPropagationReport | undefined) {
   return {
     status: last?.status ?? 'missing',
     totalExposure: last?.totalExposure ?? null,
@@ -1258,8 +1246,7 @@ function summaryOf(input: {
   readonly prepared: Prepared
   readonly cache: P1FactCache
   readonly snapshotIndices: ReadonlySet<number>
-  readonly reports: ReturnType<typeof evaluateEvolutionWindow>[]
-  readonly propagationReports: ReturnType<typeof evaluateWeightedPropagationCost>[]
+  readonly reports: ReturnType<typeof evaluateEvolutionWindows>
   readonly refAggregate: ReturnType<typeof aggregateComplexity>
   readonly refDecoupling: StructuralDecouplingResult | null
   readonly riskSummary: Record<string, unknown>
@@ -1267,7 +1254,7 @@ function summaryOf(input: {
   readonly semantic: SemanticMappingAnalysis
   readonly refFiles: readonly FileComplexity[]
 }): P1CollectionSummary {
-  const last = input.propagationReports.at(-1)
+  const last = input.reports.at(-1)?.propagation
   return {
     snapshotReads: input.cache.facts.size,
     cacheHits: input.cache.cacheHits,
@@ -1286,7 +1273,10 @@ function summaryOf(input: {
       fileComplexityRows: input.refFiles.length,
       functionComplexityRows: input.refFiles.reduce((sum, file) => sum + file.functions.length, 0),
       evolutionWindows: input.reports.length,
-      evolutionHotspotRows: input.reports.reduce((sum, report) => sum + report.files.length, 0),
+      evolutionHotspotRows: input.reports.reduce(
+        (sum, { evolution }) => sum + evolution.files.length,
+        0,
+      ),
       riskFindings: input.refRisks?.findings.length ?? 0,
       comparisons: 0,
     },
@@ -1322,7 +1312,7 @@ function summaryOf(input: {
         penalty: input.refDecoupling?.penalty ?? null,
       },
       risks: input.riskSummary,
-      windows: input.reports.map((report) => ({
+      windows: input.reports.map(({ evolution: report }) => ({
         label: report.window.label,
         status: report.status,
         selectedCommitCount: report.window.selectedCommitCount,
@@ -1418,25 +1408,14 @@ export function collectArchitectureP1(input: P1CollectionInput): P1CollectionSum
     throw new Error('目标提交的 P1 源码或依赖图不可用')
   const layerMap: Record<string, string> = {}
   for (const node of endFacts.graph) layerMap[node.path] = node.layer
-  const reports = prepared.windowSpecs.map((spec) =>
-    evaluateEvolutionWindow({
-      commits: prepared.historyCommits,
-      cutoff: prepared.ref,
-      window: spec,
-      complexitySnapshots: snapshot.complexitySnapshots,
-      graphSnapshots: snapshot.graphSnapshots,
-      layerMap,
-    }),
-  )
-  const propagationReports = prepared.windowSpecs.map((spec) =>
-    evaluateWeightedPropagationCost({
-      commits: prepared.historyCommits,
-      cutoff: prepared.ref,
-      window: spec,
-      graphSnapshots: snapshot.graphSnapshots,
-      topLimit: 20,
-    }),
-  )
+  const reports = evaluateEvolutionWindows({
+    commits: prepared.historyCommits,
+    cutoff: prepared.ref,
+    windows: prepared.windowSpecs,
+    layerMap,
+    ...snapshot,
+    topLimit: 20,
+  })
   const built = buildSeries({
     project: input.project,
     libraryRoot: input.libraryRoot ?? null,
@@ -1478,7 +1457,6 @@ export function collectArchitectureP1(input: P1CollectionInput): P1CollectionSum
     refFiles,
     snapshotIndices: snapshot.indices,
     reports,
-    propagationReports,
     series: built.series,
     riskHistory: built.riskHistory,
     refAggregate,
@@ -1496,7 +1474,6 @@ export function collectArchitectureP1(input: P1CollectionInput): P1CollectionSum
     cache,
     snapshotIndices: snapshot.indices,
     reports,
-    propagationReports,
     refAggregate,
     refDecoupling: built.refDecoupling,
     riskSummary: built.riskSummary,

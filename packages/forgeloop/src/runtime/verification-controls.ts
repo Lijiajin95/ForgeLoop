@@ -1,3 +1,4 @@
+import type { TestRunResult } from './formal-test.js'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -12,31 +13,16 @@ import { linkSharedModules } from './service-helpers.js'
 import { runCommand } from './workspace.js'
 import { verificationMaterialDigest } from './verification-materials.js'
 
-export interface ControlExecutionResult {
+export interface ControlExecutionResult extends TestRunResult {
   readonly label: string
   readonly patch: string
   readonly controlDir: string
   readonly applied: boolean
   readonly changedFiles: readonly string[]
-  readonly exitCode: number | null
-  readonly timedOut: boolean
-  readonly aborted: boolean
-  readonly durationMs: number
-  readonly output: string
-  readonly logPath: string
-  readonly logSha256: string
   readonly issue: string
 }
 
-export interface ControlCommandRun {
-  readonly exitCode: number | null
-  readonly timedOut: boolean
-  readonly aborted: boolean
-  readonly durationMs: number
-  readonly output: string
-  readonly logPath: string
-  readonly logSha256: string
-}
+export type ControlCommandRun = TestRunResult
 
 export interface ExecuteControlsInput {
   readonly workspace: string

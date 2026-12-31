@@ -112,7 +112,7 @@ import { Deployments } from './deployments.js'
 import { candidateDeploymentGate } from './deployment-gate.js'
 import { DeploymentService } from './deployment-service.js'
 import { createDeliveryHandoff } from './delivery-handoff.js'
-import { buildRequirementView, deliveryProgress } from './requirement-views.js'
+import { buildRequirementView, deliveryProgress, requirementFacts } from './requirement-views.js'
 import { BuildMaterialValidator } from './build-materials.js'
 
 export interface AgentLike {
@@ -197,11 +197,15 @@ export class ForgeLoopRuntime {
       new SqliteRequirementQueueStore(this.repo.db),
       () => this.clock(),
     )
+    const runtime = { config: this.config, repo: this.repo, now: () => this.now() }
+    const openAgent = (request: AgentOpenRequest) => this.openAgent(request)
+    const recordRun = this.recordRun.bind(this)
+    const charge = (reqId: string, started: number) => this.charge(reqId, started)
+    const remainingFailureRounds = this.remainingFailureRounds.bind(this)
+    const requireAuthorizedPlan = this.requireAuthorizedPlan.bind(this)
     this.analysisQueue = new AnalysisQueue({
-      config: this.config,
-      repo: this.repo,
+      ...runtime,
       queue: this.requirementQueue,
-      now: () => this.now(),
       requestOperation: (input) => this.requestOperation(input),
       intakeQueuedRequirement: () => this.intakeQueuedRequirement(),
     })
@@ -230,10 +234,8 @@ export class ForgeLoopRuntime {
     })
     this.buildMaterials = new BuildMaterialValidator(this.config.projectPath)
     this.executionDev = new ExecutionDev({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
-      recordRun: this.recordRun.bind(this),
+      ...runtime,
+      recordRun,
       previousTaskFailure: (reqId, planVersion, taskId) =>
         this.previousTaskFailure(reqId, planVersion, taskId),
       formalTest: this.formalTest,
@@ -243,23 +245,19 @@ export class ForgeLoopRuntime {
       applyDiffFile,
     })
     this.legacyVerification = new LegacyVerification({
-      config: this.config,
-      repo: this.repo,
-      now: this.now.bind(this),
-      charge: this.charge.bind(this),
-      openAgent: async (request) => await this.openAgent(request),
+      ...runtime,
+      charge,
+      openAgent,
       checks: this.verificationChecks,
     })
     this.verificationPipeline = new VerificationPipeline({
-      config: this.config,
-      repo: this.repo,
-      now: this.now.bind(this),
-      charge: this.charge.bind(this),
+      ...runtime,
+      charge,
       runner: this.runner,
       formalTest: this.formalTest,
       ctx: this.ctx,
       candidateIdentity: this.candidateIdentity.bind(this),
-      requireAuthorizedPlan: this.requireAuthorizedPlan.bind(this),
+      requireAuthorizedPlan,
       applyDiffFile,
       openBlackBoxSession: this.legacyVerification.openVerification.bind(this.legacyVerification),
       verifyCandidateBlackBox: this.legacyVerification.verifyCandidate.bind(
@@ -267,36 +265,29 @@ export class ForgeLoopRuntime {
       ),
     })
     this.taskViews = new TaskViews({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
+      ...runtime,
       analysisProgress: this.analysisProgress.bind(this),
-      remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      remainingFailureRounds,
       retryEligibility: this.retryEligibility.bind(this),
       ops: this.ops,
     })
     this.sessionRouting = new SessionRouting({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
+      ...runtime,
       runner: this.runner,
-      openAgent: async (request) => await this.openAgent(request),
+      openAgent,
       executionDev: this.executionDev,
     })
     this.advancePipeline = new AdvancePipeline({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
+      ...runtime,
       issues: this.issues,
       executionDev: this.executionDev,
-      recordRun: this.recordRun.bind(this),
-      verificationPipeline: this.verificationPipeline,
+      recordRun,
       legacyVerification: this.legacyVerification,
       devSessions: this.sessionRouting.devSessions,
       orchestrator: this.sessionRouting.orchestrator,
       currentAdmission: this.currentAdmission.bind(this),
-      requireAuthorizedPlan: this.requireAuthorizedPlan.bind(this),
-      remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      requireAuthorizedPlan,
+      remainingFailureRounds,
       ciGate: createCiGate({
         ci: this.config.ci,
         readChecks: (repo, sha) => readGithubChecks(repo, sha, this.config.projectPath),
@@ -305,12 +296,8 @@ export class ForgeLoopRuntime {
       }),
     })
     this.executionPlan = new ExecutionPlan({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
-      charge: (reqId, started) => {
-        this.charge(reqId, started)
-      },
+      ...runtime,
+      charge,
       runner: this.runner,
       existingPackages: () => this.existingPackages(),
       reviewPlan: async (requirement, analysis, plan, signal) =>
@@ -318,9 +305,7 @@ export class ForgeLoopRuntime {
       admitRequirement: (reqId) => this.admitRequirement(reqId),
     })
     this.candidatePipeline = new CandidatePipeline({
-      config: this.config,
-      repo: this.repo,
-      now: () => this.now(),
+      ...runtime,
       validateBuildMaterials: (input) => this.buildMaterials.validateBuildMaterials(input),
       currentAdmission: (reqId) => this.currentAdmission(reqId),
       candidateIdentity: (plan, artifacts) => this.candidateIdentity(plan, artifacts),
@@ -545,13 +530,7 @@ ${answer}`
     return this.taskViews.taskDetail(reqId, taskId, planVersion)
   }
 
-  taskExecution(input: {
-    reqId: string
-    taskId: string
-    planVersion?: number | undefined
-    offset?: number | undefined
-    limit?: number | undefined
-  }) {
+  taskExecution(input: Parameters<TaskViews['taskExecution']>[0]): OperationResult {
     return this.taskViews.taskExecution(input)
   }
 
@@ -1509,13 +1488,20 @@ ${answer}`
     })
   }
 
-  requirementView(requirement: Requirement): unknown {
-    return buildRequirementView(this.repo, {
-      candidateIdentityOf: this.candidateIdentity.bind(this),
-      requestView,
-      requirement,
-      remainingFailureRounds: this.remainingFailureRounds.bind(this),
-    })
+  requirementView(
+    requirement: Requirement,
+    facts = requirementFacts(this.repo, requirement),
+  ): unknown {
+    return buildRequirementView(
+      this.repo,
+      {
+        candidateIdentityOf: this.candidateIdentity.bind(this),
+        requestView,
+        requirement,
+        remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      },
+      facts,
+    )
   }
 
   async impact(reqId: string, options: { explain?: boolean } = {}): Promise<OperationResult> {
@@ -1665,14 +1651,12 @@ ${answer}`
   requirementDetail(reqId: string): OperationResult {
     const requirement = this.repo.getRequirement(reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${reqId}`)
-    const view = asRecord(this.requirementView(requirement)) ?? {}
-    const plan = readTaskPlan(this.repo, requirement)
+    const facts = requirementFacts(this.repo, requirement)
+    const view = asRecord(this.requirementView(requirement, facts)) ?? {}
+    const { latestPlan: plan, artifacts, runs } = facts
     const committedSha = planCommit(this.repo, plan)?.candidateSha256 ?? ''
-    const artifacts = plan ? this.repo.taskArtifacts(reqId, plan.planVersion) : []
-    const runs = plan ? this.repo.taskRuns(reqId, plan.planVersion) : []
     const delivered = new Set(artifacts.map((artifact) => artifact.taskId))
     const progress = deliveryProgress(plan, delivered, runs)
-    const requests = this.repo.requestsFor(reqId)
     const evidence = requirementEvidence({
       admissions: this.repo
         .admissionsFor(reqId)
@@ -1719,9 +1703,7 @@ ${answer}`
           )
         : [],
       progress,
-      activeRequests: requests.filter(
-        (request) => request.state === 'pending' || request.state === 'claimed',
-      ).length,
+      activeRequests: facts.active.length,
       stopRequested: Boolean(this.repo.activeStop(requirement.reqId)),
     }
     return ok(`需求 ${reqId} 详情`, { ...detail, data: detail })

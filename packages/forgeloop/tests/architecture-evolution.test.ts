@@ -6,6 +6,7 @@ import {
   EVOLUTION_THRESHOLD_SOURCE,
   EvolutionInputError,
   evaluateEvolutionWindow,
+  evaluateEvolutionWindows,
   evaluateWeightedPropagationCost,
   evolutionWindowLabel,
   STANDARD_EVOLUTION_WINDOWS,
@@ -1514,6 +1515,84 @@ describe('standard evolution window suites', () => {
   const commits = Array.from({ length: 12 }, (_, index) =>
     commit('c' + (index + 1), index, [mod('src/a.ts', 1, 0)]),
   )
+
+  it('uses one classification pass for paired windows and never borrows a future graph', () => {
+    const inspected: string[] = []
+    const results = evaluateEvolutionWindows({
+      commits,
+      cutoff: 'c12',
+      windows: [
+        { kind: 'commits', count: 2 },
+        { kind: 'range', from: 'c2', to: 'c4' },
+        { kind: 'range', from: 'c1', to: 'c1' },
+      ],
+      classifyPath(path) {
+        inspected.push(path)
+        return 'production'
+      },
+      graphSnapshots: [standardGraph('c12'), { ...standardGraph('c4'), complete: false }],
+      complexitySnapshots: [
+        { commit: 'c12', files: [{ path: 'src/a.ts', lines: 20, complexity: 7 }] },
+      ],
+    })
+    expect(inspected).toHaveLength(12)
+    expect(results.map(({ evolution }) => evolution.window.selectedCommits)).toEqual([
+      ['c11', 'c12'],
+      ['c2', 'c3', 'c4'],
+      ['c1'],
+    ])
+    expect(results.map(({ propagation }) => propagation.graph.snapshotCommit)).toEqual([
+      'c12',
+      'c4',
+      null,
+    ])
+    expect(results.map(({ evolution }) => evolution.files[0]?.highPropagation)).toEqual([
+      false,
+      null,
+      null,
+    ])
+    expect(results.map(({ propagation }) => propagation.files[0]?.impactedFileCount)).toEqual([
+      2,
+      null,
+      null,
+    ])
+    expect(results.map(({ propagation }) => propagation.totalExposure)).toEqual([2, null, null])
+    expect(results.map(({ propagation }) => propagation.status)).toEqual([
+      'measured',
+      'partial',
+      'partial',
+    ])
+    expect(results.map(({ evolution }) => evolution.snapshots.complexityEndCommit)).toEqual([
+      'c12',
+      null,
+      null,
+    ])
+  })
+
+  it('keeps traffic, deletions and missing activity isolated across windows and calls', () => {
+    const input = {
+      commits: [
+        commit('c1', 0, [add('src/a.ts', 4)]),
+        commit('c2', 1, [del('src/a.ts', 4)]),
+        commit('c3', 2, [mod('docs/notes.md', 2, 0)]),
+      ],
+      cutoff: 'c3',
+      windows: [
+        { kind: 'commits' as const, count: 1 },
+        { kind: 'commits' as const, count: 2 },
+      ],
+      graphSnapshots: [standardGraph('c2')],
+    }
+    const batch = evaluateEvolutionWindows(input)
+    expect(batch[0]?.evolution.status).toBe('missing')
+    expect(batch[0]?.propagation.totalExposure).toBeNull()
+    expect(batch[1]?.evolution.files[0]?.deletedAtEnd).toBe(true)
+    expect(batch[1]?.propagation.totalExposure).toBe(0)
+    expect(evaluateEvolutionWindows({ ...input, graphSnapshots: [] })[1]?.propagation.status).toBe(
+      'partial',
+    )
+    expect(evaluateEvolutionWindows({ ...input, windows: [] })).toEqual([])
+  })
 
   it('evaluates the six standard windows in a stable order with the right boundaries', () => {
     expect(STANDARD_EVOLUTION_WINDOWS.map(evolutionWindowLabel)).toEqual([
