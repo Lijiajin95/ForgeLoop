@@ -118,6 +118,7 @@ let sendStatus: 'completed' | 'aborted' | 'timeout' | 'error'
 let attemptNumber = 1
 let preparations: Array<Record<string, unknown>> = []
 let prompts: string[] = []
+let transcripts: string[] = []
 let activityEvents: Array<Record<string, unknown>> = []
 let preparationUpdates: Array<[string, Record<string, unknown>]> = []
 let controlsMode: 'results' | 'null' = 'results'
@@ -334,6 +335,7 @@ function responseSession(sessionId: string): AgentSession {
     send: (turn) => {
       sentSessionIds.push(sessionId)
       prompts.push(turn.prompt)
+      transcripts.push(turn.transcriptPath)
       turn.onActivity?.(activityEvents)
       const next = responses.shift()
       if (next?.throw !== undefined) return Promise.reject(new Error(next.throw))
@@ -454,6 +456,7 @@ beforeEach(() => {
   preparations = []
   preparationUpdates = []
   prompts = []
+  transcripts = []
   controlsMode = 'results'
   devPrecheckCommand = []
   openAgentHandler = null
@@ -582,6 +585,7 @@ describe('legacy verification commands and controls', () => {
     })
     expect(prompts).toHaveLength(1)
     expect(prompts[0]).toContain('只准备测试材料')
+    expect(transcripts).toEqual([expect.stringContaining('verification-prep-material.jsonl')])
     expect(recorded).toHaveLength(1)
   })
 

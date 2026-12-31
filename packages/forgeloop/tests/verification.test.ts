@@ -1332,6 +1332,16 @@ function requirementForVerificationPlan(): {
   }
 }
 
+const absentDocumentControl = {
+  argv: [
+    'node',
+    '-e',
+    "if (!require('node:fs').existsSync('docs/absent-control.md')) {console.error('DOCUMENT_MISSING');process.exitCode=1}",
+  ],
+  expected_output: 'DOCUMENT_MISSING',
+  expect_failure: true,
+}
+
 function requirementVerificationPlanOf(
   options: { skipExtraScenario?: boolean; skipRules?: 'rule' | 'exception' } = {},
 ): string {
@@ -1351,8 +1361,7 @@ function requirementVerificationPlanOf(
         },
         {
           label: 'happy-path-negative',
-          argv: ['node', '-e', 'process.exit(1)'],
-          expect_failure: true,
+          ...absentDocumentControl,
         },
       ],
     },
@@ -1371,8 +1380,7 @@ function requirementVerificationPlanOf(
         },
         {
           label: 'reject-path-negative',
-          argv: ['node', '-e', 'process.exit(1)'],
-          expect_failure: true,
+          ...absentDocumentControl,
         },
       ],
     })
@@ -1807,8 +1815,7 @@ describe('verification check registry', () => {
             if (!hasNegative) {
               checks.push({
                 label: `control-${Math.random().toString(36).slice(2, 8)}`,
-                argv: ['node', '-e', 'process.exit(1)'],
-                expect_failure: true,
+                ...absentDocumentControl,
               })
             }
           }

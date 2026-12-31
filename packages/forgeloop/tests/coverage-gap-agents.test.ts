@@ -1593,3 +1593,43 @@ describe('task failure advice review attribution', () => {
     expect(requireValue(advice).actions.join('\n')).toContain('允许文件清单（空）')
   })
 })
+
+it.each([
+  { exitCode: 1, output: '' },
+  { exitCode: 1, output: '  ' },
+  { exitCode: null, output: 'missing input' },
+  { exitCode: undefined, output: 'missing input' },
+])('rejects business review with an unobservable control %j', ({ exitCode, output }) => {
+  const item = {
+    text: 'document',
+    status: 'pass' as const,
+    evidence: 'verified document',
+    commands: ['pos', 'neg'],
+  }
+  const issues = validateBusinessReview({
+    scenarios: ['document'],
+    acceptanceCriteria: ['document'],
+    requireControls: true,
+    review: {
+      verdict: 'pass',
+      summary: 'done',
+      findings: [],
+      blocking: [],
+      scenarios: [item],
+      acceptance: [item],
+      points: [],
+      businessRules: [],
+      exceptions: [],
+    },
+    runs: [
+      { label: 'pos', output: item.evidence, exitCode: 0 },
+      {
+        label: 'neg',
+        expectFailure: true,
+        output,
+        ...(exitCode === undefined ? {} : { exitCode }),
+      },
+    ],
+  })
+  expect(issues.join(' ')).toContain('错误对照')
+})

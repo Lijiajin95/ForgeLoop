@@ -34,6 +34,7 @@ import type {
   AgentTurnRequest,
 } from '../../packages/forgeloop/lib/runtime/agent-runner.js'
 
+import { m0DocumentChecks, measureRepairLimit } from './m0-verification.ts'
 import { requireVerificationContainer } from './verification-container.ts'
 import {
   arrayFieldOf,
@@ -313,11 +314,9 @@ const PLAN = JSON.stringify({
 })
 
 let verificationFails = false
+let repairRounds = 0
 
 function verificationPlan(): string {
-  const check = verificationFails
-    ? "console.log('AssertionError: expected docs/a.txt to exist');process.exit(1)"
-    : "const fs=require('node:fs');if(fs.existsSync('docs/a.txt')&&fs.existsSync('docs/b.txt')){console.log('verified ok');process.exit(0)}console.log('broken');process.exit(1)"
   return JSON.stringify({
     scenarios: [
       {
@@ -328,14 +327,7 @@ function verificationPlan(): string {
         method:
           '运行检查命令并核对输出；业务规则：文档内容由研发任务产出；异常与边界：文件缺失时验证失败',
         required: true,
-        checks: [
-          { label: 'smoke', argv: ['node', '-e', check], expected_output: 'verified ok' },
-          {
-            label: 'smoke-negative',
-            argv: ['node', '-e', 'process.exit(1)'],
-            expect_failure: true,
-          },
-        ],
+        checks: m0DocumentChecks(verificationFails),
       },
     ],
   })
@@ -406,7 +398,6 @@ function diagnosisText(input: {
 }
 
 interface RunnerOptions {
-  getRuntime: () => ForgeLoopRuntime | null
   opsDiagnosis: () => string
 }
 
@@ -418,52 +409,39 @@ function devReply(cwd: string, prompt: string): string {
 }
 
 function fixedReply(cwd: string): string {
+  if (verificationFails) repairRounds++
   mkdirSync(join(cwd, 'docs'), { recursive: true })
   writeFileSync(join(cwd, 'docs/a.txt'), `m0 fixed ${Date.now()}\n`)
   return 'fixed'
 }
 
-async function executeVerification(runtime: ForgeLoopRuntime, prompt: string): Promise<string> {
-  const reqId = /需求身份：(\S+)/.exec(prompt)?.[1] ?? ''
-  const labels = [...prompt.matchAll(/- label: (.+)/g)].map((match) =>
-    requireValue(match[1]).trim(),
-  )
-  for (const label of labels) {
-    const outcome = await runtime.runVerificationCheck(reqId, label)
-    if (!outcome.ok) throw new Error(outcome.text)
-  }
-  return JSON.stringify({ executed: labels, summary: 'executed' })
-}
-
 function fakeRunner(options: RunnerOptions): AgentLike {
   const sessionFor = (request: { role: string; cwd: string }): AgentSession => ({
     sessionId: `session-m0-${request.role}`,
-    async send(turn: AgentTurnRequest): Promise<AgentRunResult> {
-      const reply = (text: string): AgentRunResult => ({
-        status: 'completed',
-        text,
-        sessionId: `session-m0-${request.role}`,
-        reason: '',
-        transcriptPath: turn.transcriptPath,
-        durationMs: 1,
-        toolCalls: [],
+    send(turn: AgentTurnRequest): Promise<AgentRunResult> {
+      return asyncResult(() => {
+        const reply = (text: string): AgentRunResult => ({
+          status: 'completed',
+          text,
+          sessionId: `session-m0-${request.role}`,
+          reason: '',
+          transcriptPath: turn.transcriptPath,
+          durationMs: 1,
+          toolCalls: [],
+        })
+        if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解'))
+          return reply(PLAN)
+        if (request.role === 'dev' && turn.prompt.includes('当前任务：'))
+          return reply(devReply(request.cwd, turn.prompt))
+        if (request.role === 'dev' && turn.prompt.includes('发现缺陷'))
+          return reply(fixedReply(request.cwd))
+        if (request.role === 'verify' && turn.prompt.includes('现在只依据需求说明')) {
+          return reply(verificationPlan())
+        }
+        if (request.role === 'verify' && turn.prompt.includes('业务验收'))
+          return reply(BUSINESS_REVIEW)
+        throw new Error(`unexpected role/prompt：${request.role}`)
       })
-      if (request.role === 'dev' && turn.prompt.includes('技术方案与研发任务拆解'))
-        return reply(PLAN)
-      if (request.role === 'dev' && turn.prompt.includes('当前任务：'))
-        return reply(devReply(request.cwd, turn.prompt))
-      if (request.role === 'dev' && turn.prompt.includes('发现缺陷'))
-        return reply(fixedReply(request.cwd))
-      if (request.role === 'verify' && turn.prompt.includes('现在只依据需求说明')) {
-        return reply(verificationPlan())
-      }
-      if (request.role === 'verify' && turn.prompt.includes('你必须使用工具')) {
-        const runtime = requireValue(options.getRuntime(), 'runtime')
-        return reply(await executeVerification(runtime, turn.prompt))
-      }
-      if (request.role === 'verify' && turn.prompt.includes('业务验收'))
-        return reply(BUSINESS_REVIEW)
-      throw new Error(`unexpected role/prompt：${request.role}`)
     },
     close() {
       return asyncResult(() => {
@@ -509,12 +487,7 @@ let projectRoot = ''
 let runtime: ForgeLoopRuntime | null = null
 const opsDiagnosisPhase: 'fix' | 'plain' = 'fix'
 
-function configFor(
-  project: string,
-  recordsRoot: string,
-  root: string,
-  limits: { maxVerificationAttempts?: number } = {},
-): ForgeLoopConfig {
+function configFor(project: string, recordsRoot: string, root: string): ForgeLoopConfig {
   const target = {
     id: 'm0-target',
     toolId: 'm0-tool',
@@ -535,9 +508,6 @@ function configFor(
       formalTestTimeoutSeconds: 30,
       maxTaskAttempts: 2,
       failureRoundsPerGrant: 3,
-      ...(limits.maxVerificationAttempts === undefined
-        ? {}
-        : { maxVerificationAttempts: limits.maxVerificationAttempts }),
       autonomy: {
         enabled: true,
         // ops: 前缀只为运维修复需求显式放开；普通来源仍走 dsh-session。
@@ -599,7 +569,6 @@ function configFor(
 
 function makeRuntime(config: ForgeLoopConfig): ForgeLoopRuntime {
   const runner = fakeRunner({
-    getRuntime: () => runtime,
     opsDiagnosis: () => diagnosisText({ fixRequired: opsDiagnosisPhase === 'fix' }),
   })
   return new ForgeLoopRuntime({ ctx: {}, config, runner })
@@ -677,6 +646,8 @@ interface StopEvidence {
 interface LimitEvidence {
   readonly limitReqId: string
   readonly limitReason: string
+  readonly verificationAttempts: number
+  readonly repairRounds: number
 }
 
 interface Evidence {
@@ -911,11 +882,12 @@ async function runLimitScenario(context: Setup): Promise<LimitEvidence> {
   const { project, recordsRoot, root } = context
   requireRuntime().close()
   runtime = null
+  repairRounds = 0
   verificationFails = true
-  runtime = makeRuntime(configFor(project, recordsRoot, root, { maxVerificationAttempts: 1 }))
+  runtime = makeRuntime(configFor(project, recordsRoot, root))
   const limited = requireRuntime()
   const submitted = limited.submit({
-    text: 'M0-7 限额测试：验证必然失败，用于确认正数次数上限会停住',
+    text: 'M0-7 单次推进修复上限测试：连续缺失必需文档，确认自动修复三轮后阻断',
     by: 'owner',
     source: 'dsh-session:m0-loop:limit-leg',
   })
@@ -931,16 +903,21 @@ async function runLimitScenario(context: Setup): Promise<LimitEvidence> {
     '限额用尽后需求状态不是 blocked',
   )
   check(limited.repo.latestCommit(limitReqId) === null, '限额测试不应产生受控提交')
-  // 问题单仍开放时协调器会再排 advance（这是既有的跨请求重试语义）；
-  // 本轮只证明正数上限让当前执行停下并置 blocked，不宣称跨请求总次数封顶。
   const limitReason = limited.repo.getRequirement(limitReqId)?.blockedReason ?? ''
   check(limitReason.includes('问题单'), `限额用尽后没有留下问题单说明：${limitReason}`)
+  const measured = measureRepairLimit(
+    limited.repo.verificationAttempts(limitReqId),
+    repairRounds,
+    limitReason,
+  )
   verificationFails = false
   limited.close()
   runtime = null
   runtime = makeRuntime(configFor(project, recordsRoot, root))
-  console.log(`[m0-loop] M0-7 限额完成：${limitReqId} 在 1 次验证上限后 blocked`)
-  return { limitReqId, limitReason }
+  console.log(
+    `[m0-loop] M0-7 限额完成：${limitReqId} 验证 ${measured.verificationAttempts} 次，修复 ${measured.repairRounds} 轮后 blocked`,
+  )
+  return { limitReqId, ...measured }
 }
 
 async function runNegatives(): Promise<void> {
@@ -1006,9 +983,7 @@ function recordSummary(context: Setup, evidence: Evidence): void {
       reqId: evidence.stop.stopReqId,
       stopped: 'blocked',
       resumed: 'committed',
-      limitReqId: evidence.limit.limitReqId,
-      limit: 'maxVerificationAttempts=1 -> blocked',
-      limitReason: evidence.limit.limitReason,
+      ...evidence.limit,
     },
     s2: {
       eventId: evidence.s2.eventId,

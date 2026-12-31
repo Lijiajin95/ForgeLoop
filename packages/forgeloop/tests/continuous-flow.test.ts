@@ -166,6 +166,8 @@ function verificationPlan(
   }[],
   script?: string,
 ): string {
+  const missingDocument =
+    "if (!require('node:fs').existsSync('docs/absent-control.md')) {console.error('DOCUMENT_MISSING');process.exitCode=1}"
   const argv = script !== undefined ? ['node', script] : verificationSmokeArgv(fail, outside)
   return structuredVerificationOf({
     ...(failureClosures ? { failure_closures: failureClosures } : {}),
@@ -183,7 +185,8 @@ function verificationPlan(
           },
           {
             label: 'smoke-negative',
-            argv: ['node', '-e', 'process.exit(1)'],
+            argv: ['node', '-e', missingDocument],
+            expected_output: 'DOCUMENT_MISSING',
             expect_failure: true,
           },
         ],

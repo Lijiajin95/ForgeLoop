@@ -202,7 +202,11 @@ function checkItem(
     const negative = referenced.filter((run) => run.expectFailure === true)
     if (positive.length === 0) issues.push(`${what}没有引用正向测试命令：${text}`)
     if (negative.length === 0) issues.push(`${what}没有引用错误对照命令：${text}`)
-    if (negative.some((run) => run.exitCode === 0)) {
+    if (
+      negative.some(
+        (run) => !Number.isInteger(run.exitCode) || run.exitCode === 0 || !run.output.trim(),
+      )
+    ) {
       issues.push(`${what}引用的错误对照没有失败：${text}`)
     }
   }

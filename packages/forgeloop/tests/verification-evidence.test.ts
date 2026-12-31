@@ -65,7 +65,17 @@ function regression(label: string): Record<string, unknown> {
 }
 
 function control(label: string): Record<string, unknown> {
-  return { label, argv: ['node', '-e', 'process.exit(1)'], expect_failure: true }
+  return {
+    label,
+    argv: [
+      'node',
+      '-e',
+      "if (!require('node:fs').existsSync(process.argv[1])) {console.error('expected failure');process.exitCode=1}",
+      'docs/absent-control.md',
+    ],
+    expected_output: 'expected failure',
+    expect_failure: true,
+  }
 }
 
 describe('per-scenario acceptance evidence', () => {
@@ -110,7 +120,13 @@ describe('per-scenario acceptance evidence', () => {
           checks: [
             {
               label: 'ac2-negative',
-              argv: ['node', '-e', 'process.exit(1)'],
+              argv: [
+                'node',
+                '-e',
+                "if (!require('node:fs').existsSync(process.argv[1])) {console.error('expected failure');process.exitCode=1}",
+                'docs/absent-control.md',
+              ],
+              expected_output: 'expected failure',
               expect_failure: true,
             },
             regression('regression-only'),

@@ -394,6 +394,7 @@ ${feedback}`
         label: item.label,
         argv: item.argv,
         exitCode: item.exitCode,
+        expectFailure: item.expectFailure === true,
         output: item.output,
         logPath: item.logPath,
         logSha256: item.logSha256,
@@ -424,12 +425,7 @@ ${feedback}`
       review = repaired.review
       businessRun = repaired.run
     }
-    const checkRuns = runs.map((run) => ({
-      label: run.label,
-      output: run.output,
-      exitCode: run.exitCode,
-    }))
-    let issues = this.validateReview(input, review, checkRuns)
+    let issues = this.validateReview(input, review)
     if (review.verdict === 'pass' && issues.length > 0) {
       const retried = await this.correctBusinessReview(
         input,
@@ -440,20 +436,12 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       if (!retried.ok) return retried
       review = retried.review
       businessRun = retried.run
-      issues = this.validateReview(input, review, checkRuns)
+      issues = this.validateReview(input, review)
     }
     return { ok: true as const, review, businessRun, issues }
   }
 
-  private validateReview(
-    input: LegacyBusinessReviewInput,
-    review: BusinessReview,
-    runs: readonly {
-      readonly label: string
-      readonly output: string
-      readonly exitCode: number | null
-    }[],
-  ): string[] {
+  private validateReview(input: LegacyBusinessReviewInput, review: BusinessReview): string[] {
     return validateBusinessReview({
       scenarios: input.analysis.scenarios,
       acceptanceCriteria: input.analysis.acceptanceCriteria,
@@ -462,7 +450,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       businessPoints: input.analysis.businessPoints,
       acceptanceItems: input.analysis.acceptanceItems,
       review,
-      runs,
+      runs: input.runs,
     })
   }
 
@@ -1167,7 +1155,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
               : `${priorText}上一次测试执行准备未通过校验：\n${previousIssues}\n\n请只输出修正后的完整 JSON：` +
                 `每个 required 场景至少一条 category=acceptance 且 expect_failure=false 的检查；` +
                 `引用 acceptance_ids 的必过场景必须自带该正向检查；每个 required 场景至少一条 ` +
-                `expect_failure=true 的真实错误对照；场景原文不得改写。只输出 JSON。`,
+                `expect_failure=true 的真实错误对照，expected_output 必须指向目标业务错误；场景原文不得改写。只输出 JSON。`,
           timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
           transcriptPath: join(
             input.dir,
@@ -1477,7 +1465,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
             ),
           }),
           timeoutMs: this.deps.config.agent.timeoutSeconds * 1000,
-          transcriptPath: join(dir, 'verification-execution.jsonl'),
+          transcriptPath: join(dir, 'verification-prep-material.jsonl'),
           signal: request.signal,
         })
         agentNote = agentNoteOf(run.text)

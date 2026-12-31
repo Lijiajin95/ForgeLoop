@@ -34,7 +34,7 @@ const positive = (label: string): VerificationCheckPlan => ({
 const negative = (label: string): VerificationCheckPlan => ({
   label,
   argv: ['node', '-e', '1'],
-  expectedOutput: '',
+  expectedOutput: 'invalid input',
   expectFailure: true,
 })
 
@@ -45,7 +45,7 @@ function run(label: string, exitCode = 0): VerificationCheckRun {
     exitCode,
     timedOut: false,
     aborted: false,
-    output: 'ok',
+    output: exitCode === 0 ? 'ok' : 'invalid input',
     durationMs: 1,
   }
 }
@@ -217,4 +217,27 @@ describe('pre-execution negative control readiness', () => {
     expect(issues).toContain('必过场景缺少正向验收检查：只有对照')
     expect(issues.some((issue) => issue.includes('空场景'))).toBe(false)
   })
+})
+
+it('requests a target failure assertion before executing a new negative control', () => {
+  const plan: VerificationPlan = {
+    scenarios: [
+      {
+        scenario: '主路径',
+        acceptanceCriterion: '可见',
+        method: '测试',
+        required: true,
+        checks: [
+          positive('pos'),
+          { ...negative('neg'), expectedOutput: ' ', argv: ['node', '-e', 'process.exit(1)'] },
+        ],
+      },
+    ],
+  }
+  expect(
+    validateRequirementVerificationPlan(
+      { scenarios: ['主路径'], acceptanceCriteria: ['可见'] },
+      plan,
+    ).join(' '),
+  ).toMatch(/neg.*expected_output/)
 })

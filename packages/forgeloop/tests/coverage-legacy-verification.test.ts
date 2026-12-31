@@ -647,91 +647,105 @@ function omitArchivedDetails() {
     )
 }
 
-describe('legacy verification script repair', () => {
-  const repairDesign: VerificationPlan = {
+const repairDesign: VerificationPlan = {
+  scenarios: [
+    {
+      scenario: '完成改动',
+      acceptanceCriterion: '改动可见',
+      method: '检查文件',
+      required: true,
+      checks: [],
+    },
+  ],
+}
+
+function preparation(kind: 'broken' | 'fixed', closures = true): string {
+  const checks =
+    kind === 'fixed'
+      ? [
+          {
+            label: 'check-ok',
+            argv: ['node', '-e', 'console.log("check ok")'],
+            expected_output: 'check ok',
+            category: 'acceptance',
+            expect_failure: false,
+          },
+        ]
+      : [
+          {
+            label: 'check-broken',
+            argv: ['node', '-e', 'process.exit(4)'],
+            expected_output: '',
+            category: 'acceptance',
+            expect_failure: false,
+          },
+        ]
+  return JSON.stringify({
     scenarios: [
       {
         scenario: '完成改动',
-        acceptanceCriterion: '改动可见',
-        method: '检查文件',
-        required: true,
-        checks: [],
+        checks: [
+          ...checks,
+          {
+            label: 'check-guard',
+            argv: [
+              'node',
+              '-e',
+              "if(!process.argv[1]){console.error('missing input');process.exitCode=1}",
+            ],
+            expected_output: 'missing input',
+            category: 'regression',
+            expect_failure: true,
+          },
+        ],
       },
     ],
-  }
-
-  function preparation(kind: 'broken' | 'fixed', closures = true): string {
-    const checks =
-      kind === 'fixed'
-        ? [
-            {
-              label: 'check-ok',
-              argv: ['node', '-e', 'console.log("check ok")'],
-              expected_output: 'check ok',
-              category: 'acceptance',
-              expect_failure: false,
-            },
-          ]
-        : [
-            {
-              label: 'check-broken',
-              argv: ['node', '-e', 'process.exit(4)'],
-              expected_output: '',
-              category: 'acceptance',
-              expect_failure: false,
-            },
-          ]
-    return JSON.stringify({
-      scenarios: [
-        {
-          scenario: '完成改动',
-          checks: [
-            ...checks,
-            {
-              label: 'check-guard',
-              argv: ['node', '-e', 'process.exit(1)'],
-              expected_output: '',
-              category: 'regression',
-              expect_failure: true,
-            },
-          ],
-        },
-      ],
-      ...(kind === 'fixed'
-        ? {
-            change_reason: '上一轮脚本在 ESM 下 require 报错，等价重写检查脚本',
-            ...(closures
-              ? {
-                  failure_closures: [
-                    {
-                      argv: ['node', '-e', 'process.exit(4)'],
-                      reason: '上一轮脚本自身 ESM 报错，等价重写为 check-ok',
-                      replacement_label: 'check-ok',
-                    },
-                  ],
-                }
-              : {}),
-          }
-        : {}),
-    })
-  }
-
-  const repairedBusinessReview = JSON.stringify({
-    verdict: 'pass',
-    summary: '改动可见',
-    findings: [],
-    blocking: [],
-    scenarios: [
-      { scenario: '完成改动', status: 'pass', evidence: 'check ok', commands: ['check-ok'] },
-    ],
-    acceptance: [
-      { criterion: '改动可见', status: 'pass', evidence: 'check ok', commands: ['check-ok'] },
-    ],
-    business_rules: [],
-    exceptions: [],
-    points: [],
+    ...(kind === 'fixed'
+      ? {
+          change_reason: '上一轮脚本在 ESM 下 require 报错，等价重写检查脚本',
+          ...(closures
+            ? {
+                failure_closures: [
+                  {
+                    argv: ['node', '-e', 'process.exit(4)'],
+                    reason: '上一轮脚本自身 ESM 报错，等价重写为 check-ok',
+                    replacement_label: 'check-ok',
+                  },
+                ],
+              }
+            : {}),
+        }
+      : {}),
   })
+}
 
+const repairedBusinessReview = JSON.stringify({
+  verdict: 'pass',
+  summary: '改动可见',
+  findings: [],
+  blocking: [],
+  scenarios: [
+    {
+      scenario: '完成改动',
+      status: 'pass',
+      evidence: 'check ok',
+      commands: ['check-ok', 'check-guard'],
+    },
+  ],
+  acceptance: [
+    {
+      criterion: '改动可见',
+      status: 'pass',
+      evidence: 'check ok',
+      commands: ['check-ok', 'check-guard'],
+    },
+  ],
+  business_rules: [],
+  exceptions: [],
+  points: [],
+})
+
+describe('legacy verification script repair', () => {
   const executionSummary = JSON.stringify({ executed: 'done', summary: 'done' })
 
   const scripts = {
@@ -759,6 +773,22 @@ describe('legacy verification script repair', () => {
     integrityIssues: [],
     startedAt: '2026-11-03T10:00:00.000Z',
   }
+
+  it('rejects a live business review that cites only the positive result', async () => {
+    snapshot = { ...scripts, runs: scripts.runs.filter((r) => r.label !== 'check-broken') }
+    const prompts: string[] = []
+    const outcome = await verify(repairDesign, (turn) => {
+      if (turn.prompt.includes('只做执行准备'))
+        return Promise.resolve(completed(preparation('fixed', false)))
+      prompts.push(turn.prompt)
+      return Promise.resolve(completed(repairedBusinessReview.replaceAll(',"check-guard"', '')))
+    })
+    expect(prompts[0]).toContain('### check-ok\n正向检查')
+    expect(prompts[0]).toContain('### check-guard\n错误对照（预期失败）')
+    expect(prompts[0]).toContain('同时引用正向检查和错误对照')
+    expect(outcome.state).toBe('block')
+    expect(outcome.detail).toContain('错误对照')
+  })
 
   it('serves omitted output only during the matching read-only business review', async () => {
     const output = 'A'.repeat(4200) + 'hidden-fact' + 'B'.repeat(4200) + 'check ok'
@@ -1031,6 +1061,7 @@ describe('legacy verification attempt boundaries', () => {
     snapshot = { runs: [], integrityIssues: [], startedAt: '2026-11-03T10:00:00.000Z' }
     const first = requireValue((await verify()).verification)
     rmSync(join(dirname(first.reportPath), 'verification-plan.json'))
+    writeFileSync(join(dirname(first.reportPath), 'verification-prep-material.jsonl'), '{}\n')
     const next = await verify()
     expect(next.verification?.attemptNumber).toBe(2)
     expect(next.detail).toContain('验证计划缺少命令执行记录')

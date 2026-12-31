@@ -18,6 +18,14 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { indexContainerRuns } from './metrics-archive-import.ts'
 import { launch } from './platform.ts'
+import {
+  paidBudget,
+  checkBudget,
+  reserveStart,
+  runWithBudget,
+  timeoutSeconds,
+  type StartReceipt,
+} from './verification-budget.ts'
 import { modelProxyProbe } from './verification-model-probe.ts'
 import { writeVerificationCredentials } from './verification-credentials.ts'
 import {
@@ -311,20 +319,33 @@ export function preflightGateNeeded(target: VerificationTarget): boolean {
   return VERIFICATION_TARGETS[target].model !== 'none' && target !== 'model-preflight'
 }
 
+function runScript(script: string, deadline: number | null): number {
+  const left = deadline === null ? undefined : deadline - Date.now()
+  if (left !== undefined && left <= 0) return 124
+  const result = spawnSync(process.execPath, [`scripts/ts/${script}.ts`], {
+    ...(left === undefined ? {} : { timeout: left, killSignal: 'SIGKILL' }),
+    cwd: ROOT,
+    stdio: 'inherit',
+  })
+  if (result.error) {
+    if ('code' in result.error && result.error.code === 'ETIMEDOUT') return 124
+    throw result.error
+  }
+  return result.status ?? 1
+}
+
 function inside(target: VerificationTarget): number {
   requireVerificationContainer()
   const scripts = VERIFICATION_TARGETS[target].scripts
+  const deadline = preflightGateNeeded(target)
+    ? Date.now() + timeoutSeconds(process.env) * 1000
+    : null
   const runs: Array<{ script: string; exitCode: number }> = []
   mkdirSync(join(ROOT, 'reports'), { recursive: true })
   try {
     if (preflightGateNeeded(target)) {
-      const gate = spawnSync(process.execPath, ['scripts/ts/verification-preflight.ts'], {
-        cwd: ROOT,
-        stdio: 'inherit',
-      })
-      const gateCode = gate.status ?? 1
+      const gateCode = runScript('verification-preflight', deadline)
       runs.push({ script: 'verification-preflight', exitCode: gateCode })
-      if (gate.error) throw gate.error
       if (gateCode !== 0) return gateCode
     }
     const names = process.env['FORGELOOP_VERIFICATION_KEY_NAMES']
@@ -335,13 +356,8 @@ function inside(target: VerificationTarget): number {
         process.env,
       )
     for (const script of scripts) {
-      const result = spawnSync(process.execPath, [`scripts/ts/${script}.ts`], {
-        cwd: ROOT,
-        stdio: 'inherit',
-      })
-      const exitCode = result.status ?? 1
+      const exitCode = runScript(script, deadline)
       runs.push({ script, exitCode })
-      if (result.error) throw result.error
       if (exitCode !== 0) return exitCode
     }
     return 0
@@ -496,6 +512,7 @@ interface VerificationEvidenceRequest {
   readonly docker: DockerCommand | undefined
   readonly usesModel: boolean
   readonly proxy: string
+  readonly budget?: StartReceipt | undefined
   readonly modelPins?: string
 }
 
@@ -550,10 +567,11 @@ export function recordVerificationEvidence(request: VerificationEvidenceRequest)
         identity,
         exitCode,
         recordedAt: new Date().toISOString(),
+        budget: request.budget,
         ...(request.modelPins === undefined || request.modelPins === ''
           ? {}
           : { modelPins: request.modelPins }),
-        ...(preflight === undefined ? {} : { preflight }),
+        preflight,
       },
       null,
       2,
@@ -637,7 +655,14 @@ export function verificationRunIdentity(target: VerificationTarget, prefix: stri
   return { run, container }
 }
 
-async function verify(target: VerificationTarget): Promise<number> {
+function prepareRun(target: VerificationTarget) {
+  const budget = paidBudget(target, process.env)
+  const reports = join(
+    dirname(git(['rev-parse', '--path-format=absolute', '--git-common-dir'])),
+    'reports',
+  )
+  const ledger = join(reports, 'verification-budget')
+  if (budget) checkBudget(ledger, budget)
   const settings = verificationSettings(target, process.env)
   const { run, container } = verificationRunIdentity(
     target,
@@ -646,17 +671,33 @@ async function verify(target: VerificationTarget): Promise<number> {
   const proxy = `${container}-model`
   const usesModel = settings.modelHosts.length > 0
   const network = usesModel ? container : 'none'
+  const report = join(reports, 'docker-verification', run)
+  return { budget, ledger, settings, run, container, proxy, usesModel, network, report }
+}
+
+export function startVerificationContainer(
+  client: Pick<Docker, 'attached' | 'sync'>,
+  identity: { readonly container: string; readonly proxy: string },
+  signal: AbortSignal,
+  receipt?: StartReceipt,
+) {
+  const start = (current: AbortSignal) =>
+    client.attached(['start', '--attach', identity.container], current)
+  if (!receipt) return start(signal)
+  return runWithBudget(receipt, signal, start, () => {
+    client.sync(['kill', identity.proxy, identity.container], {}, true)
+  })
+}
+
+async function verify(target: VerificationTarget): Promise<number> {
+  const prepared = prepareRun(target)
+  const { budget, ledger, settings, run, container, proxy, usesModel, network, report } = prepared
   const pending = createPendingInput()
   const { control, stop } = installAbortHandlers()
   let docker: Docker | undefined
   let launched = false
   let exitCode = 1
-  const report = join(
-    dirname(git(['rev-parse', '--path-format=absolute', '--git-common-dir'])),
-    'reports',
-    'docker-verification',
-    run,
-  )
+  let receipt: StartReceipt | undefined
   let identity: VerificationIdentity | null = null
   let modelPins = ''
   try {
@@ -675,6 +716,7 @@ async function verify(target: VerificationTarget): Promise<number> {
     identity = built
 
     const env = { ...settings.env }
+    if (budget) env['FORGELOOP_VERIFY_TIMEOUT_SECONDS'] = String(budget.timeoutSeconds)
     const mountTargets: string[] = []
     stageVerificationInputs({ settings, pending, mountTargets, env, identity: built })
     const proxyAddressForRun = usesModel
@@ -716,7 +758,11 @@ async function verify(target: VerificationTarget): Promise<number> {
     ) {
       throw new Error('验证容器网络与本轮隔离要求不一致')
     }
-    exitCode = await docker.attached(['start', '--attach', container], control.signal)
+    if (budget) {
+      control.signal.throwIfAborted()
+      receipt = reserveStart(ledger, budget, target, run)
+    }
+    exitCode = await startVerificationContainer(docker, prepared, control.signal, receipt)
     return exitCode
   } finally {
     try {
@@ -733,6 +779,7 @@ async function verify(target: VerificationTarget): Promise<number> {
         usesModel,
         proxy,
         modelPins,
+        budget: receipt,
       })
     } finally {
       releaseVerification({

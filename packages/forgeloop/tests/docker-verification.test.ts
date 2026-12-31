@@ -1,3 +1,4 @@
+import { reserveStart } from '../../../scripts/ts/verification-budget.ts'
 import { describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { indexContainerRuns } from '../../../scripts/ts/metrics-archive-import.ts'
@@ -17,6 +18,7 @@ import {
   proxyAddress,
   verificationRunName,
   verificationRunIdentity,
+  startVerificationContainer,
   pinnedUpstreams,
   preflightGateNeeded,
   explicitDockerSocket,
@@ -127,6 +129,64 @@ it('selects source preparation only for self delivery and keeps all offline chec
 })
 
 describe('verification evidence', () => {
+  it('targets the named container on start and cancellation while preserving the receipt run', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fl-budget-target-'))
+    try {
+      const { run, container } = verificationRunIdentity('real-self-e2e', 'fl-trial')
+      const proxy = container + '-model'
+      const budget = { batch: 'trial', maxStarts: 1, timeoutSeconds: 30 }
+      const receipt = reserveStart(root, budget, 'real-self-e2e', run)
+      const calls: string[][] = []
+      const control = new AbortController()
+      const pending = startVerificationContainer(
+        {
+          attached(args, signal) {
+            calls.push([...args])
+            return new Promise<number>((resolve) =>
+              signal.addEventListener('abort', () => resolve(0), { once: true }),
+            )
+          },
+          sync(args) {
+            calls.push([...args])
+            return ''
+          },
+        },
+        { container, proxy },
+        control.signal,
+        receipt,
+      )
+      control.abort()
+      expect(await pending).toBe(130)
+      expect(calls).toEqual([
+        ['start', '--attach', container],
+        ['kill', proxy, container],
+      ])
+      expect(receipt).toMatchObject({ status: 'cancelled', number: 1 })
+      expect(() => reserveStart(root, budget, 'real-self-e2e', container)).toThrow('耗尽')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+  it('returns the offline container exit status without requiring a paid receipt', async () => {
+    const identity = verificationRunIdentity('e2e', 'fl-offline')
+    const calls: string[][] = []
+    const code = await startVerificationContainer(
+      {
+        attached(args) {
+          calls.push([...args])
+          return Promise.resolve(7)
+        },
+        sync() {
+          throw Error('unexpected stop')
+        },
+      },
+      { ...identity, proxy: identity.container + '-model' },
+      new AbortController().signal,
+    )
+    expect(code).toBe(7)
+    expect(calls).toEqual([['start', '--attach', identity.container]])
+  })
+
   it('retains the default identity and existing non-self prefixes while rejecting unsafe names', () => {
     const standard = verificationRunIdentity('real-self-e2e', undefined)
     expect(standard.run).toBe(standard.container)
@@ -218,6 +278,15 @@ describe('verification evidence', () => {
       recordVerificationEvidence({
         report,
         target: 'real-self-e2e',
+        budget: {
+          batch: 'trial',
+          maxStarts: 2,
+          number: 1,
+          timeoutSeconds: 30,
+          elapsedMs: 1024,
+          status: 'failed',
+          startedAt: '2026-12-30T00:00:00Z',
+        },
         run: 'run-1',
         network: 'net-1',
         identity: null,
@@ -226,6 +295,11 @@ describe('verification evidence', () => {
         docker,
         usesModel: false,
         proxy: 'proxy-1',
+      })
+      expect(JSON.parse(readFileSync(join(report, 'container.json'), 'utf8'))).toMatchObject({
+        run: 'run-1',
+        exitCode: 1,
+        budget: { batch: 'trial', number: 1, status: 'failed', elapsedMs: 1024 },
       })
       expect(readFileSync(join(report, 'container.log'), 'utf8')).toBe('coordinator exited 1')
       expect(calls.some((args) => args[0] === 'cp')).toBe(true)

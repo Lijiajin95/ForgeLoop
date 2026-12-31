@@ -177,7 +177,13 @@ const VERIFICATION_PLAN = structuredVerificationOf({
         },
         {
           label: 'smoke-negative',
-          argv: ['node', '-e', 'process.exit(1)'],
+          argv: [
+            'node',
+            '-e',
+            "if (!require('node:fs').existsSync(process.argv[1])) {console.error('DOCUMENT_MISSING');process.exitCode=1}",
+            'docs/absent-control.md',
+          ],
+          expected_output: 'DOCUMENT_MISSING',
           expect_failure: true,
         },
       ],

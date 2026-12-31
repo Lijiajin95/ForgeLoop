@@ -25,6 +25,8 @@ import { request, type APIRequestContext } from 'playwright-core'
 import { launch, terminate } from './platform.ts'
 import { createWorkspaceSession, ensureWorkspace, promptSession, readBoard } from './web-rpc.ts'
 
+import { assertProofCommit } from './verification-assertions.ts'
+import { writeUsage } from './verification-usage.ts'
 import { requireVerificationContainer, verificationCandidate } from './verification-container.ts'
 import { parseJsonRecord, recordOf } from './support/runtime.ts'
 
@@ -39,7 +41,7 @@ const TOKEN = `E2E-${Date.now().toString(36).toUpperCase()}`
 const REQUIREMENT = [
   `在项目中创建 docs/e2e-proof.md，文件第一行必须包含标记 ${TOKEN}。`,
   '不要修改其他文件。',
-  `验收标准：docs/e2e-proof.md 存在且包含 ${TOKEN}。`,
+  `验收标准：仅新增 docs/e2e-proof.md，且首行包含 ${TOKEN}。`,
 ].join('\n')
 
 function positiveInt(raw: string | undefined, fallback: number): number {
@@ -197,7 +199,7 @@ async function pollCommitted(
   )
 }
 
-function assertDelivered(detail: Record<string, unknown>): void {
+function assertDelivered(detail: Record<string, unknown>, base: string): void {
   const commit = detail['commit']
   if (typeof commit !== 'object' || commit === null)
     throw new Error('需求已 committed 但没有受控提交记录')
@@ -205,15 +207,7 @@ function assertDelivered(detail: Record<string, unknown>): void {
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) {
     throw new Error(`受控提交摘要异常：${JSON.stringify(sha)}`)
   }
-  const files = git(['show', '--name-only', '--pretty=format:', sha], PROJECT_DIR)
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-  if (!files.includes('docs/e2e-proof.md')) {
-    throw new Error(`受控提交没有包含 docs/e2e-proof.md；实际文件：${files.join('、')}`)
-  }
-  const content = git(['show', `${sha}:docs/e2e-proof.md`], PROJECT_DIR)
-  if (!content.includes(TOKEN)) throw new Error('受控提交中的证明文件缺少 E2E 标记')
+  assertProofCommit((args) => git(args, PROJECT_DIR), base, sha, TOKEN)
   const plan = detail['latestPlan']
   if (typeof plan !== 'object' || plan === null) throw new Error('需求完成但没有任务包记录')
   const artifacts = detail['artifacts']
@@ -239,6 +233,7 @@ try {
   mkdirSync(BASE_PROJECT_DIR, { recursive: true })
   mkdirSync(HOME, { recursive: true })
   makeProject()
+  const base = git(['rev-parse', 'HEAD'], PROJECT_DIR).trim()
   writeFileSync(
     CONFIG_PATH,
     `${JSON.stringify(
@@ -267,7 +262,7 @@ try {
           commitCheckCommand: [
             'node',
             '-e',
-            `const fs=require('node:fs');const t=fs.readFileSync('docs/e2e-proof.md','utf8');if(!t.includes(${JSON.stringify(TOKEN)}))process.exit(1)`,
+            `const fs=require('node:fs');const t=fs.readFileSync('docs/e2e-proof.md','utf8');if(!t.split(/[\\r\\n]/,1)[0].includes(${JSON.stringify(TOKEN)}))process.exit(1)`,
           ],
         },
         ops: { enabled: false },
@@ -326,7 +321,7 @@ try {
   const reqId = await waitForRequirement(context, businessSession)
   log(`真实模型已通过工作区业务会话受理需求 ${reqId}`)
   const detail = await pollCommitted(context, businessSession, reqId)
-  assertDelivered(detail)
+  assertDelivered(detail, base)
 
   const reports = join(ROOT, 'reports')
   mkdirSync(reports, { recursive: true })
@@ -341,6 +336,7 @@ try {
 } finally {
   await context?.dispose()
   terminate(child)
+  writeUsage(join(ROOT, 'reports'), [RECORDS])
   rmSync(workspace, { recursive: true, force: true })
 }
 process.exitCode = exitCode

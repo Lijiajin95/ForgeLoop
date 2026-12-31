@@ -333,14 +333,24 @@ describe('isolated self-upgrade dispatch', () => {
 
   const allowed = {
     SELF: 'true',
+    RAW_EVIDENCE: 'false',
+    PRIVATE_REPO: 'false',
     HOST: 'false',
     GITHUB_RUN_ATTEMPT: '1',
+    FORGELOOP_VERIFY_TIMEOUT_SECONDS: '3600',
     ENABLED: 'true',
     GITHUB_REF: 'refs/heads/main',
     DEFAULT_BRANCH: 'main',
   }
   it.each([
     { name: 'authorized first run', env: allowed, code: 0 },
+    { name: 'public raw archive', env: { ...allowed, RAW_EVIDENCE: 'true' }, code: 1 },
+    {
+      name: 'private raw archive',
+      env: { ...allowed, RAW_EVIDENCE: 'true', PRIVATE_REPO: 'true' },
+      code: 0,
+    },
+    { name: 'missing timeout', env: { ...allowed, FORGELOOP_VERIFY_TIMEOUT_SECONDS: '' }, code: 1 },
     { name: 'missing opt-in', env: { ...allowed, SELF: 'false' }, code: 1 },
     { name: 'simultaneous host run', env: { ...allowed, HOST: 'true' }, code: 1 },
     { name: 'rerun', env: { ...allowed, GITHUB_RUN_ATTEMPT: '2' }, code: 1 },
@@ -353,5 +363,59 @@ describe('isolated self-upgrade dispatch', () => {
       encoding: 'utf8',
     })
     expect(result.status, result.stderr).toBe(code)
+  })
+})
+
+it('bounds both paid release paths and leaves the offline candidate unmetered', () => {
+  const workflow = read('.github/workflows/release.yml')
+  const host = jobSection(workflow, 'real-host')
+  const self = jobSection(workflow, 'real-self')
+  expect(jobSection(workflow, 'candidate')).not.toContain('FORGELOOP_VERIFY_BATCH')
+  expect(host).toMatch(/just verify-image-build[\s\S]+just verify-plugin verify-e2e/)
+  expect(host).toContain("FORGELOOP_VERIFY_MAX_STARTS: '2'")
+  expect(self).toContain("FORGELOOP_VERIFY_MAX_STARTS: '1'")
+  for (const job of [host, self]) {
+    expect(job).toContain('FORGELOOP_VERIFY_BATCH: release-${{ github.run_id }}')
+    expect(job).toContain('FORGELOOP_VERIFY_TIMEOUT_SECONDS: ${{ inputs.paid_timeout_seconds }}')
+    expect(job).toMatch(/GITHUB_RUN_ATTEMPT|github.run_attempt != 1/)
+  }
+})
+
+describe('paid verification artifact privacy', () => {
+  const workflow = read('.github/workflows/release.yml')
+  const self = jobSection(workflow, 'real-self')
+  it.each(['real-host', 'real-self'])(
+    'only publishes named summaries after %s succeeds or fails',
+    (job) => {
+      const uploads = jobSection(workflow, job).split('- uses: actions/upload-artifact@').slice(1)
+      const standard = uploads.filter((step) => step.includes('if: always()\n'))
+      expect(standard).toHaveLength(1)
+      const paths = standard.flatMap((step) =>
+        step
+          .split(/\r?\n/u)
+          .filter((line) => line.includes('reports/docker-verification/'))
+          .map((line) => line.trim()),
+      )
+      expect(paths).toEqual([
+        'reports/docker-verification/*/container.json',
+        'reports/docker-verification/*/scenario.json',
+        'reports/docker-verification/*/verification-usage.json',
+        ...(job === 'real-self'
+          ? [
+              'reports/docker-verification/*/real-self-e2e.json',
+              'reports/docker-verification/*/real-self-stages.jsonl',
+            ]
+          : []),
+      ])
+      expect(uploads).toHaveLength(job === 'real-self' ? 2 : 1)
+    },
+  )
+  it('requires an explicit private repository diagnostic request for raw evidence', () => {
+    const uploads = self.split('- uses: actions/upload-artifact@').slice(1)
+    const raw = uploads.filter((step) => step.includes('real-self-evidence/'))
+    expect(raw).toHaveLength(1)
+    expect(raw[0]).toContain('if: always() && inputs.evidence && github.event.repository.private')
+    expect(self).toContain('RAW_EVIDENCE: ${{ inputs.evidence }}')
+    expect(self).toContain('PRIVATE_REPO: ${{ github.event.repository.private }}')
   })
 })
