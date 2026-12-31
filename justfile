@@ -114,9 +114,20 @@ architecture-contract-check:
 worktree-start task branch="":
     {{ node }} scripts/ts/worktree-start.ts {{ quote(task) }} {{ if branch != "" { quote(branch) } else { "" } }}
 
-# 快进合并并清理 worktree/分支
 worktree-merge branch:
-    {{ node }} scripts/ts/worktree-merge.ts {{ quote(branch) }}
+    {{ node }} {{ quote(justfile_directory() / 'scripts/ts/worktree-merge.ts') }} {{ quote(branch) }}
+
+worktree-status:
+    {{ node }} {{ quote(justfile_directory() / 'scripts/ts/worktree-merge.ts') }} --status
+
+worktree-sync:
+    {{ node }} {{ quote(justfile_directory() / 'scripts/ts/worktree-merge.ts') }} --sync
+
+worktree-resume:
+    {{ node }} {{ quote(justfile_directory() / 'scripts/ts/worktree-merge.ts') }} --resume
+
+worktree-withdraw branch sha:
+    {{ node }} {{ quote(justfile_directory() / 'scripts/ts/worktree-merge.ts') }} --withdraw {{ quote(branch) }} {{ quote(sha) }}
 
 # 提交前本地轻量门禁（强制关闭变异）
 precommit:

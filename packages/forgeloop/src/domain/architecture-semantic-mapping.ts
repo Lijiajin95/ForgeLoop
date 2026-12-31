@@ -11,7 +11,7 @@ export {
   type SemanticRef,
   type SymbolReference,
 } from './architecture-semantic-blocks.js'
-export const SEMANTIC_MAPPING_ALGORITHM_VERSION = 'semantic-mapping-v1'
+export const SEMANTIC_MAPPING_ALGORITHM_VERSION = 'semantic-mapping-v2'
 
 export type LibraryStatus = 'confirmed' | 'draft' | 'superseded'
 
@@ -196,6 +196,8 @@ export interface CapabilityMetric {
   readonly componentCount: number
   readonly productionFileCount: number
   readonly ruleCount: number
+  readonly ruleIds: readonly string[]
+  readonly comparableFileCount: number
   readonly cohesion: number | null
 }
 
@@ -1139,24 +1141,26 @@ function capabilityMetricsOf(
     const capabilityRules = new Set(
       knownSorted(params.graph.capabilityRules.get(capabilityId), ruleSet),
     )
-    let cohesion: number | null = null
-    if (files.length > 0) {
-      let total = 0
+    let total = 0
+    let comparableFileCount = 0
+    if (capabilityRules.size > 0) {
       for (const file of files) {
         const fileRules = rulesAtFile.get(file)
         if (fileRules === undefined || fileRules.size === 0) continue
         let shared = 0
         for (const rule of fileRules) if (capabilityRules.has(rule)) shared += 1
         total += shared / fileRules.size
+        comparableFileCount += 1
       }
-      cohesion = total / files.length
     }
     result.push({
       capabilityId,
       componentCount: components.length,
       productionFileCount: files.length,
       ruleCount: capabilityRules.size,
-      cohesion,
+      ruleIds: [...capabilityRules],
+      comparableFileCount,
+      cohesion: comparableFileCount === 0 ? null : total / comparableFileCount,
     })
   }
   return result
@@ -1305,7 +1309,10 @@ function buildMetrics(params: MetricsParams): ResponsibilityMetrics {
       capabilitiesPerComponent: meanReading(components.map((item) => item.capabilityCount)),
       implementationLocationsPerRule: meanReading(rules.map((item) => item.locationCount)),
       rulesPerFile: meanReading(files.map((item) => item.ruleCount)),
-      capabilitySemanticCohesion: meanReading(cohesionValues),
+      capabilitySemanticCohesion:
+        cohesionValues.length === 0
+          ? missing('no-comparable-rule-files')
+          : meanReading(cohesionValues),
       responsibilityConcentration: concentrationOf(params),
       responsibilitySpread: spreadOf(params),
       unmappedProductionFileRatio: unmappedRatioOf(params, production),

@@ -1,9 +1,9 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dispatchOnce, dispatchTarget, permitRetry } from '../../../scripts/ts/ci-dispatch.ts'
-import { parseWorkflowRun } from '../../../scripts/ts/ci-gate.ts'
+import { ghApi, parseWorkflowRun } from '../../../scripts/ts/ci-gate.ts'
 
 const target = { repo: 'owner/repo', branch: 'fix/a', sha: 'a'.repeat(40), workflow: 'quality.yml' }
 const run = parseWorkflowRun({
@@ -120,4 +120,32 @@ it('serializes runs without cancelling them and gives controlled mutation time t
     const job = source.split(name === 'quality' ? '  mutation:\n' : '  heavy:\n')[1] ?? ''
     expect(Number(job.match(/timeout-minutes: (\d+)/)?.[1])).toBeGreaterThanOrEqual(minutes + 20)
   }
+})
+
+const read = vi.hoisted(() => vi.fn<() => { status: number; stderr: string; stdout: string }>())
+vi.mock('node:child_process', async (load) => ({
+  ...(await load<typeof import('node:child_process')>()),
+  spawnSync: read,
+}))
+
+it('recovers a GitHub GET interrupted by EOF and still refuses bad evidence', () => {
+  const path = 'repos/owner/repo/git/ref/heads/main'
+  read
+    .mockReset()
+    .mockReturnValueOnce({
+      status: 1,
+      stderr: 'Get "https://api.github.com/repos/owner/repo/git/ref/heads/main": EOF',
+      stdout: '',
+    })
+    .mockReturnValueOnce({ status: 0, stderr: '', stdout: '{"ref":"refs/heads/main"}' })
+  expect(ghApi(path)).toEqual({ ref: 'refs/heads/main' })
+  read.mockReset().mockReturnValue({ status: 1, stderr: 'EOF', stdout: '' })
+  expect(() => ghApi(path)).toThrow('EOF')
+  expect(read).toHaveBeenCalledTimes(3)
+  read.mockReset().mockReturnValue({ status: 1, stderr: 'HTTP 403', stdout: '' })
+  expect(() => ghApi(path)).toThrow('403')
+  expect(read).toHaveBeenCalledTimes(1)
+  read.mockReset().mockReturnValue({ status: 0, stderr: '', stdout: 'not JSON' })
+  expect(() => ghApi(path)).toThrow('JSON')
+  expect(read).toHaveBeenCalledTimes(1)
 })

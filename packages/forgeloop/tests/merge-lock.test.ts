@@ -1,59 +1,57 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { acquireMergeLock, lockPath } from '../../../scripts/ts/merge-lock.js'
+import { acquireMergeLock } from '../../../scripts/ts/merge-lock.ts'
 
 const dirs: string[] = []
-
 function temp(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'forgeloop-merge-lock-'))
+  const dir = mkdtempSync(join(tmpdir(), 'fl-merge-lock-'))
   dirs.push(dir)
   return dir
 }
-
-function plant(dir: string, content: string): void {
-  writeFileSync(lockPath(dir), content, 'utf8')
-}
-
 afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
-  }
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 })
 })
 
-describe('合并落地锁', () => {
-  it('同一时间只允许一个合并', () => {
+describe('repository merge ownership', () => {
+  it('never steals a live lock by age, and an old release cannot release a new owner', () => {
     const dir = temp()
     const first = acquireMergeLock(dir)
-    expect(existsSync(lockPath(dir))).toBe(true)
-    expect(() => acquireMergeLock(dir)).toThrow('另一个合并正在进行')
-    first.release()
-    expect(existsSync(lockPath(dir))).toBe(false)
+    const now = Date.now
+    try {
+      Date.now = () => now() + 86400000
+      expect(() => acquireMergeLock(dir)).toThrow('另一个合并正在进行')
+    } finally {
+      Date.now = now
+      first.release()
+    }
     const second = acquireMergeLock(dir)
-    second.release()
+    try {
+      first.release()
+      expect(() => acquireMergeLock(dir)).toThrow('另一个合并正在进行')
+    } finally {
+      second.release()
+    }
   })
-
-  it('过期或进程已死的锁会被接管', () => {
+  it('uses a real process lock, released even when the subprocess exits without cleanup', () => {
     const dir = temp()
-    plant(dir, JSON.stringify({ token: 'old', pid: process.pid, startedAt: 0 }))
-    acquireMergeLock(dir, { now: 60 * 60_000 }).release()
-    plant(dir, JSON.stringify({ token: 'dead', pid: 999999, startedAt: Date.now() }))
-    acquireMergeLock(dir).release()
-  })
-
-  it('锁内容损坏时视为陈旧', () => {
-    const dir = temp()
-    plant(dir, 'not json')
-    acquireMergeLock(dir).release()
-  })
-
-  it('只释放自己持有的锁', () => {
-    const dir = temp()
+    const path = new URL('../../../scripts/ts/merge-lock.ts', import.meta.url).href
+    const script =
+      'import {acquireMergeLock} from ' +
+      JSON.stringify(path) +
+      '; acquireMergeLock(process.argv[1]);process.exit(0)'
+    const run = () =>
+      spawnSync(process.execPath, ['--input-type=module', '-e', script, dir], { encoding: 'utf8' })
     const lock = acquireMergeLock(dir)
-    plant(dir, JSON.stringify({ token: 'other', pid: process.pid, startedAt: Date.now() }))
-    lock.release()
-    expect(existsSync(lockPath(dir))).toBe(true)
-    expect(JSON.parse(readFileSync(lockPath(dir), 'utf8'))).toMatchObject({ token: 'other' })
+    try {
+      expect(run().stderr).toContain('另一个合并正在进行')
+    } finally {
+      lock.release()
+    }
+    expect(run().status).toBe(0)
+    acquireMergeLock(dir).release()
   })
 })

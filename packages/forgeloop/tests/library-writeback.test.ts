@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -10,7 +10,7 @@ import {
 } from '../src/runtime/library-writeback.js'
 import { Database } from '../src/records/db.js'
 import { Repository } from '../src/records/repository.js'
-import { loadLibraryFromStore } from '../src/runtime/library-storage.js'
+import { loadLibraryFromStore, publishLibraryEntry } from '../src/runtime/library-storage.js'
 import type { LibraryGap } from '../src/domain/library.js'
 import { requireValue } from './support/runtime.js'
 
@@ -44,6 +44,172 @@ const gap: LibraryGap = {
   blocking: 'scope',
   reason: '库内只有度量口径',
 }
+
+describe('decision and clarification identity', () => {
+  function originalQuestion(path = 'analysis-v1') {
+    const now = '2026-11-14T00:00:00.000Z'
+    const reqId = 'req-origin'
+    repo.submit({
+      reqId,
+      project: 'p',
+      text: '展示可靠性',
+      submittedBy: 'test',
+      source: 'test',
+      now,
+    })
+    repo.recordAnalysis(
+      {
+        reqId,
+        analysisVersion: 1,
+        requirementVersion: 1,
+        createdAt: now,
+        transcriptPath: path,
+        goal: '展示可靠性',
+        scenarios: [],
+        acceptanceCriteria: [],
+        clarifications: [answer.question],
+      },
+      { questions: [answer.question], updates: [] },
+    )
+    const log = (
+      attempt: number,
+      topic: string,
+      outcome: 'done' | 'failed' | 'stale' = 'done',
+      path = 'analysis-v1',
+    ) =>
+      repo.recordAnalysisAttempt({
+        reqId,
+        requirementVersion: 1,
+        attempt,
+        outcome,
+        kind: 'initial',
+        detail: '',
+        model: 'test',
+        promptVersion: 'test',
+        transcriptPath: path,
+        toolCalls: [],
+        createdAt: now,
+        libraryReview: JSON.stringify({ reviewed: [], used: [], gaps: [{ ...gap, topic }] }),
+      })
+    return {
+      reqId,
+      log,
+      now,
+      repo,
+      recordsRoot,
+      questions: [{ questionId: 'Q1-1', text: answer.question }],
+      answer: answer.answer,
+    }
+  }
+
+  it('keeps legacy answers out of the library when the analysis has no transcript', () => {
+    const target = originalQuestion('')
+    target.log(1, 'unrelated')
+    expect(writeBackClarificationAnswers(target)).toBe('')
+    expect(repo.libraryStore.list()).toEqual([])
+  })
+
+  it('warns instead of publishing when the original attempt cannot be found', () => {
+    const target = originalQuestion()
+    target.log(1, 'wrong', 'done', 'wrong-origin')
+    expect(writeBackClarificationAnswers(target)).toContain('没有可核对的原始分析')
+    expect(repo.libraryStore.list()).toEqual([])
+  })
+
+  it('discards failed, stale and unrelated attempts without losing the original topic', () => {
+    const target = originalQuestion()
+    target.log(1, 'original')
+    target.log(2, 'failed', 'failed')
+    target.log(3, 'stale', 'stale')
+    target.log(4, 'wrong', 'done', 'different-turn')
+    expect(writeBackClarificationAnswers(target)).toBe('')
+    expect(repo.libraryStore.byId('decision.req-origin.q1-1')?.topics).toEqual(['original'])
+  })
+
+  it('does not publish decisions when a question or its successful analysis is ambiguous', () => {
+    const target = originalQuestion()
+    target.log(1, 'original')
+    expect(
+      writeBackClarificationAnswers({
+        ...target,
+        questions: [{ questionId: 'Q2-1', text: answer.question }],
+      }),
+    ).toContain('没有可核对的原始分析')
+    expect(repo.libraryStore.list()).toEqual([])
+    target.log(2, 'conflicting')
+    expect(writeBackClarificationAnswers(target)).toContain('多份成功回执')
+    expect(repo.libraryStore.list()).toEqual([])
+  })
+
+  it('deduplicates the effective confirmed topic while a later draft is pending', () => {
+    const target = originalQuestion()
+    target.log(1, '产品范围')
+    for (const [status, topic] of [
+      ['confirmed', 'product.scope'],
+      ['draft', 'proposal.scope'],
+    ]) {
+      const header = {
+        id: 'scope',
+        status,
+        title: '产品范围',
+        source: 'user:scope',
+        updatedAt: '2026-11-14',
+        summary: '覆盖范围',
+        topics: [topic],
+      }
+      const result = publishLibraryEntry({
+        ...target,
+        body: '<!-- library\n' + JSON.stringify(header) + '\n-->\n范围',
+        changedBy: 'test',
+        changeReason: '测试版本',
+        now: target.now,
+      })
+      expect(result.ok).toBe(true)
+    }
+    expect(writeBackClarificationAnswers(target)).toBe('')
+    expect(repo.libraryStore.list().map((x) => x.id)).toEqual(['scope'])
+    expect(repo.libraryStore.versions('scope')).toHaveLength(2)
+    const v1 = requireValue(repo.libraryStore.versions('scope')[0])
+    writeFileSync(join(recordsRoot, v1.path), '损坏的已确认版本')
+    expect(writeBackClarificationAnswers(target)).toContain('需求库回写失败')
+    expect(repo.libraryStore.list().map((x) => x.id)).toEqual(['scope'])
+  })
+
+  it('does not confuse the same question text across analyses or publish ambiguous gaps', () => {
+    const same = { ...answer, questionId: 'Q2-1' }
+    const input = {
+      reqId: 'scope',
+      recordsRoot,
+      repo,
+      now: '2026-11-14T00:00:00.000Z',
+      existing: [],
+      answers: [answer, same],
+    }
+    const first = { ...gap, questionId: answer.questionId }
+    const second = { ...gap, questionId: same.questionId, topic: 'other' }
+    expect(() => writeAnswerDecisions({ ...input, gaps: [first, second, second] })).toThrow(
+      '对应多个库缺口',
+    )
+    expect(repo.libraryStore.list()).toHaveLength(0)
+    expect(writeAnswerDecisions({ ...input, gaps: [second, first] }).written).toEqual([
+      'Q1-1',
+      'Q2-1',
+    ])
+    expect(repo.libraryStore.byId('decision.scope.q1-1')?.topics).toEqual([gap.topic])
+    expect(repo.libraryStore.byId('decision.scope.q2-1')?.topics).toEqual(['other'])
+  })
+
+  it('skips a question without a library gap in its original analysis', () => {
+    const target = originalQuestion()
+    const service = {
+      libraryStore: repo.libraryStore,
+      libraryReviewForQuestion: () =>
+        JSON.stringify({ reviewed: [], used: [], gaps: [{ ...gap, question: '新问题' }] }),
+    }
+    expect(writeBackClarificationAnswers({ ...target, repo: service })).toBe('')
+    expect(repo.libraryStore.list()).toHaveLength(0)
+  })
+})
 
 describe('answer write-back', () => {
   it('writes decisions without a project entry cap', () => {
@@ -200,7 +366,7 @@ describe('answer write-back', () => {
     const input = {
       recordsRoot,
       repo: {
-        latestLibraryReview: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
+        libraryReviewForQuestion: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
         libraryStore: repo.libraryStore,
       },
       now: '2026-11-14T00:00:00.000Z',
@@ -277,7 +443,7 @@ describe('answer write-back', () => {
     const warning = writeBackClarificationAnswers({
       recordsRoot,
       repo: {
-        latestLibraryReview: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
+        libraryReviewForQuestion: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
         libraryStore: repo.libraryStore,
       },
       now: '2026-11-14T00:00:00.000Z',

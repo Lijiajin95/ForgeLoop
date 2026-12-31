@@ -316,6 +316,9 @@ describe('isolated self-upgrade dispatch', () => {
       'if: inputs.real_host && !inputs.dual_upgrade',
     )
     expect(self).toMatch(
+      /uses: pnpm\/action-setup@[a-f0-9]{40}[\s\S]+uses: actions\/setup-node@[a-f0-9]{40}[\s\S]+pnpm install --frozen-lockfile/,
+    )
+    expect(self).toMatch(
       /pnpm install --frozen-lockfile[\s\S]+just verify-image-build[\s\S]+OPENCODE_GO_API_KEY[\s\S]+just real-self-e2e/,
     )
     for (const key of ['SUCCESSOR', 'UPGRADE_CHECK']) {
