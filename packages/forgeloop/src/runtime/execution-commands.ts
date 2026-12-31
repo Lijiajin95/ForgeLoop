@@ -1,26 +1,12 @@
+import type { TestRunResult } from './formal-test.js'
 import { join } from 'node:path'
 import type { VerificationCommand } from '../domain/verification.js'
 
-export interface VerificationCommandRun {
+export type VerificationCommandTestResult = TestRunResult
+
+export interface VerificationCommandRun extends TestRunResult {
   label: string
   argv: readonly string[]
-  exitCode: number | null
-  timedOut: boolean
-  aborted: boolean
-  logPath: string
-  logSha256: string
-  durationMs: number
-  output: string
-}
-
-export interface VerificationCommandTestResult {
-  exitCode: number | null
-  timedOut: boolean
-  aborted: boolean
-  logPath: string
-  logSha256: string
-  durationMs: number
-  output: string
 }
 
 export async function runVerificationCommands(input: {

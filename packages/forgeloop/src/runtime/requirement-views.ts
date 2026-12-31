@@ -1,30 +1,22 @@
 import type { Requirement } from '../domain/requirement.js'
 import type { Repository, ServiceRequestRecord } from '../records/repository.js'
 import { planForRevision, type TaskPlan } from '../domain/task-plan.js'
+import { parsePlanReview, parseVerificationReport } from '../domain/verification.js'
 import {
-  parsePlanReview,
-  parseVerificationReport,
-  type PlanReview,
-  type VerificationReport,
-} from '../domain/verification.js'
-import { planCommit, taskIdOfFailureRound, verificationIsFresh } from './board.js'
+  boardTaskState,
+  emptyBoardProgress,
+  verificationForPlan,
+  progressKey,
+  taskIdOfFailureRound,
+  verificationIsFresh,
+} from './board.js'
+import { bestEffortValue } from './best-effort.js'
 import { MAX_ROUNDS_PER_GRANT } from '../domain/counting.js'
-import {
-  TASK_RUN_AWAITING_USER,
-  TASK_RUN_BLOCKED,
-  TASK_RUN_FAILED,
-  TASK_RUN_RUNNING,
-} from '../domain/status.js'
 
 export function planReviewView(repo: Repository, reqId: string, planVersion: number): unknown {
   const record = repo.planReview(reqId, planVersion)
   if (!record) return null
-  let review: PlanReview | null
-  try {
-    review = parsePlanReview(record.reportJson)
-  } catch {
-    review = null
-  }
+  const review = bestEffortValue(() => parsePlanReview(record.reportJson), null)
   return {
     verdict: record.verdict,
     summary: review?.summary ?? '',
@@ -51,17 +43,9 @@ export function verificationView(
   },
 ): unknown {
   const { reqId, plan, artifacts } = input
-  const commit = planCommit(repo, plan)
-  const record = commit
-    ? repo.verificationForCandidate(reqId, plan.planVersion, commit.candidateSha256)
-    : repo.verification(reqId, plan.planVersion)
+  const { commit, record } = verificationForPlan(repo, reqId, plan)
   if (!record) return null
-  let report: VerificationReport | null
-  try {
-    report = parseVerificationReport(record.reportJson)
-  } catch {
-    report = null
-  }
+  const report = bestEffortValue(() => parseVerificationReport(record.reportJson), null)
   const currentIdentity = (() => {
     if (commit !== null && commit.candidateSha256 !== '') return commit.candidateSha256
     try {
@@ -185,16 +169,7 @@ export function buildRequirementView(
   }
 }
 
-export interface DeliveryProgress {
-  total: number
-  delivered: number
-  failed: number
-  awaitingUser: number
-  awaitingInput: number
-  blocked: number
-  running: number
-  pending: number
-}
+export type DeliveryProgress = ReturnType<typeof emptyBoardProgress>
 
 export function deliveryProgress(
   plan: TaskPlan | null,
@@ -202,35 +177,10 @@ export function deliveryProgress(
   runs: ReturnType<Repository['taskRuns']>,
 ): DeliveryProgress {
   const runByTask = new Map(runs.map((run) => [run.taskId, run]))
-  const progress: DeliveryProgress = {
-    total: plan?.tasks.length ?? 0,
-    delivered: 0,
-    failed: 0,
-    awaitingUser: 0,
-    awaitingInput: 0,
-    blocked: 0,
-    running: 0,
-    pending: 0,
-  }
-  for (const task of plan?.tasks ?? []) {
-    const run = runByTask.get(task.taskId)
-    if (delivered.has(task.taskId)) {
-      progress.delivered += 1
-      continue
-    }
-    progress[classifyRun(run?.state, run?.reason ?? '')] += 1
+  const progress = emptyBoardProgress(plan?.tasks.length ?? 0)
+  for (const { taskId } of plan?.tasks ?? []) {
+    const state = boardTaskState({ delivered: delivered.has(taskId), run: runByTask.get(taskId) })
+    progress[progressKey(state)] += 1
   }
   return progress
-}
-
-function classifyRun(
-  state: string | undefined,
-  reason: string,
-): keyof Omit<DeliveryProgress, 'total' | 'delivered'> {
-  if (state === TASK_RUN_RUNNING && /ask_user_question/i.test(reason)) return 'awaitingInput'
-  if (state === TASK_RUN_RUNNING) return 'running'
-  if (state === TASK_RUN_FAILED) return 'failed'
-  if (state === TASK_RUN_BLOCKED) return 'blocked'
-  if (state === TASK_RUN_AWAITING_USER) return 'awaitingUser'
-  return 'pending'
 }

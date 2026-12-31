@@ -34,11 +34,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { launch, pnpmLaunch, terminate, type Launch } from './platform.ts'
 
 import { requireVerificationContainer } from './verification-container.ts'
-import { seedCredentialsInto } from '../../packages/forgeloop/src/runtime/credentials-seed.ts'
 import { asyncResult } from './support/runtime.ts'
 import {
   REQUIREMENT,
-  writeSelfBaseline,
   archiveSuccessorEvidence,
   archiveSummaryArtifacts,
   archivedArtifactProblems,
@@ -51,18 +49,19 @@ import {
   safeDiagnostic,
   selectEvidenceFiles,
 } from './real-self-evidence.ts'
-import { prepareSelfWorkspace, linkDependencies, workspaceRefusal } from './real-self-workspace.ts'
+import {
+  createSelfProject,
+  prepareSelfWorkspace,
+  linkDependencies,
+  workspaceRefusal,
+} from './real-self-workspace.ts'
 import { attachCoordinatorTenant, waitForDatabase } from './real-self-tenant.ts'
 import { installerSource, writeStatusPlan } from './real-self-installer.ts'
 import { runUpgradeCheck } from './real-self-upgrade.ts'
-import { observeSubmission, submissionDiagnostic, submitOutcome } from './real-self-submit.ts'
+import { observeSubmission, submitOutcome } from './real-self-submit.ts'
+import { runSelfModelPreflight, writeSelfCredentials } from './real-self-preflight.ts'
 import { recordStage, submissionPrompt } from './real-self-stages.ts'
-import { protectSelfChecks } from './real-self-scope.ts'
-import {
-  REAL_SELF_CHECK_SCRIPT,
-  SELF_CHECK_CONFIG,
-  configureProjectHooks,
-} from './real-self-check.ts'
+import { REAL_SELF_CHECK_SCRIPT, SELF_CHECK_CONFIG } from './real-self-check.ts'
 import * as taskDelivery from './real-self-task-delivery.ts'
 import {
   DELIVERED_TASK_STATES,
@@ -482,38 +481,11 @@ function requireEnvironment(): void {
   }
 }
 
-function createProjectWorktree(project: string): void {
-  const result = runCommand(GIT, ['worktree', 'add', '--detach', project, 'HEAD'], {
-    cwd: ROOT,
-  })
-  if (result.code !== 0) {
-    throw new Error(`创建项目工作树失败：${result.stderr || result.stdout}`)
-  }
-  configureProjectHooks(project)
-}
-
-function protectSelfProjectScope(project: string): void {
-  const path = join(project, '.forgeloop.json')
-  writeFileSync(path, protectSelfChecks(readFileSync(path, 'utf8')), 'utf8')
-}
-
-/** 基线文件先提交，保证需求提交时项目干净、候选 diff 只含模型改动。 */
-function commitBaseline(project: string): string {
-  const added = runCommand(GIT, ['add', '-A'], { cwd: project })
-  if (added.code !== 0) throw new Error(`暂存基线失败：${added.stderr || added.stdout}`)
-  const committed = runCommand(GIT, ['commit', '-qm', 'forgeloop self e2e baseline'], {
-    cwd: project,
-    env: { ...process.env, ...gitIdentityEnv() },
-  })
-  if (committed.code !== 0) {
-    throw new Error(`提交基线失败：${committed.stderr || committed.stdout}`)
-  }
-  const head = runCommand(GIT, ['rev-parse', 'HEAD'], { cwd: project })
-  if (head.code !== 0) throw new Error(`读取基线提交失败：${head.stderr}`)
-  return head.stdout.trim()
-}
-
-function buildCurrentTarball(): { tarball: string; sha256: string; version: string } {
+function buildCurrentTarball(baseline: string): {
+  tarball: string
+  sha256: string
+  version: string
+} {
   const built = runLaunched(pnpmLaunch(['run', 'candidate']), {
     cwd: join(ROOT, 'packages', 'forgeloop'),
   })
@@ -523,6 +495,9 @@ function buildCurrentTarball(): { tarball: string; sha256: string; version: stri
   const artifactPath = join(ROOT, 'packages', 'forgeloop', 'dist', 'artifact.json')
   if (!existsSync(artifactPath)) throw new Error(`插件包清单不存在：${artifactPath}`)
   const artifact = readJsonFile(artifactPath)
+  if (artifact['gitHead'] !== baseline || artifact['gitStatus'] !== '') {
+    throw new Error('初始制品未绑定干净的隔离基线')
+  }
   const tarball = rowString(artifact, 'tarball')
   const declared = rowString(artifact, 'sha256')
   const version = rowString(artifact, 'version')
@@ -728,12 +703,16 @@ function submitRequirement(
       maxBuffer: 64 * 1024 * 1024,
       ...(spec.spawnOptions ?? {}),
     })
-    const observed = observeSubmission(result)
-    const diagnostic = submissionDiagnostic(observed)
-    log(recordStage(join(ROOT, 'reports'), 'submission', diagnostic))
-    const outcome = submitOutcome(observed, attempt)
+    const outcome = submitOutcome(observeSubmission(result), attempt, (diagnostic) => {
+      log(recordStage(join(ROOT, 'reports'), 'submission', { ...diagnostic, attempt }))
+    })
     if (outcome.kind === 'submitted') return outcome.reqId
-    if (outcome.kind === 'failed') throw new Error(`需求提交失败：${diagnostic.kind}`)
+    if (outcome.kind === 'failed') {
+      const { diagnostic } = outcome
+      const status = diagnostic.httpStatus
+      const suffix = status === undefined ? '' : `（HTTP ${status}）`
+      throw new Error(`需求提交失败：${diagnostic.kind}${suffix}`)
+    }
     log(`提交需求未成功（${outcome.reason}），用同一 client_key 重试第 ${attempt + 1} 次`)
   }
 }
@@ -1230,9 +1209,8 @@ function preparePaths(root: string): Paths {
   const recordsRoot = join(root, 'records')
   const targetDir = join(root, 'target')
   mkdirSync(coordinatorHome, { recursive: true })
-  seedCredentialsInto({ home: coordinatorHome })
   mkdirSync(targetHome, { recursive: true })
-  seedCredentialsInto({ home: targetHome })
+  writeSelfCredentials([coordinatorHome, targetHome], process.env)
   return {
     root,
     project,
@@ -1550,20 +1528,19 @@ function prepareRun(
   const recordsProjectRoot = join(paths.recordsRoot, 'projects', PROJECT)
   mkdirSync(recordsProjectRoot, { recursive: true })
   requireEnvironment()
-  log('创建真实项目工作树并准备基线文件')
-  createProjectWorktree(paths.project)
-  linkDependencies(ROOT, recordsProjectRoot)
-  linkDependencies(ROOT, paths.project)
-  const workspace = prepareSelfWorkspace(ROOT, paths.project)
-  writeSelfBaseline(paths.project, recordsProjectRoot, {
+  log(recordStage(join(ROOT, 'reports'), 'snapshot'))
+  const baseline = createSelfProject(ROOT, paths.project, recordsProjectRoot, {
     check: REAL_SELF_CHECK_SCRIPT,
     pack: PACKAGE_SCRIPT,
   })
-  protectSelfProjectScope(paths.project)
-  summary['baselineCommit'] = commitBaseline(paths.project)
+  summary['baselineCommit'] = baseline
+  log(recordStage(join(ROOT, 'reports'), 'dependencies'))
+  linkDependencies(ROOT, recordsProjectRoot)
+  linkDependencies(ROOT, paths.project)
+  const workspace = prepareSelfWorkspace(ROOT, paths.project)
 
-  log('构建当前插件 tarball，并准备隔离的协调/提交 profile')
-  const tarballInfo = buildCurrentTarball()
+  log(recordStage(join(ROOT, 'reports'), 'package'))
+  const tarballInfo = buildCurrentTarball(baseline)
   summary['pluginTarball'] = tarballInfo.tarball
   summary['pluginTarballSha256'] = tarballInfo.sha256
   summary['pluginVersion'] = tarballInfo.version
@@ -1576,6 +1553,7 @@ function prepareRun(
     FORGELOOP_SELF_NODE_MODULES: join(paths.project, 'node_modules'),
     FORGELOOP_DSH_CLI: DSH_CLI,
   }
+  log(recordStage(join(ROOT, 'reports'), 'web_profile'))
   installProfile({
     home: paths.coordinatorHome,
     profile: COORDINATOR_PROFILE,
@@ -1583,6 +1561,7 @@ function prepareRun(
     tarball: tarballInfo.tarball,
     env,
   })
+  log(recordStage(join(ROOT, 'reports'), 'headless_profile'))
   installProfile({
     home: paths.coordinatorHome,
     profile: HEADLESS_PROFILE,
@@ -1603,6 +1582,7 @@ async function launchRunHost(
 ): Promise<{ coordinator: ChildProcess; port: number }> {
   const port = await freePort()
   summary['coordinatorPort'] = port
+  log(recordStage(join(ROOT, 'reports'), 'coordinator'))
   const coordinator = startCoordinator(paths, env, port)
   log(`协调宿主已启动 pid=${String(coordinator.pid)} port=${port}`)
   log(recordStage(join(ROOT, 'reports'), 'tenant'))
@@ -1839,6 +1819,16 @@ async function main(): Promise<void> {
     )
     return
   }
+  const availability = await runSelfModelPreflight(join(ROOT, 'reports'), process.env)
+  log(JSON.stringify(availability))
+  if (!availability.ok) {
+    process.exitCode = 1
+    return
+  }
+  await executeSelfRun()
+}
+
+async function executeSelfRun(): Promise<void> {
   const configuredRoot = process.env['FORGELOOP_REAL_SELF_ROOT']?.trim()
   const root =
     configuredRoot === undefined || configuredRoot === ''

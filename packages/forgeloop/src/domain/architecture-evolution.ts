@@ -63,27 +63,27 @@ export interface EvolutionThresholds {
   readonly highPropagationMinImpact: number
 }
 
-export interface EvolutionHotspotInput {
+interface EvolutionInput {
   readonly commits: readonly EvolutionCommit[]
   readonly cutoff: string
-  readonly window: EvolutionWindow
-  readonly complexitySnapshots?: readonly EvolutionComplexitySnapshot[] | undefined
   readonly graphSnapshots?: readonly EvolutionGraphSnapshot[] | undefined
-  readonly layerMap?: Readonly<Record<string, string>> | undefined
   readonly thresholds?: Partial<EvolutionThresholds> | undefined
   readonly classifyPath?: ((path: string) => EvolutionFileClass) | undefined
 }
 
-export interface EvolutionPropagationInput {
-  readonly commits: readonly EvolutionCommit[]
-  readonly cutoff: string
+export interface EvolutionHotspotInput extends EvolutionInput {
   readonly window: EvolutionWindow
-  readonly graphSnapshots?: readonly EvolutionGraphSnapshot[] | undefined
-  readonly businessCriticality?: Readonly<Record<string, number>> | undefined
-  readonly thresholds?: Partial<EvolutionThresholds> | undefined
-  readonly topLimit?: number | undefined
-  readonly classifyPath?: ((path: string) => EvolutionFileClass) | undefined
+  readonly complexitySnapshots?: readonly EvolutionComplexitySnapshot[] | undefined
+  readonly layerMap?: Readonly<Record<string, string>> | undefined
 }
+
+export interface EvolutionPropagationInput extends EvolutionInput {
+  readonly window: EvolutionWindow
+  readonly businessCriticality?: Readonly<Record<string, number>> | undefined
+  readonly topLimit?: number | undefined
+}
+
+type EvolutionSeries = Omit<EvolutionHotspotInput & EvolutionPropagationInput, 'window'>
 
 export interface EvolutionMissingReason {
   readonly code: string
@@ -476,32 +476,7 @@ function resolvePreparedWindow(
 
 type SnapshotPoint<T> = { readonly commit: string; readonly index: number; readonly value: T }
 
-interface PreparedComplexitySnapshot {
-  readonly commit: string
-  readonly index: number
-  readonly files: ReadonlyMap<string, EvolutionComplexityFileSnapshot>
-}
-
-interface PreparedGraph {
-  readonly commit: string
-  readonly index: number
-  readonly nodes: ReadonlyMap<string, EvolutionGraphNode>
-  readonly dependencies: ReadonlyMap<string, readonly string[]>
-  readonly impacts: ReadonlyMap<string, readonly string[]>
-  readonly complete: boolean
-  readonly issues: readonly string[]
-}
-
-function snapshotIndexBySha(prepared: readonly PreparedCommit[]): ReadonlyMap<string, number> {
-  const map = new Map<string, number>()
-  for (const commit of prepared) map.set(commit.sha, commit.index)
-  return map
-}
-
-function prepareComplexitySnapshot(
-  snapshot: EvolutionComplexitySnapshot,
-  index: number,
-): PreparedComplexitySnapshot {
+function prepareComplexitySnapshot(snapshot: EvolutionComplexitySnapshot) {
   const files = new Map<string, EvolutionComplexityFileSnapshot>()
   for (const file of snapshot.files) {
     if (file.path === '') {
@@ -521,7 +496,7 @@ function prepareComplexitySnapshot(
       assertFiniteNonNegative(file.complexity, 'snapshot.complexity')
     files.set(file.path, file)
   }
-  return { commit: snapshot.commit, index, files }
+  return files
 }
 
 function computeImpacts(
@@ -536,9 +511,9 @@ function computeImpacts(
   return result
 }
 
-function prepareGraphSnapshot(snapshot: EvolutionGraphSnapshot, index: number): PreparedGraph {
+function prepareGraphSnapshot(snapshot: EvolutionGraphSnapshot) {
   const nodes = new Map<string, EvolutionGraphNode>()
-  const issues: string[] = []
+  let complete = snapshot.complete !== false
   for (const node of snapshot.nodes) {
     if (node.path === '') {
       throw new EvolutionInputError(
@@ -546,101 +521,50 @@ function prepareGraphSnapshot(snapshot: EvolutionGraphSnapshot, index: number): 
         '依赖图快照包含空路径：' + snapshot.commit,
       )
     }
-    if (nodes.has(node.path)) issues.push('重复模块路径：' + node.path)
+    if (nodes.has(node.path)) complete = false
     nodes.set(node.path, node)
   }
   const dependencies = new Map<string, readonly string[]>()
   for (const node of snapshot.nodes) {
     const targets = [...new Set(node.dependsOn)].sort(compareText)
     for (const target of targets) {
-      if (!nodes.has(target)) issues.push('依赖目标不在图快照中：' + node.path + ' → ' + target)
+      if (!nodes.has(target)) complete = false
     }
     dependencies.set(node.path, targets)
   }
-  const complete = snapshot.complete !== false && issues.length === 0
   const impacts = complete ? computeImpacts(dependencies) : new Map<string, readonly string[]>()
-  return { commit: snapshot.commit, index, nodes, dependencies, impacts, complete, issues }
+  return { nodes, dependencies, impacts, complete }
 }
 
-function indexComplexitySnapshots(
-  snapshots: readonly EvolutionComplexitySnapshot[] | undefined,
-  prepared: readonly PreparedCommit[],
-): readonly SnapshotPoint<PreparedComplexitySnapshot>[] {
-  if (snapshots === undefined) return []
-  const indexBySha = snapshotIndexBySha(prepared)
+type PreparedGraph = ReturnType<typeof prepareGraphSnapshot>
+type PreparedComplexitySnapshot = ReturnType<typeof prepareComplexitySnapshot>
+
+function indexSnapshots<T extends { readonly commit: string }, U>(
+  snapshots: readonly T[] | undefined,
+  indexBySha: ReadonlyMap<string, number>,
+  label: string,
+  prepare: (snapshot: T) => U,
+) {
   const seen = new Set<string>()
-  const points: SnapshotPoint<PreparedComplexitySnapshot>[] = []
-  for (const snapshot of snapshots) {
-    if (seen.has(snapshot.commit)) {
-      throw new EvolutionInputError(
-        'duplicate-snapshot-commit',
-        '复杂度快照提交重复：' + snapshot.commit,
-      )
-    }
-    seen.add(snapshot.commit)
-    const index = indexBySha.get(snapshot.commit)
-    if (index === undefined) continue
-    points.push({
-      commit: snapshot.commit,
-      index,
-      value: prepareComplexitySnapshot(snapshot, index),
-    })
+  const points: SnapshotPoint<U>[] = []
+  for (const snapshot of snapshots ?? []) {
+    const { commit } = snapshot
+    if (seen.has(commit))
+      throw new EvolutionInputError('duplicate-snapshot-commit', label + '快照提交重复：' + commit)
+    seen.add(commit)
+    const index = indexBySha.get(commit)
+    if (index !== undefined) points.push({ commit, index, value: prepare(snapshot) })
   }
   return points.sort((left, right) => left.index - right.index)
 }
 
-function indexGraphSnapshots(
-  snapshots: readonly EvolutionGraphSnapshot[] | undefined,
-  prepared: readonly PreparedCommit[],
-): readonly SnapshotPoint<PreparedGraph>[] {
-  if (snapshots === undefined) return []
-  const indexBySha = snapshotIndexBySha(prepared)
-  const seen = new Set<string>()
-  const points: SnapshotPoint<PreparedGraph>[] = []
-  for (const snapshot of snapshots) {
-    if (seen.has(snapshot.commit)) {
-      throw new EvolutionInputError(
-        'duplicate-snapshot-commit',
-        '依赖图快照提交重复：' + snapshot.commit,
-      )
-    }
-    seen.add(snapshot.commit)
-    const index = indexBySha.get(snapshot.commit)
-    if (index === undefined) continue
-    points.push({ commit: snapshot.commit, index, value: prepareGraphSnapshot(snapshot, index) })
-  }
-  return points.sort((left, right) => left.index - right.index)
-}
-
-function latestPointAt<T>(
+function latestPoint<T>(
   points: readonly SnapshotPoint<T>[],
-  targetIndex: number | null,
-): SnapshotPoint<T> | null {
-  if (targetIndex === null) return null
-  let best: SnapshotPoint<T> | null = null
-  for (const point of points) {
-    if (point.index <= targetIndex && (best === null || point.index > best.index)) best = point
-  }
-  return best
-}
-
-function latestPointInRange<T>(
-  points: readonly SnapshotPoint<T>[],
-  minIndex: number | null,
-  maxIndex: number | null,
-): SnapshotPoint<T> | null {
-  if (minIndex === null || maxIndex === null) return null
-  let best: SnapshotPoint<T> | null = null
-  for (const point of points) {
-    if (
-      point.index >= minIndex &&
-      point.index <= maxIndex &&
-      (best === null || point.index > best.index)
-    ) {
-      best = point
-    }
-  }
-  return best
+  end: number | null,
+  start: number | null = 0,
+) {
+  if (start === null || end === null) return null
+  return points.findLast((point) => point.index >= start && point.index <= end) ?? null
 }
 
 export interface EvolutionRenameAlias {
@@ -709,8 +633,6 @@ export interface EvolutionChangeBreakdown {
 }
 
 interface EvolutionActivity {
-  readonly effectiveCommitShas: readonly string[]
-  readonly effectiveCommitIndices: readonly number[]
   readonly identities: readonly IdentityState[]
   readonly commitIdentities: ReadonlyMap<string, readonly IdentityState[]>
   readonly breakdown: EvolutionChangeBreakdown
@@ -860,8 +782,6 @@ function applyIdentityChange(
 interface ActivityState {
   readonly identities: IdentityState[]
   readonly byPath: Map<string, IdentityState>
-  readonly effectiveCommitShas: string[]
-  readonly effectiveCommitIndices: number[]
   readonly commitIdentities: Map<string, readonly IdentityState[]>
   readonly formattingByPath: Map<string, FormattingAccumulator>
   readonly production: CategoryAccumulator
@@ -874,8 +794,6 @@ function createActivityState(): ActivityState {
   return {
     identities: [],
     byPath: new Map<string, IdentityState>(),
-    effectiveCommitShas: [],
-    effectiveCommitIndices: [],
     commitIdentities: new Map<string, readonly IdentityState[]>(),
     formattingByPath: new Map<string, FormattingAccumulator>(),
     production: emptyCategory(),
@@ -916,8 +834,6 @@ function processActivityCommit(commit: PreparedCommit, state: ActivityState): vo
     touched.add(identity)
   }
   if (touched.size > 0) {
-    state.effectiveCommitShas.push(commit.sha)
-    state.effectiveCommitIndices.push(commit.index)
     state.commitIdentities.set(commit.sha, [...touched])
   }
 }
@@ -940,8 +856,6 @@ function buildActivity(selected: readonly PreparedCommit[]): EvolutionActivity {
     move: toCategory(state.operations.move),
   }
   return {
-    effectiveCommitShas: state.effectiveCommitShas,
-    effectiveCommitIndices: state.effectiveCommitIndices,
     identities: state.identities,
     commitIdentities: state.commitIdentities,
     breakdown: {
@@ -955,67 +869,65 @@ function buildActivity(selected: readonly PreparedCommit[]): EvolutionActivity {
   }
 }
 
-function resolveHotspotSnapshots(
-  prepared: readonly PreparedCommit[],
-  resolved: ResolvedEvolutionWindow,
-  complexitySnapshots: readonly EvolutionComplexitySnapshot[] | undefined,
-  graphSnapshots: readonly EvolutionGraphSnapshot[] | undefined,
-) {
-  const complexityPoints = indexComplexitySnapshots(complexitySnapshots, prepared)
-  const graphPoints = indexGraphSnapshots(graphSnapshots, prepared)
-  const graphStartRaw = latestPointAt(graphPoints, resolved.baselineIndex)
-  const graphEndRaw = latestPointInRange(
-    graphPoints,
-    resolved.firstSelectedIndex,
-    resolved.lastSelectedIndex,
-  )
+function prepareSeries(input: EvolutionSeries) {
+  const prepared = prepareCommits(input.commits, input.classifyPath ?? classifyEvolutionPath)
+  const indices = new Map(prepared.map((commit) => [commit.sha, commit.index]))
+  let graphs: SnapshotPoint<PreparedGraph>[] | undefined
+  let complexities: SnapshotPoint<PreparedComplexitySnapshot>[] | undefined
   return {
-    complexityStart: latestPointAt(complexityPoints, resolved.baselineIndex),
-    complexityEnd: latestPointInRange(
-      complexityPoints,
-      resolved.firstSelectedIndex,
-      resolved.lastSelectedIndex,
-    ),
-    graphStart: graphStartRaw !== null && graphStartRaw.value.complete ? graphStartRaw : null,
-    graphEnd: graphEndRaw !== null && graphEndRaw.value.complete ? graphEndRaw : null,
-    graphEndRaw,
+    window(spec: EvolutionWindow) {
+      const { resolved, selected } = resolvePreparedWindow(prepared, input.cutoff, spec)
+      const thresholds = resolveThresholds(input.thresholds)
+      const activity = buildActivity(selected)
+      return {
+        resolved,
+        thresholds,
+        activity,
+        effectiveCommitCount: activity.commitIdentities.size,
+      }
+    },
+    get graphs() {
+      return (graphs ??= indexSnapshots(
+        input.graphSnapshots,
+        indices,
+        '依赖图',
+        prepareGraphSnapshot,
+      ))
+    },
+    get complexities() {
+      return (complexities ??= indexSnapshots(
+        input.complexitySnapshots,
+        indices,
+        '复杂度',
+        prepareComplexitySnapshot,
+      ))
+    },
+  }
+}
+
+type Series = ReturnType<typeof prepareSeries>
+type WindowActivity = ReturnType<Series['window']>
+
+function graphBoundaries(series: Series, window: ResolvedEvolutionWindow) {
+  const start = latestPoint(series.graphs, window.baselineIndex)
+  const end = latestPoint(series.graphs, window.lastSelectedIndex, window.firstSelectedIndex)
+  return {
+    graphStart: start?.value.complete === true ? start : null,
+    graphEnd: end?.value.complete === true ? end : null,
+    graphEndRaw: end,
+  }
+}
+
+function resolveHotspotSnapshots(series: Series, window: ResolvedEvolutionWindow) {
+  const points = series.complexities
+  return {
+    complexityStart: latestPoint(points, window.baselineIndex),
+    complexityEnd: latestPoint(points, window.lastSelectedIndex, window.firstSelectedIndex),
+    ...graphBoundaries(series, window),
   }
 }
 
 type HotspotSnapshots = ReturnType<typeof resolveHotspotSnapshots>
-
-function complexityLines(
-  point: SnapshotPoint<PreparedComplexitySnapshot> | null,
-  path: string,
-): number | null {
-  if (point === null) return null
-  const entry = point.value.files.get(path)
-  return entry?.lines ?? null
-}
-
-function complexityValue(
-  point: SnapshotPoint<PreparedComplexitySnapshot> | null,
-  path: string,
-): number | null {
-  if (point === null) return null
-  const entry = point.value.files.get(path)
-  return entry?.complexity ?? null
-}
-
-function graphDependencies(
-  point: SnapshotPoint<PreparedGraph> | null,
-  path: string,
-): number | null {
-  if (point === null) return null
-  const targets = point.value.dependencies.get(path)
-  return targets === undefined ? null : targets.length
-}
-
-function graphImpact(point: SnapshotPoint<PreparedGraph> | null, path: string): number | null {
-  if (point === null) return null
-  const impacted = point.value.impacts.get(path)
-  return impacted === undefined ? null : impacted.length
-}
 
 function identityPaths(identity: IdentityState): readonly string[] {
   const paths = new Set<string>([identity.currentPath, identity.startPath])
@@ -1045,9 +957,9 @@ function componentForIdentity(
     const layer = layerFromMap(layerMap, path)
     if (layer !== null) return layer
   }
-  const endNode = graphEnd === null ? undefined : graphEnd.value.nodes.get(identity.currentPath)
+  const endNode = graphEnd?.value.nodes.get(identity.currentPath)
   if (endNode?.layer !== undefined && endNode.layer !== '') return endNode.layer
-  const startNode = graphStart === null ? undefined : graphStart.value.nodes.get(identity.startPath)
+  const startNode = graphStart?.value.nodes.get(identity.startPath)
   if (startNode?.layer !== undefined && startNode.layer !== '') return startNode.layer
   return null
 }
@@ -1147,13 +1059,9 @@ export interface EvolutionCoChangePair {
   readonly commitShas: readonly string[]
 }
 
-interface HotspotBuildContext {
-  readonly resolved: ResolvedEvolutionWindow
-  readonly activity: EvolutionActivity
+interface HotspotBuildContext extends WindowActivity {
   readonly snapshots: HotspotSnapshots
-  readonly thresholds: EvolutionThresholds
-  readonly layerMap: Readonly<Record<string, string>> | undefined
-  readonly effectiveCommitCount: number
+  readonly layerMap: EvolutionHotspotInput['layerMap']
 }
 
 interface PairAccumulator {
@@ -1266,85 +1174,65 @@ function deriveBoundarySizes(
   return { start: linesAtStart, end: linesAtEnd }
 }
 
-function resolveSizeMetrics(
+function boundaryMetrics(
+  path: string,
+  complexity: SnapshotPoint<PreparedComplexitySnapshot> | null,
+  graph: SnapshotPoint<PreparedGraph> | null,
+) {
+  const file = complexity?.value.get(path)
+  return {
+    lines: file?.lines ?? null,
+    complexity: file?.complexity ?? null,
+    dependencies: graph?.value.dependencies.get(path)?.length ?? null,
+    impact: graph?.value.impacts.get(path)?.length ?? null,
+  }
+}
+
+const absentFile = { lines: 0, complexity: 0, dependencies: 0, impact: 0 }
+
+function growth(before: number | null, after: number | null) {
+  return before === null || after === null ? null : after - before
+}
+
+function relative(value: number | null, base: number | null) {
+  return value !== null && base !== null && base > 0 ? value / base : null
+}
+
+function fileGrowth(
   identity: IdentityState,
   snapshots: HotspotSnapshots,
   formatting: IdentityFormatting,
 ) {
-  const linesAdded = identity.churnKnown ? identity.addedSum : null
-  const linesRemoved = identity.churnKnown ? identity.removedSum : null
-  const codeChurn = linesAdded !== null && linesRemoved !== null ? linesAdded + linesRemoved : null
-  const netGrowth = linesAdded !== null && linesRemoved !== null ? linesAdded - linesRemoved : null
-  const rawStart =
+  const start =
     identity.firstKind === 'add'
-      ? 0
-      : complexityLines(snapshots.complexityStart, identity.startPath)
-  const rawEnd =
+      ? absentFile
+      : boundaryMetrics(identity.startPath, snapshots.complexityStart, snapshots.graphStart)
+  const end =
     identity.lastKind === 'delete'
-      ? 0
-      : complexityLines(snapshots.complexityEnd, identity.currentPath)
-  const sizes = deriveBoundarySizes(rawStart, rawEnd, netGrowth, formatting.changes)
+      ? absentFile
+      : boundaryMetrics(identity.currentPath, snapshots.complexityEnd, snapshots.graphEnd)
+  const { churnKnown, addedSum, removedSum } = identity
+  const codeChurn = churnKnown ? addedSum + removedSum : null
+  const netGrowth = churnKnown ? addedSum - removedSum : null
+  const sizes = deriveBoundarySizes(start.lines, end.lines, netGrowth, formatting.changes)
+  const complexityGrowth = growth(start.complexity, end.complexity)
   return {
-    linesAdded,
-    linesRemoved,
-    codeChurn,
-    netGrowth,
-    linesAtStart: sizes.start,
-    linesAtEnd: sizes.end,
-    relativeCodeChurn:
-      codeChurn !== null && sizes.end !== null && sizes.end > 0 ? codeChurn / sizes.end : null,
-    sizeGrowthRate:
-      netGrowth !== null && sizes.start !== null && sizes.start > 0
-        ? netGrowth / sizes.start
-        : null,
-    formattingOnlyChanges: formatting.changes,
-  }
-}
-
-function resolveComplexityGrowth(identity: IdentityState, snapshots: HotspotSnapshots) {
-  const complexityAtStart =
-    identity.firstKind === 'add'
-      ? 0
-      : complexityValue(snapshots.complexityStart, identity.startPath)
-  const complexityAtEnd =
-    identity.lastKind === 'delete'
-      ? 0
-      : complexityValue(snapshots.complexityEnd, identity.currentPath)
-  const complexityGrowth =
-    complexityAtStart !== null && complexityAtEnd !== null
-      ? complexityAtEnd - complexityAtStart
-      : null
-  return {
-    complexityAtEnd,
-    complexityGrowth,
-    complexityGrowthRate:
-      complexityGrowth !== null && complexityAtStart !== null && complexityAtStart > 0
-        ? complexityGrowth / complexityAtStart
-        : null,
-  }
-}
-
-function resolveDependencyGrowth(identity: IdentityState, snapshots: HotspotSnapshots) {
-  const added = identity.firstKind === 'add'
-  const deleted = identity.lastKind === 'delete'
-  const dependenciesAtStart = added
-    ? 0
-    : graphDependencies(snapshots.graphStart, identity.startPath)
-  const dependenciesAtEnd = deleted
-    ? 0
-    : graphDependencies(snapshots.graphEnd, identity.currentPath)
-  const transitiveImpactAtStart = added ? 0 : graphImpact(snapshots.graphStart, identity.startPath)
-  const transitiveImpactAtEnd = deleted ? 0 : graphImpact(snapshots.graphEnd, identity.currentPath)
-  return {
-    dependencyGrowth:
-      dependenciesAtStart !== null && dependenciesAtEnd !== null
-        ? dependenciesAtEnd - dependenciesAtStart
-        : null,
-    transitiveImpactAtEnd,
-    transitiveImpactGrowth:
-      transitiveImpactAtStart !== null && transitiveImpactAtEnd !== null
-        ? transitiveImpactAtEnd - transitiveImpactAtStart
-        : null,
+    complexityAtEnd: end.complexity,
+    transitiveImpactAtEnd: end.impact,
+    metrics: {
+      linesAdded: churnKnown ? addedSum : null,
+      linesRemoved: churnKnown ? removedSum : null,
+      codeChurn,
+      relativeCodeChurn: relative(codeChurn, sizes.end),
+      netGrowth,
+      linesAtStart: sizes.start,
+      linesAtEnd: sizes.end,
+      sizeGrowthRate: relative(netGrowth, sizes.start),
+      complexityGrowth,
+      complexityGrowthRate: relative(complexityGrowth, start.complexity),
+      dependencyGrowth: growth(start.dependencies, end.dependencies),
+      transitiveImpactGrowth: growth(start.impact, end.impact),
+    },
   }
 }
 
@@ -1381,15 +1269,17 @@ function buildHotspotFile(
 ): EvolutionHotspotFile {
   const frequency = identity.commitShas.size
   const formatting = formattingForIdentity(identity, context.activity.formattingByPath)
-  const size = resolveSizeMetrics(identity, context.snapshots, formatting)
-  const complexity = resolveComplexityGrowth(identity, context.snapshots)
-  const dependencies = resolveDependencyGrowth(identity, context.snapshots)
+  const { metrics, complexityAtEnd, transitiveImpactAtEnd } = fileGrowth(
+    identity,
+    context.snapshots,
+    formatting,
+  )
   const rounds = consecutiveRounds(context.resolved.selectedIndices, identity.commitIndices)
   const activeSpanDays = Math.max(0, (identity.lastTime - identity.firstTime) / DAY_MS)
   const flags = resolveHotspotFlags({
     frequency,
-    complexityAtEnd: complexity.complexityAtEnd,
-    transitiveImpactAtEnd: dependencies.transitiveImpactAtEnd,
+    complexityAtEnd,
+    transitiveImpactAtEnd,
     activeSpanDays,
     thresholds: context.thresholds,
   })
@@ -1402,18 +1292,7 @@ function buildHotspotFile(
     deletedAtEnd: identity.lastKind === 'delete',
     modificationFrequency: frequency,
     modificationFrequencyShare: frequency / context.effectiveCommitCount,
-    linesAdded: size.linesAdded,
-    linesRemoved: size.linesRemoved,
-    codeChurn: size.codeChurn,
-    relativeCodeChurn: size.relativeCodeChurn,
-    netGrowth: size.netGrowth,
-    linesAtStart: size.linesAtStart,
-    linesAtEnd: size.linesAtEnd,
-    sizeGrowthRate: size.sizeGrowthRate,
-    complexityGrowth: complexity.complexityGrowth,
-    complexityGrowthRate: complexity.complexityGrowthRate,
-    dependencyGrowth: dependencies.dependencyGrowth,
-    transitiveImpactGrowth: dependencies.transitiveImpactGrowth,
+    ...metrics,
     consecutiveChangeRounds: rounds.longest,
     trailingChangeRounds: rounds.trailing,
     highFrequency: flags.highFrequency,
@@ -1425,7 +1304,7 @@ function buildHotspotFile(
     coChangeCount: co.coChangeCount,
     crossComponentCoChangeRatio:
       componentDenominator > 0 ? co.crossComponentCoChangeCount / componentDenominator : null,
-    formattingOnlyChanges: size.formattingOnlyChanges,
+    formattingOnlyChanges: formatting.changes,
     changes: identity.traces,
   }
 }
@@ -1484,9 +1363,7 @@ function hotspotMissingReasons(
     reasons.push(
       reason('complexity-snapshot-missing', '无窗口结束复杂度快照；规模与复杂度增长为 null'),
     )
-  } else if (
-    files.some((file) => !file.deletedAtEnd && !complexityEnd.value.files.has(file.path))
-  ) {
+  } else if (files.some((file) => !file.deletedAtEnd && !complexityEnd.value.has(file.path))) {
     reasons.push(reason('complexity-entry-missing', '部分文件不在窗口结束复杂度快照中'))
   }
   if (snapshots.complexityStart === null && anyNonAdded) {
@@ -1541,11 +1418,16 @@ export function evolutionActivityMissingReason(
 }
 
 export function evaluateEvolutionWindow(input: EvolutionHotspotInput): EvolutionHotspotReport {
-  const prepared = prepareCommits(input.commits, input.classifyPath ?? classifyEvolutionPath)
-  const { resolved, selected } = resolvePreparedWindow(prepared, input.cutoff, input.window)
-  const thresholds = resolveThresholds(input.thresholds)
-  const activity = buildActivity(selected)
-  const effectiveCommitCount = activity.effectiveCommitShas.length
+  const series = prepareSeries(input)
+  return hotspotReport(series, series.window(input.window), input.layerMap)
+}
+
+function hotspotReport(
+  series: Series,
+  window: WindowActivity,
+  layerMap: EvolutionHotspotInput['layerMap'],
+): EvolutionHotspotReport {
+  const { resolved, thresholds, activity, effectiveCommitCount } = window
   const missingReason = evolutionActivityMissingReason(
     resolved,
     effectiveCommitCount,
@@ -1576,25 +1458,13 @@ export function evaluateEvolutionWindow(input: EvolutionHotspotInput): Evolution
       intersections: emptyIntersections(),
     }
   }
-  const snapshots = resolveHotspotSnapshots(
-    prepared,
-    resolved,
-    input.complexitySnapshots,
-    input.graphSnapshots,
-  )
-  const context: HotspotBuildContext = {
-    resolved,
-    activity,
-    snapshots,
-    thresholds,
-    layerMap: input.layerMap,
-    effectiveCommitCount,
-  }
+  const snapshots = resolveHotspotSnapshots(series, resolved)
+  const context = { ...window, snapshots, layerMap }
   const componentById = new Map<number, string | null>()
   for (const identity of activity.identities) {
     componentById.set(
       identity.id,
-      componentForIdentity(identity, input.layerMap, snapshots.graphStart, snapshots.graphEnd),
+      componentForIdentity(identity, layerMap, snapshots.graphStart, snapshots.graphEnd),
     )
   }
   const pairs = buildCoChangeData(activity.commitIdentities, effectiveCommitCount, componentById)
@@ -1764,20 +1634,19 @@ function propagationMissingReasons(input: {
 export function evaluateWeightedPropagationCost(
   input: EvolutionPropagationInput,
 ): EvolutionPropagationReport {
-  const prepared = prepareCommits(input.commits, input.classifyPath ?? classifyEvolutionPath)
-  const { resolved, selected } = resolvePreparedWindow(prepared, input.cutoff, input.window)
-  const thresholds = resolveThresholds(input.thresholds)
+  const series = prepareSeries(input)
+  return propagationReport(series, series.window(input.window), input)
+}
+
+function propagationReport(
+  series: Series,
+  window: WindowActivity,
+  input: EvolutionSeries,
+): EvolutionPropagationReport {
+  const { resolved, thresholds, activity, effectiveCommitCount } = window
   const topLimit = resolveTopLimit(input.topLimit)
-  const activity = buildActivity(selected)
   const business = resolveBusinessCriticality(input.businessCriticality)
-  const graphPoints = indexGraphSnapshots(input.graphSnapshots, prepared)
-  const graphEndRaw = latestPointInRange(
-    graphPoints,
-    resolved.firstSelectedIndex,
-    resolved.lastSelectedIndex,
-  )
-  const graphEnd = graphEndRaw !== null && graphEndRaw.value.complete ? graphEndRaw : null
-  const effectiveCommitCount = activity.effectiveCommitShas.length
+  const { graphEnd, graphEndRaw } = graphBoundaries(series, resolved)
   const missingReason = evolutionActivityMissingReason(
     resolved,
     effectiveCommitCount,
@@ -1829,4 +1698,17 @@ export function evaluateWeightedPropagationCost(
     },
     businessCriticality: business,
   }
+}
+
+export function evaluateEvolutionWindows(
+  input: EvolutionSeries & { readonly windows: readonly EvolutionWindow[] },
+) {
+  const series = prepareSeries(input)
+  return input.windows.map((spec) => {
+    const window = series.window(spec)
+    return {
+      evolution: hotspotReport(series, window, input.layerMap),
+      propagation: propagationReport(series, window, input),
+    }
+  })
 }
