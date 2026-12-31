@@ -1514,3 +1514,41 @@ it.each([
     expect(view.elements.some((el) => el.props['data-semantic-review'] !== undefined)).toBe(visible)
   },
 )
+
+it.each([zh, en])(
+  'shows each linked case with its actual outcome and commit-scoped provenance (%#)',
+  (t) => {
+    const snapshot = detail()
+    const semantic = snapshot.semantic
+    if (!semantic) throw new Error('missing semantic')
+    const view = mount(() =>
+      ArchitectureP1Section({
+        t,
+        view: {
+          ...snapshot,
+          semantic: {
+            ...semantic,
+            testCoverage: ['passed', 'failed', 'skipped', 'unknown'].map((status) => ({
+              ruleId: 'rule.sample',
+              testPath: 'tests/a.test.ts',
+              ...(status === 'unknown'
+                ? {}
+                : { caseName: status + ' case', observedAt: '2026-12-01T00:00:00Z' }),
+              status,
+            })),
+          },
+        },
+      }),
+    )
+    for (const part of [
+      'rule.sample',
+      'tests/a.test.ts',
+      'passed case',
+      'failed case',
+      ...(t === zh
+        ? ['通过', '失败', '跳过', '未执行']
+        : ['Passed', 'Failed', 'Skipped', 'Not run']),
+    ])
+      expect(view.text).toContain(part)
+  },
+)

@@ -129,25 +129,31 @@ function publish(
     ({ sha }) => readings.find((r) => r.point.commit === sha)?.point ?? historical.get(sha),
   )
   assertStillCurrent(job)
-  repo.architectureP1.publishStaged(stage, project, { commit: target.head, selected }, () => {
-    source.replaceHistory(project, all)
-    const stamp = db.prepare(
-      `UPDATE architecture_p1_snapshots SET payload_json=json_set(payload_json,'$.syncInput',?,'$.syncLibrary',?) WHERE project=? AND commit_sha=? AND generated_at=(SELECT generated_at FROM architecture_p1_runs WHERE project=? AND ref_commit=?)`,
-    )
-    for (const p of job.gaps) {
-      if (stamp.run(p.key, target.library, project, p.sha, project, target.head).changes !== 1)
-        throw new Error('主线明细与批次时间不匹配')
-    }
-    for (const r of readings) {
-      repo.architectureObservations.replaceLibraryBatches(project, r.point.commit, r.library)
-      repo.architectureObservations.replaceEvaluatorBatches(project, r.point.commit, r.batches)
-    }
-    const missing = missingMainline(db, project, target.points)
-    if (missing.length || !mainlineOrderMatches(db, project, target.points))
-      throw new Error('主线发布校验未通过，缺少完整明细 ' + (missing[0]?.sha ?? target.head))
-    assertStillCurrent(job)
-    done()
-  })
+  const cached = target.points.map((p) => p.sha).filter((sha) => !selected.includes(sha))
+  repo.architectureP1.publishStaged(
+    stage,
+    project,
+    { commit: target.head, selected, cached },
+    () => {
+      source.replaceHistory(project, all)
+      const stamp = db.prepare(
+        `UPDATE architecture_p1_snapshots SET payload_json=json_set(payload_json,'$.syncInput',?,'$.syncLibrary',?) WHERE project=? AND commit_sha=? AND generated_at=(SELECT generated_at FROM architecture_p1_runs WHERE project=? AND ref_commit=?)`,
+      )
+      for (const p of job.gaps) {
+        if (stamp.run(p.key, target.library, project, p.sha, project, target.head).changes !== 1)
+          throw new Error('主线明细与批次时间不匹配')
+      }
+      for (const r of readings) {
+        repo.architectureObservations.replaceLibraryBatches(project, r.point.commit, r.library)
+        repo.architectureObservations.replaceEvaluatorBatches(project, r.point.commit, r.batches)
+      }
+      const missing = missingMainline(db, project, target.points)
+      if (missing.length || !mainlineOrderMatches(db, project, target.points))
+        throw new Error('主线发布校验未通过，缺少完整明细 ' + (missing[0]?.sha ?? target.head))
+      assertStillCurrent(job)
+      done()
+    },
+  )
 }
 
 function cacheCounts(summary: Record<string, unknown>) {

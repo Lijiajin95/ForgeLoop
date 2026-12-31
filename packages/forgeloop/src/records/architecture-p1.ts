@@ -258,7 +258,7 @@ export class ArchitectureP1Store {
   publishStaged(
     path: string,
     project: string,
-    selection: string | { commit: string; selected: readonly string[] },
+    selection: string | { commit: string; selected: readonly string[]; cached?: readonly string[] },
     savePoint: () => void,
   ): void {
     const commit = typeof selection === 'string' ? selection : selection.commit
@@ -287,6 +287,12 @@ export class ArchitectureP1Store {
       if (!match) throw new Error('P1 暂存结果与项目或提交不匹配')
       this.db.exec('BEGIN IMMEDIATE')
       try {
+        if (
+          typeof selection !== 'string' &&
+          selection.cached !== undefined &&
+          selection.cached.length > 0
+        )
+          this.refreshRiskWindow(project, commit, selection.cached)
         for (const table of tables) {
           const key = table === 'architecture_p1_runs' ? 'ref_commit' : 'commit_sha'
           const keys = JSON.stringify(key === 'ref_commit' ? [commit] : selected)
@@ -317,6 +323,32 @@ export class ArchitectureP1Store {
     } finally {
       this.db.exec('DETACH DATABASE staged_p1')
     }
+  }
+
+  private refreshRiskWindow(project: string, commit: string, cached: readonly string[]) {
+    const keys = JSON.stringify(cached)
+    const filter = ' WHERE project=? AND commit_sha IN (SELECT value FROM json_each(?))'
+    const update = this.db
+      .prepare(
+        `
+      UPDATE main.architecture_p1_snapshots AS s
+      SET payload_json=json_set(s.payload_json,'$.riskRows',r.rows,'$.riskActive',r.active,
+        '$.riskNew',r.new_count,'$.riskSummary',json(r.summary))
+      FROM staged_p1.risk_refresh AS r
+      WHERE s.project=? AND r.project=s.project AND r.head=? AND r.commit_sha=s.commit_sha
+      AND r.commit_sha IN (SELECT value FROM json_each(?))
+      AND r.rows=(SELECT count(*) FROM staged_p1.architecture_risk_instances i WHERE i.project=r.project AND i.commit_sha=r.commit_sha)
+    `,
+      )
+      .run(project, commit, keys)
+    if (update.changes !== cached.length) throw new Error('缓存风险重放范围或明细不完整')
+    this.db.prepare('DELETE FROM main.architecture_risk_instances' + filter).run(project, keys)
+    this.db
+      .prepare(
+        'INSERT INTO main.architecture_risk_instances SELECT * FROM staged_p1.architecture_risk_instances' +
+          filter,
+      )
+      .run(project, keys)
   }
 
   replaceSnapshot(input: {

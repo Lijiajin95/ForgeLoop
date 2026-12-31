@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { recordedRuleTests } from './support/architecture-rule-cases.ts'
 import { riskSignals, type FileSignals } from './support/architecture-risk-signals.ts'
 import { riskEvidence } from './support/architecture-risk-evidence.ts'
 import {
@@ -510,6 +511,7 @@ function changeHistory(history: readonly EvolutionCommit[], index: number): Chan
 }
 
 function semanticMappingOf(input: {
+  readonly commit: string
   readonly cutoff: string
   readonly project: string
   readonly history: readonly EvolutionCommit[]
@@ -528,10 +530,6 @@ function semanticMappingOf(input: {
       kind: 'import' as const,
     })),
   )
-  const testFiles = input.history
-    .flatMap((commit) => commit.files.map((file) => file.path))
-    .filter((path) => /(^|\/)(tests?|__tests__)\//.test(path) || /\.test\.ts$/.test(path))
-  const tests = [...new Set(testFiles)].sort().map((testPath) => ({ testPath }))
   const productionFiles = input.files.map((file) => file.path)
   const libraryQuery = {
     recordsRoot: input.libraryRoot,
@@ -540,8 +538,15 @@ function semanticMappingOf(input: {
     commits,
     productionFiles,
   }
+  const evidence = semanticLibraryInput(libraryQuery)
+  const tests = recordedRuleTests(
+    input.libraryRoot,
+    input.project,
+    input.commit,
+    'mappings' in evidence ? evidence.mappings : [],
+  )
   return analyzeSemanticMapping({
-    ...semanticLibraryInput(libraryQuery),
+    ...evidence,
     commits,
     sourceReferences,
     tests,
@@ -717,6 +722,7 @@ function buildSeries(input: {
     if (info === undefined) continue
     const facts = factsFor(input.root, info, input.cache, input.log)
     const analysis = semanticMappingOf({
+      commit: info.sha,
       project: input.project,
       libraryRoot: input.libraryRoot,
       cutoff: info.committedAt,
@@ -1047,7 +1053,31 @@ function writeHistoricalDetails(
   }
 }
 
+function stageRiskWindow(store: ArchitectureP1Store, input: PersistInput) {
+  if (input.cache.policyRef === undefined) return
+  store.db.exec(
+    'CREATE TABLE IF NOT EXISTS risk_refresh (project TEXT,commit_sha TEXT,head TEXT,active INTEGER,new_count INTEGER,rows INTEGER,summary TEXT,PRIMARY KEY(project,commit_sha))',
+  )
+  const insert = store.db.prepare('INSERT OR REPLACE INTO risk_refresh VALUES (?,?,?,?,?,?,?)')
+  for (const point of input.series) {
+    if (input.selected?.has(point.commit) === true) continue
+    const risk = input.riskHistory.get(point.commit)
+    if (!risk) throw new Error('复用提交缺少风险历史 ' + point.commit)
+    store.replaceRisks(input.project, point.commit, risk)
+    insert.run(
+      input.project,
+      point.commit,
+      input.prepared.ref,
+      point.riskActive,
+      point.riskNew,
+      risk.findings.length + risk.resolved.length + risk.unobserved.length,
+      JSON.stringify(riskSummaryOf(risk)),
+    )
+  }
+}
+
 function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void {
+  stageRiskWindow(store, input)
   const { prepared } = input
   for (const info of prepared.window) {
     if (input.selected && !input.selected.has(info.sha)) continue
