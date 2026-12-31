@@ -77,6 +77,38 @@ function evolutionInput() {
 }
 
 describe('architecture P1 store', () => {
+  it('selects only requested propagation windows within one project and commit', () => {
+    const insert = db.handle.prepare(
+      'INSERT INTO architecture_weighted_propagation VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    const write = (project: string, commit: string, key: string, total: number) =>
+      insert.run(project, commit, key, 'v1', 'measured', JSON.stringify({ total }))
+    write('p', COMMIT_A, 'short', 0)
+    write('p', COMMIT_A, 'long', 17)
+    write('p', COMMIT_B, 'short', 23)
+    write('q', COMMIT_A, 'short', 42)
+    insert.run('p', COMMIT_A, 'broken', 'v1', 'partial', '{"deflateV1":false}')
+    const values = store.propagationWindows('p', COMMIT_A, ['short', 'missing', 'long', 'short'])
+    expect(values.size).toBe(2)
+    expect(values.get('short')).toEqual({ total: 0 })
+    expect(values.get('long')).toEqual({ total: 17 })
+    expect(store.propagationWindows('p', COMMIT_A, []).size).toBe(0)
+    expect(() => store.propagationWindows('p', COMMIT_A, ['broken'])).toThrow('架构窗口记录损坏')
+  })
+
+  it('selects run metadata by both project and commit', () => {
+    for (const [project, refCommit, count] of [
+      ['p', COMMIT_A, 3],
+      ['p', COMMIT_B, 6],
+      ['q', COMMIT_A, 7],
+    ] as const)
+      store.recordRun({ project, refCommit, generatedAt: NOW, payload: { count } })
+    expect(store.runs('p', COMMIT_A)).toEqual([
+      { refCommit: COMMIT_A, generatedAt: NOW, payload: { count: 3 } },
+    ])
+    expect(store.runs('q', COMMIT_B)).toEqual([])
+  })
+
   it('round-trips complexity, functions, evolution, propagation, risks, semantic mapping and runs', () => {
     const file = sampleFile(
       'packages/forgeloop/src/a.ts',

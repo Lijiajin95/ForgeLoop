@@ -33,7 +33,7 @@ import {
   validateBusinessReview,
   type BusinessReview,
 } from '../domain/business-review.js'
-import { sha256OfText } from '../domain/delivery.js'
+import { saveReview, saveVerification, writeReport } from './verification-outcome.js'
 import { errorMessage } from '../domain/errors.js'
 import { classifyFailure } from '../domain/failure-classification.js'
 import { asRecord, parseJsonObject } from '../domain/json.js'
@@ -63,6 +63,24 @@ import {
 import { VERIFICATION_MATERIAL_DIR, workspaceChanges } from './service-helpers.js'
 import { requireGit, runCommand } from './workspace.js'
 import { blockingOf } from './review-facts.js'
+
+function commandEvidence(check: VerificationCheckRecord) {
+  return {
+    label: check.label,
+    argv: check.argv,
+    category: check.category ?? 'acceptance',
+    materialsSha256: check.materialsSha256,
+    exitCode: check.exitCode,
+    timedOut: check.timedOut,
+    aborted: check.aborted,
+    durationMs: check.durationMs,
+    logPath: check.logPath,
+    logSha256: check.logSha256,
+    ...(check.reusedFrom === undefined
+      ? {}
+      : { reusedFrom: check.reusedFrom, originalDurationMs: check.originalDurationMs }),
+  }
+}
 
 function commandExecutionSummary(runs: readonly VerificationCheckRecord[]): {
   records: number
@@ -160,28 +178,66 @@ type LegacyExecutionOutcome =
       readonly runs: VerificationCheckSnapshot['runs']
     }
 
+interface AttemptEvidence extends Pick<LegacyVerifyInput, 'reqId' | 'plan' | 'candidate'> {
+  dir: string
+  workspaceSha256: string
+  sessionId: string
+  attempt: { number: number; id: string; previousAttemptId: string }
+}
+
+type ReviewAttempt = Pick<
+  LegacyBusinessReviewInput,
+  'reqId' | 'plan' | 'candidate' | 'dir' | 'attemptId' | 'verification'
+>
+type CandidateVerdict = {
+  state: 'pass' | 'block'
+  detail: string
+  blocking: string[]
+  verification: VerificationRecord | null
+  failureKind?: string
+  repairRecommended?: boolean
+}
+function candidateFacts(input: AttemptEvidence) {
+  return {
+    kind: 'verification',
+    reqId: input.reqId,
+    planVersion: input.plan.planVersion,
+    requirementVersion: input.plan.requirementVersion,
+    candidateSha256: input.candidate.candidateSha256,
+    candidateVersion: input.candidate.candidateVersion,
+    snapshotCommit: input.candidate.snapshotCommit,
+  }
+}
+
+function unavailable(detail: string, blocking = detail) {
+  return {
+    ok: false as const,
+    result: { state: 'block' as const, detail, blocking: [blocking], verification: null },
+  }
+}
+
 export class LegacyVerification {
   constructor(private readonly deps: LegacyVerificationDeps) {}
 
-  async openVerification(input: {
-    candidate?: Pick<CandidateFile, 'candidateVersion' | 'candidateSha256'>
-    reqId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
-    plan: TaskPlan
-    signal: AbortSignal
-  }): Promise<
-    | { ok: true; value: LegacyVerificationSession }
-    | {
-        ok: false
-        result: {
-          state: 'block'
-          detail: string
-          blocking: string[]
-          verification: null
-        }
-      }
-  > {
+  private openSession(
+    { reqId, requirement, plan }: Pick<LegacyVerifyInput, 'reqId' | 'requirement' | 'plan'>,
+    generation: string,
+  ) {
+    return openVerificationSession({
+      reqId,
+      requirement,
+      plan,
+      generation,
+      projectPath: this.deps.config.projectPath,
+      openAgent: this.deps.openAgent,
+    })
+  }
+
+  async openVerification(
+    input: Pick<LegacyVerifyInput, 'reqId' | 'requirement' | 'analysis' | 'plan' | 'signal'> & {
+      candidate?: Pick<CandidateFile, 'candidateVersion' | 'candidateSha256'>
+    },
+  ): Promise<{ ok: true; value: LegacyVerificationSession } | ReturnType<typeof unavailable>> {
     if (input.candidate) {
       const latest = this.deps.repo.latestCodeCandidate(input.reqId, input.plan.planVersion)
       if (
@@ -191,10 +247,7 @@ export class LegacyVerification {
         latest.candidateSha256 !== input.candidate.candidateSha256
       ) {
         const detail = '独立测试候选缺失或版本、摘要不匹配，不能建立验证会话'
-        return {
-          ok: false,
-          result: { state: 'block', detail, blocking: [detail], verification: null },
-        }
+        return unavailable(detail)
       }
     }
     const dir = verificationPlanDir(this.deps.config, input.reqId, input.plan.planVersion)
@@ -204,20 +257,10 @@ export class LegacyVerification {
       latestCandidateVersion(this.deps.repo, input.reqId, input.plan.planVersion) + 1
     let session: AgentSession
     try {
-      session = await openVerificationSession({
-        reqId: input.reqId,
-        requirement: input.requirement,
-        plan: input.plan,
-        generation: `candidate-${candidateVersion}`,
-        projectPath: this.deps.config.projectPath,
-        openAgent: this.deps.openAgent,
-      })
+      session = await this.openSession(input, `candidate-${candidateVersion}`)
     } catch (error) {
       const detail = `测试方案未取得可用结果：${errorMessage(error)}`
-      return {
-        ok: false,
-        result: { state: 'block', detail, blocking: [detail], verification: null },
-      }
+      return unavailable(detail)
     }
     const started = Date.now()
     let plan: VerificationPlan
@@ -240,14 +283,11 @@ export class LegacyVerification {
     } catch (error) {
       await session.close()
       const detail = `测试方案未取得可用结果：${errorMessage(error)}`
-      return {
-        ok: false,
-        result: { state: 'block', detail, blocking: [detail], verification: null },
-      }
+      return unavailable(detail)
     } finally {
       this.deps.charge(input.reqId, started)
     }
-    writeFileSync(join(dir, 'verification-plan.json'), `${JSON.stringify(plan, null, 2)}\n`, 'utf8')
+    writeReport(dir, 'verification-plan.json', plan)
     const handle: LegacyVerificationSession = {
       session,
       sessionId: session.sessionId,
@@ -426,17 +466,13 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     })
   }
 
-  private recordBusinessReviewError(input: {
-    reqId: string
-    plan: TaskPlan
-    candidate: CandidateFile
-    dir: string
-    attemptId: string
-    verification: VerificationRecord
-    detail: string
-    kind: string
-    blocking: readonly string[]
-  }): void {
+  private recordBusinessReviewError(
+    input: ReviewAttempt & {
+      detail: string
+      kind: string
+      blocking: readonly string[]
+    },
+  ): void {
     const report = {
       kind: 'business-review-error',
       reqId: input.reqId,
@@ -449,11 +485,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       blocking: input.blocking,
       at: this.deps.now(),
     }
-    writeFileSync(
-      join(input.dir, 'business-review-error.json'),
-      `${JSON.stringify(report, null, 2)}\n`,
-      'utf8',
-    )
+    writeReport(input.dir, 'business-review-error.json', report)
     this.deps.repo.recordFailureRound(input.reqId, {
       roundId: `business-review-${input.plan.planVersion}-${input.candidate.candidateSha256.slice(0, 12)}-a${input.attemptId}`,
       stage: FAILURE_BUSINESS_REVIEW,
@@ -462,44 +494,27 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     })
   }
 
-  private recordLegacyBusinessReview(input: {
-    reqId: string
-    plan: TaskPlan
-    candidate: CandidateFile
-    verification: VerificationRecord
-    attemptId: string
-    review: BusinessReview
-    businessRun: Awaited<ReturnType<AgentSession['send']>>
-    issues: readonly string[]
-    runs: readonly VerificationCheckRecord[]
-  }): {
-    state: 'pass' | 'block'
-    detail: string
-    blocking: string[]
-    verification: VerificationRecord
-    failureKind?: string
-    repairRecommended?: boolean
-  } {
+  private recordLegacyBusinessReview(
+    input: ReviewAttempt &
+      Pick<LegacyBusinessReviewInput, 'runs'> & {
+        review: BusinessReview
+        businessRun: Awaited<ReturnType<AgentSession['send']>>
+        issues: readonly string[]
+      },
+  ): CandidateVerdict {
     const { issues, verification, review, businessRun, runs } = input
     const businessVerdict: 'pass' | 'block' =
       review.verdict === 'pass' && issues.length === 0 ? 'pass' : 'block'
     const businessBlocking = blockingOf(businessVerdict, issues, review.blocking)
-    const businessReport = {
-      kind: 'business-review',
-      attribution: review.attribution,
+    const businessPath = saveReview(this.deps, verification.evidenceDir, {
       reqId: input.reqId,
       planVersion: input.plan.planVersion,
       requirementVersion: input.plan.requirementVersion,
       candidateSha256: input.candidate.candidateSha256,
       verificationSha256: verification.reportSha256,
       verdict: businessVerdict,
-      summary: review.summary,
-      findings: review.findings,
-      blocking: [...businessBlocking],
-      scenarios: review.scenarios,
-      acceptance: review.acceptance,
-      businessRules: review.businessRules,
-      exceptions: review.exceptions,
+      review,
+      blocking: businessBlocking,
       sessionId: businessRun.sessionId,
       evidenceReferences: runs.map((run) => ({
         commandId: run.label,
@@ -509,23 +524,6 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         candidateSha256: input.candidate.candidateSha256,
         attemptId: input.attemptId,
       })),
-      at: this.deps.now(),
-    }
-    const businessJson = `${JSON.stringify(businessReport, null, 2)}\n`
-    const businessPath = join(verification.evidenceDir, 'business-review.json')
-    writeFileSync(businessPath, businessJson, 'utf8')
-    this.deps.repo.recordBusinessReview({
-      requirementId: input.reqId,
-      planVersion: input.plan.planVersion,
-      candidateSha256: input.candidate.candidateSha256,
-      requirementVersion: input.plan.requirementVersion,
-      verificationSha256: verification.reportSha256,
-      verdict: businessVerdict,
-      reportJson: businessJson,
-      reportPath: businessPath,
-      reportSha256: sha256OfText(businessJson),
-      sessionId: businessRun.sessionId,
-      reviewedAt: this.deps.now(),
     })
     if (businessVerdict === 'block') {
       const reason = businessBlocking.join('；')
@@ -631,86 +629,37 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
   }
 
-  private recordBlockedAttempt(input: {
-    reqId: string
-    plan: TaskPlan
-    verificationPlan: VerificationPlan
-    candidate: CandidateFile
-    workspaceSha256: string
-    dir: string
-    attempt: { number: number; id: string; previousAttemptId: string }
-    sessionId: string
-    detail: string
-    blocking: readonly string[]
-    failureKind: string
-    runs: readonly VerificationCheckRecord[]
-  }): {
+  private recordBlockedAttempt(
+    input: AttemptEvidence & {
+      verificationPlan: VerificationPlan
+      detail: string
+      blocking: readonly string[]
+      failureKind: string
+      runs: readonly VerificationCheckRecord[]
+    },
+  ): CandidateVerdict & {
     state: 'block'
-    detail: string
-    blocking: string[]
     verification: VerificationRecord
-    failureKind: string
     repairRecommended: false
+    failureKind: string
   } {
     const canonical = {
-      kind: 'verification',
-      reqId: input.reqId,
-      planVersion: input.plan.planVersion,
-      requirementVersion: input.plan.requirementVersion,
-      candidateSha256: input.candidate.candidateSha256,
-      candidateVersion: input.candidate.candidateVersion,
-      snapshotCommit: input.candidate.snapshotCommit,
+      ...candidateFacts(input),
       attemptId: input.attempt.id,
       attemptNumber: input.attempt.number,
       previousAttemptId: input.attempt.previousAttemptId,
       workspaceSha256: input.workspaceSha256,
       verificationPlan: input.verificationPlan,
-      verdict: 'block',
+      verdict: 'block' as const,
       failureKind: input.failureKind,
       blocking: input.blocking,
       detail: input.detail,
-      commands: input.runs.map((run) => ({
-        label: run.label,
-        argv: run.argv,
-        category: run.category ?? 'acceptance',
-        materialsSha256: run.materialsSha256,
-        exitCode: run.exitCode,
-        timedOut: run.timedOut,
-        aborted: run.aborted,
-        durationMs: run.durationMs,
-        logPath: run.logPath,
-        logSha256: run.logSha256,
-        ...(run.reusedFrom === undefined
-          ? {}
-          : { reusedFrom: run.reusedFrom, originalDurationMs: run.originalDurationMs }),
-      })),
+      commands: input.runs.map(commandEvidence),
       commandExecution: commandExecutionSummary(input.runs),
       sessionId: input.sessionId,
       at: this.deps.now(),
     }
-    const reportJson = `${JSON.stringify(canonical, null, 2)}\n`
-    const reportPath = join(input.dir, 'verification.json')
-    writeFileSync(reportPath, reportJson, 'utf8')
-    const verification: VerificationRecord = {
-      requirementId: input.reqId,
-      planVersion: input.plan.planVersion,
-      candidateSha256: input.candidate.candidateSha256,
-      requirementVersion: input.plan.requirementVersion,
-      workspaceSha256: input.workspaceSha256,
-      verdict: 'block',
-      failureKind: input.failureKind,
-      blocking: input.blocking,
-      reportJson,
-      reportPath,
-      reportSha256: sha256OfText(reportJson),
-      evidenceDir: input.dir,
-      sessionId: input.sessionId,
-      verifiedAt: this.deps.now(),
-      attemptId: input.attempt.id,
-      attemptNumber: input.attempt.number,
-      previousAttemptId: input.attempt.previousAttemptId,
-    }
-    this.deps.repo.recordVerification(verification)
+    const verification = saveVerification(this.deps, input.dir, canonical, input.attempt.id)
     this.deps.repo.recordFailureRound(input.reqId, {
       roundId: `verification-${input.plan.planVersion}-${input.candidate.candidateSha256.slice(0, 12)}-a${input.attempt.number}`,
       stage: FAILURE_VERIFICATION,
@@ -727,35 +676,24 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     }
   }
 
-  private recordAgentVerification(input: {
-    reqId: string
-    plan: TaskPlan
-    candidate: CandidateFile
-    dir: string
-    workspaceSha256: string
-    verificationPlan: VerificationPlan
-    result: VerificationResult
-    checks: readonly VerificationCheckRecord[]
-    integrityIssues: readonly string[]
-    afterHead: string
-    afterChanges: readonly string[]
-    sessionId: string
-    controls: readonly ControlExecutionResult[]
-    controlIssues: readonly string[]
-    attempt: { number: number; id: string; previousAttemptId: string; dir: string }
-  }): Promise<
-    | {
-        ok: true
-        verification: VerificationRecord
-        failureKind: ''
-        repairRecommended: false
-      }
+  private recordAgentVerification(
+    input: AttemptEvidence & {
+      verificationPlan: VerificationPlan
+      result: VerificationResult
+      checks: readonly VerificationCheckRecord[]
+      integrityIssues: readonly string[]
+      afterHead: string
+      afterChanges: readonly string[]
+      sessionId: string
+      controls: readonly ControlExecutionResult[]
+      controlIssues: readonly string[]
+    },
+  ): Promise<
+    | { ok: true; verification: VerificationRecord; failureKind: ''; repairRecommended: false }
     | {
         ok: false
-        result: {
+        result: CandidateVerdict & {
           state: 'block'
-          detail: string
-          blocking: string[]
           verification: VerificationRecord
           failureKind: string
           repairRecommended: boolean
@@ -786,32 +724,12 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     const verdict = closed.verdict
     const classification = closed.classification
     if (closed.issue !== null) blocking.push(closed.issue)
-    const commands = input.checks.map((check) => ({
-      label: check.label,
-      argv: check.argv,
-      category: check.category ?? 'acceptance',
-      materialsSha256: check.materialsSha256,
-      exitCode: check.exitCode,
-      timedOut: check.timedOut,
-      aborted: check.aborted,
-      durationMs: check.durationMs,
-      logPath: check.logPath,
-      logSha256: check.logSha256,
-      ...(check.reusedFrom === undefined
-        ? {}
-        : { reusedFrom: check.reusedFrom, originalDurationMs: check.originalDurationMs }),
-    }))
+    const commands = input.checks.map(commandEvidence)
     const kind = classification?.kind ?? 'undetermined'
     const failureGuidance = classification?.guidance ?? ''
     const repairRecommended = classification?.requiresCodeChange ?? false
     const canonical = {
-      kind: 'verification',
-      reqId: input.reqId,
-      planVersion: input.plan.planVersion,
-      requirementVersion: input.plan.requirementVersion,
-      candidateSha256: input.candidate.candidateSha256,
-      candidateVersion: input.candidate.candidateVersion,
-      snapshotCommit: input.candidate.snapshotCommit,
+      ...candidateFacts(input),
       attemptNumber: input.attempt.number,
       previousAttemptId: input.attempt.previousAttemptId,
       workspaceSha256,
@@ -855,29 +773,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       sessionId: input.sessionId,
       at: this.deps.now(),
     }
-    const reportJson = `${JSON.stringify(canonical, null, 2)}\n`
-    const verificationPath = join(dir, 'verification.json')
-    writeFileSync(verificationPath, reportJson, 'utf8')
-    const verification: VerificationRecord = {
-      requirementId: input.reqId,
-      planVersion: input.plan.planVersion,
-      candidateSha256: input.candidate.candidateSha256,
-      requirementVersion: input.plan.requirementVersion,
-      workspaceSha256,
-      verdict,
-      failureKind: classification?.kind ?? '',
-      blocking,
-      reportJson,
-      reportPath: verificationPath,
-      reportSha256: sha256OfText(reportJson),
-      evidenceDir: dir,
-      sessionId: input.sessionId,
-      verifiedAt: this.deps.now(),
-      attemptId: input.attempt.id,
-      attemptNumber: input.attempt.number,
-      previousAttemptId: input.attempt.previousAttemptId,
-    }
-    this.deps.repo.recordVerification(verification)
+    const verification = saveVerification(this.deps, dir, canonical, input.attempt.id)
     if (verdict === 'block') {
       const blockingText = blocking.join('；')
       if (repairRecommended) {
@@ -892,7 +788,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         ok: false,
         result: {
           state: 'block',
-          detail: `独立测试阻断（${kind}）：${blockingText}；${failureGuidance}；证据 ${verificationPath}`,
+          detail: `独立测试阻断（${kind}）：${blockingText}；${failureGuidance}；证据 ${verification.reportPath}`,
           blocking,
           verification,
           failureKind: kind,
@@ -982,10 +878,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         workspaceHead: string
         attempt: { number: number; id: string; previousAttemptId: string; dir: string }
       }
-    | {
-        ok: false
-        result: { state: 'block'; detail: string; blocking: string[]; verification: null }
-      }
+    | ReturnType<typeof unavailable>
   > {
     const attempt = this.deps.repo.nextVerificationAttempt(
       input.reqId,
@@ -1064,25 +957,17 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     const workspaceHead = (await requireGit(workspace, ['rev-parse', 'HEAD'])).trim()
     const diff = readFileSync(input.candidate.diffPath, 'utf8')
     writeFileSync(join(dir, 'candidate.diff'), diff, 'utf8')
-    writeFileSync(
-      join(dir, 'candidate.json'),
-      `${JSON.stringify(
-        {
-          reqId: input.reqId,
-          planVersion: input.plan.planVersion,
-          requirementVersion: input.plan.requirementVersion,
-          candidateSha256: input.candidate.candidateSha256,
-          candidateVersion: input.candidate.candidateVersion,
-          baselineCommit: input.candidate.baselineCommit,
-          snapshotCommit: input.candidate.snapshotCommit,
-          workspaceSha256,
-          at: this.deps.now(),
-        },
-        null,
-        2,
-      )}\n`,
-      'utf8',
-    )
+    writeReport(dir, 'candidate.json', {
+      reqId: input.reqId,
+      planVersion: input.plan.planVersion,
+      requirementVersion: input.plan.requirementVersion,
+      candidateSha256: input.candidate.candidateSha256,
+      candidateVersion: input.candidate.candidateVersion,
+      baselineCommit: input.candidate.baselineCommit,
+      snapshotCommit: input.candidate.snapshotCommit,
+      workspaceSha256,
+      at: this.deps.now(),
+    })
     this.deps.repo.verifications.updatePreparation(attemptId, {
       state: 'prepared',
       updatedAt: this.deps.now(),
@@ -1117,10 +1002,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       firstFailureLabel: label,
       updatedAt: this.deps.now(),
     })
-    return {
-      ok: false as const,
-      result: { state: 'block' as const, detail, blocking: [blocking], verification: null },
-    }
+    return unavailable(detail, blocking)
   }
 
   private async candidateIntegrity(
@@ -1349,26 +1231,11 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     return facts
   }
 
-  async verifyCandidate(input: LegacyVerifyInput): Promise<{
-    state: 'pass' | 'block'
-    detail: string
-    blocking: string[]
-    verification: VerificationRecord | null
-    failureKind?: string
-    repairRecommended?: boolean
-  }> {
+  async verifyCandidate(input: LegacyVerifyInput): Promise<CandidateVerdict> {
     const aligned = await alignVerificationSession({
       session: input.verification,
       candidateVersion: input.candidate.candidateVersion,
-      open: () =>
-        openVerificationSession({
-          reqId: input.reqId,
-          requirement: input.requirement,
-          plan: input.plan,
-          generation: `candidate-${input.candidate.candidateVersion}`,
-          projectPath: this.deps.config.projectPath,
-          openAgent: this.deps.openAgent,
-        }),
+      open: () => this.openSession(input, `candidate-${input.candidate.candidateVersion}`),
     })
     if (!aligned.ok) {
       return {
@@ -1418,11 +1285,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       }
       verificationPlan = prep.plan
     } else {
-      writeFileSync(
-        join(dir, 'verification-plan.json'),
-        `${JSON.stringify(verificationPlan, null, 2)}\n`,
-        'utf8',
-      )
+      writeReport(dir, 'verification-plan.json', verificationPlan)
     }
     const planChangeBlock = this.recordVerificationPlanChange({
       dir,
@@ -1514,7 +1377,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       requirement: input.requirement,
       analysis: input.analysis,
       plan: input.plan,
-      verificationPlan: verificationPlan,
+      verificationPlan,
       candidate: input.candidate,
       dir,
       signal: input.signal,
@@ -1539,14 +1402,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
             }),
         ),
       open: () =>
-        openVerificationSession({
-          reqId: input.reqId,
-          requirement: input.requirement,
-          plan: input.plan,
-          generation: `candidate-${input.candidate.candidateVersion}-review-recovery`,
-          projectPath: this.deps.config.projectPath,
-          openAgent: this.deps.openAgent,
-        }),
+        this.openSession(input, `candidate-${input.candidate.candidateVersion}-review-recovery`),
       isOverflow: (outcome) => !outcome.ok && outcome.result.failureKind === 'context_overflow',
       onUnavailable: (detail) => {
         const message = `业务验收未取得结论（上下文超限，context_overflow）：${detail}`
@@ -1594,6 +1450,12 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     let snapshot: VerificationCheckSnapshot | null
     let controlOutcome: Awaited<ReturnType<VerificationCheckRegistry['executeControls']>>
     let agentNote = ''
+    const executionFailed = (detail: string, failureKind = failureKindOf(detail)) => ({
+      ok: false as const,
+      detail,
+      failureKind,
+      runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
+    })
     const executionStarted = Date.now()
     try {
       const commands = plan.scenarios.flatMap((scenario) => scenario.checks ?? [])
@@ -1621,12 +1483,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         agentNote = agentNoteOf(run.text)
         if (run.status !== 'completed') {
           const detail = `测试执行未取得结论：${run.reason}`
-          return {
-            ok: false,
-            detail,
-            failureKind: failureKindOf(detail),
-            runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
-          }
+          return executionFailed(detail)
         }
       }
       await this.deps.checks.executePlan(request.reqId, handle.token)
@@ -1639,22 +1496,12 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       })
       if (!controlsResult.ok) {
         const detail = `验证敏感性对照材料畸形：${controlsResult.detail}`
-        return {
-          ok: false,
-          detail,
-          failureKind: 'test_error',
-          runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
-        }
+        return executionFailed(detail, 'test_error')
       }
       controlOutcome = controlsResult.outcome
     } catch (error) {
       const detail = `测试执行未取得结论：${errorMessage(error)}`
-      return {
-        ok: false,
-        detail,
-        failureKind: failureKindOf(detail),
-        runs: this.deps.checks.snapshot(request.reqId, handle.token)?.runs ?? [],
-      }
+      return executionFailed(detail)
     } finally {
       this.deps.charge(request.reqId, executionStarted)
       snapshot = this.deps.checks.snapshot(request.reqId, handle.token)
