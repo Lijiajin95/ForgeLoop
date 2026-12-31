@@ -112,7 +112,7 @@ import { Deployments } from './deployments.js'
 import { candidateDeploymentGate } from './deployment-gate.js'
 import { DeploymentService } from './deployment-service.js'
 import { createDeliveryHandoff } from './delivery-handoff.js'
-import { buildRequirementView, deliveryProgress } from './requirement-views.js'
+import { buildRequirementView, deliveryProgress, requirementFacts } from './requirement-views.js'
 import { BuildMaterialValidator } from './build-materials.js'
 
 export interface AgentLike {
@@ -530,13 +530,7 @@ ${answer}`
     return this.taskViews.taskDetail(reqId, taskId, planVersion)
   }
 
-  taskExecution(input: {
-    reqId: string
-    taskId: string
-    planVersion?: number | undefined
-    offset?: number | undefined
-    limit?: number | undefined
-  }) {
+  taskExecution(input: Parameters<TaskViews['taskExecution']>[0]): OperationResult {
     return this.taskViews.taskExecution(input)
   }
 
@@ -1494,13 +1488,20 @@ ${answer}`
     })
   }
 
-  requirementView(requirement: Requirement): unknown {
-    return buildRequirementView(this.repo, {
-      candidateIdentityOf: this.candidateIdentity.bind(this),
-      requestView,
-      requirement,
-      remainingFailureRounds: this.remainingFailureRounds.bind(this),
-    })
+  requirementView(
+    requirement: Requirement,
+    facts = requirementFacts(this.repo, requirement),
+  ): unknown {
+    return buildRequirementView(
+      this.repo,
+      {
+        candidateIdentityOf: this.candidateIdentity.bind(this),
+        requestView,
+        requirement,
+        remainingFailureRounds: this.remainingFailureRounds.bind(this),
+      },
+      facts,
+    )
   }
 
   async impact(reqId: string, options: { explain?: boolean } = {}): Promise<OperationResult> {
@@ -1650,14 +1651,12 @@ ${answer}`
   requirementDetail(reqId: string): OperationResult {
     const requirement = this.repo.getRequirement(reqId)
     if (!requirement) return fail('not_found', `未找到需求 ${reqId}`)
-    const view = asRecord(this.requirementView(requirement)) ?? {}
-    const plan = readTaskPlan(this.repo, requirement)
+    const facts = requirementFacts(this.repo, requirement)
+    const view = asRecord(this.requirementView(requirement, facts)) ?? {}
+    const { latestPlan: plan, artifacts, runs } = facts
     const committedSha = planCommit(this.repo, plan)?.candidateSha256 ?? ''
-    const artifacts = plan ? this.repo.taskArtifacts(reqId, plan.planVersion) : []
-    const runs = plan ? this.repo.taskRuns(reqId, plan.planVersion) : []
     const delivered = new Set(artifacts.map((artifact) => artifact.taskId))
     const progress = deliveryProgress(plan, delivered, runs)
-    const requests = this.repo.requestsFor(reqId)
     const evidence = requirementEvidence({
       admissions: this.repo
         .admissionsFor(reqId)
@@ -1704,9 +1703,7 @@ ${answer}`
           )
         : [],
       progress,
-      activeRequests: requests.filter(
-        (request) => request.state === 'pending' || request.state === 'claimed',
-      ).length,
+      activeRequests: facts.active.length,
       stopRequested: Boolean(this.repo.activeStop(requirement.reqId)),
     }
     return ok(`需求 ${reqId} 详情`, { ...detail, data: detail })
