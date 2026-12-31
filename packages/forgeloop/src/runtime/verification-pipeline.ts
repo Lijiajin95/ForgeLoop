@@ -44,7 +44,13 @@ import {
 } from './verification-controls.js'
 import { runVerificationCommands, type VerificationCommandRun } from './execution-commands.js'
 import { VERIFICATION_MATERIAL_TOOL } from './verification-checks.js'
-import { verificationIntegrity, verificationVerdict } from './verification-outcome.js'
+import {
+  verificationIntegrity,
+  verificationVerdict,
+  saveReview,
+  saveVerification,
+  writeReport,
+} from './verification-outcome.js'
 import type { LegacyVerificationSession, LegacyVerifyInput } from './legacy-verification.js'
 import type { CandidateFile } from './integration.js'
 import type { OperationResult } from './operation-result.js'
@@ -91,19 +97,6 @@ export interface VerificationPipelineDeps {
     blocking: string[]
     repairRecommended?: boolean
   }>
-}
-
-type ReopenInput = Parameters<NonNullable<VerificationPipelineDeps['reopenDeliveredTasks']>>[0]
-
-function remainingRoundsOf(deps: VerificationPipelineDeps, reqId: string): number {
-  return deps.remainingFailureRounds?.(reqId) ?? 0
-}
-
-function reopenedTasksOf(
-  deps: VerificationPipelineDeps,
-  input: ReopenInput,
-): ReturnType<NonNullable<VerificationPipelineDeps['reopenDeliveredTasks']>> {
-  return deps.reopenDeliveredTasks?.(input) ?? []
 }
 
 function baselineOf(deps: VerificationPipelineDeps, analysis: RequirementAnalysis): PlanReview {
@@ -196,7 +189,7 @@ export class VerificationPipeline {
       previousAttemptId: input.attempt.previousAttemptId,
       workspaceSha256: '',
       verificationBaselineSha256: input.baselineSha256,
-      verdict: 'block',
+      verdict: 'block' as const,
       failureKind: classification.kind,
       summary: '候选无法在当前基线组装，未执行测试命令',
       findings: [],
@@ -209,27 +202,7 @@ export class VerificationPipeline {
       sessionId: '',
       at: this.deps.now(),
     }
-    const reportJson = `${JSON.stringify(report, null, 2)}\n`
-    const reportPath = join(dir, 'verification.json')
-    writeFileSync(reportPath, reportJson, 'utf8')
-    this.deps.repo.recordVerification({
-      requirementId: input.reqId,
-      planVersion: input.plan.planVersion,
-      candidateSha256: input.candidateSha256,
-      requirementVersion: input.plan.requirementVersion,
-      workspaceSha256: '',
-      verdict: 'block',
-      failureKind: classification.kind,
-      blocking: classification.reasons,
-      reportJson,
-      reportPath,
-      reportSha256: sha256OfText(reportJson),
-      evidenceDir: dir,
-      sessionId: '',
-      verifiedAt: this.deps.now(),
-      attemptNumber: input.attempt.number,
-      previousAttemptId: input.attempt.previousAttemptId,
-    })
+    const { reportPath } = saveVerification(this.deps, dir, report)
     this.deps.repo.recordFailureRound(input.reqId, {
       roundId: `verification-${input.plan.planVersion}-${input.candidateSha256.slice(0, 12)}-a${input.attempt.number}-preflight`,
       stage: FAILURE_VERIFICATION,
@@ -249,7 +222,7 @@ export class VerificationPipeline {
     plan: TaskPlan,
     candidateSha256: string,
     signal: AbortSignal,
-  ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string } | null> {
+  ): Promise<VerificationOutcome | null> {
     const reuse = this.verificationReuse(reqId, plan, candidateSha256)
     this.deps.repo.ensureBudget(reqId, planLimitSeconds(plan.tasks))
     if (reuse.action === 'review') {
@@ -275,23 +248,13 @@ export class VerificationPipeline {
       plan.planVersion,
       candidateSha256,
     )
-    const latest = attempts[attempts.length - 1]
+    const latest = attempts.at(-1)
     const business = latest
       ? this.deps.repo.businessReviewForCandidate(reqId, plan.planVersion, candidateSha256)
       : null
     return decideVerificationReuse({
       attempts: attempts.length,
-      latest: latest
-        ? {
-            verdict: latest.verdict,
-            failureKind: latest.failureKind,
-            attemptNumber: latest.attemptNumber,
-            blocking: verificationBlocking(latest.reportJson),
-            reportSha256: latest.reportSha256,
-            requirementVersion: latest.requirementVersion,
-            candidateSha256: latest.candidateSha256,
-          }
-        : null,
+      latest: latest ? { ...latest, blocking: verificationBlocking(latest.reportJson) } : null,
       current: { requirementVersion: plan.requirementVersion, candidateSha256 },
       verificationMaterialValid: latest ? this.reportMaterialValid(latest) : false,
       business: business
@@ -375,25 +338,17 @@ export class VerificationPipeline {
     const workspaceHead = await requireGit(workspace, ['rev-parse', 'HEAD'])
     const candidateDiff = diffs.join('\n')
     writeFileSync(join(dir, 'candidate.diff'), candidateDiff, 'utf8')
-    writeFileSync(
-      join(dir, 'candidate.json'),
-      `${JSON.stringify(
-        {
-          reqId,
-          planVersion: plan.planVersion,
-          requirementVersion: plan.requirementVersion,
-          candidateSha256,
-          workspaceSha256,
-          baselineCommit: baseline,
-          snapshot,
-          tasks: artifacts.map(({ taskId, candidateSha256 }) => ({ taskId, candidateSha256 })),
-          at: this.deps.now(),
-        },
-        null,
-        2,
-      )}\n`,
-      'utf8',
-    )
+    writeReport(dir, 'candidate.json', {
+      reqId,
+      planVersion: plan.planVersion,
+      requirementVersion: plan.requirementVersion,
+      candidateSha256,
+      workspaceSha256,
+      baselineCommit: baseline,
+      snapshot,
+      tasks: artifacts.map(({ taskId, candidateSha256 }) => ({ taskId, candidateSha256 })),
+      at: this.deps.now(),
+    })
     return { ok: true, dir, workspace, baseline, workspaceSha256, workspaceHead } as const
   }
 
@@ -429,33 +384,11 @@ export class VerificationPipeline {
     return { ok: true, requirement, analysis, plan, artifacts, ordered } as const
   }
 
-  private async completeVerification(
-    input: VerificationEvidence,
-  ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string }> {
+  private async completeVerification(input: VerificationEvidence): Promise<VerificationOutcome> {
     const conclusion = this.verificationConclusion(input)
     const { verdict, blocking, classification } = conclusion
     const canonical = this.verificationCanonical(input, conclusion)
-    const reportJson = `${JSON.stringify(canonical, null, 2)}\n`
-    const reportPath = join(input.dir, 'verification.json')
-    writeFileSync(reportPath, reportJson, 'utf8')
-    this.deps.repo.recordVerification({
-      requirementId: input.reqId,
-      planVersion: input.plan.planVersion,
-      candidateSha256: input.candidateSha256,
-      requirementVersion: input.plan.requirementVersion,
-      workspaceSha256: input.workspaceSha256,
-      verdict,
-      failureKind: classification?.kind ?? '',
-      blocking,
-      reportJson,
-      reportPath,
-      reportSha256: sha256OfText(reportJson),
-      evidenceDir: input.dir,
-      sessionId: input.run.sessionId,
-      verifiedAt: this.deps.now(),
-      attemptNumber: input.attempt.number,
-      previousAttemptId: input.attempt.previousAttemptId,
-    })
+    const { reportPath } = saveVerification(this.deps, input.dir, canonical)
 
     if (verdict === 'block') {
       return this.blockedVerificationOutcome({ ...input, blocking, classification, reportPath })
@@ -518,7 +451,7 @@ export class VerificationPipeline {
   private verificationCanonical(
     input: VerificationEvidence,
     conclusion: ReturnType<VerificationPipeline['verificationConclusion']>,
-  ): Record<string, unknown> {
+  ) {
     const { classification } = conclusion
     return {
       kind: 'verification',
@@ -578,7 +511,7 @@ export class VerificationPipeline {
         occurredAt: this.deps.now(),
       })
     }
-    const budgetLeft = remainingRoundsOf(this.deps, reqId)
+    const budgetLeft = this.deps.remainingFailureRounds?.(reqId) ?? 0
     const rounds = this.deps.repo.failureRounds(reqId).length
     if (classification.requiresCodeChange === true && budgetLeft > 0) {
       const logs = input.commandRuns
@@ -598,12 +531,13 @@ export class VerificationPipeline {
         .filter(Boolean)
         .join('；')
         .slice(0, 900)
-      const reopened = reopenedTasksOf(this.deps, {
-        reqId,
-        plan,
-        identity: candidateSha256,
-        reason: repairReason,
-      })
+      const reopened =
+        this.deps.reopenDeliveredTasks?.({
+          reqId,
+          plan,
+          identity: candidateSha256,
+          reason: repairReason,
+        }) ?? []
       if (reopened.length > 0) {
         this.deps.repo.setStatus(
           reqId,
@@ -988,40 +922,16 @@ export class VerificationPipeline {
     const verdict: 'pass' | 'block' =
       review.verdict === 'pass' && issues.length === 0 ? 'pass' : 'block'
     const blocking = blockingOf(verdict, issues, review.blocking)
-    const report = {
-      kind: 'business-review',
+    const reportPath = saveReview(this.deps, dir, {
       reqId,
       planVersion: plan.planVersion,
       requirementVersion: plan.requirementVersion,
       candidateSha256,
       verificationSha256: verification.reportSha256,
       verdict,
-      summary: review.summary,
-      findings: review.findings,
+      review,
       blocking,
-      scenarios: review.scenarios,
-      acceptance: review.acceptance,
-      businessRules: review.businessRules,
-      exceptions: review.exceptions,
-      points: review.points,
       sessionId: run.sessionId,
-      at: this.deps.now(),
-    }
-    const reportJson = `${JSON.stringify(report, null, 2)}\n`
-    const reportPath = join(dir, 'business-review.json')
-    writeFileSync(reportPath, reportJson, 'utf8')
-    this.deps.repo.recordBusinessReview({
-      requirementId: reqId,
-      planVersion: plan.planVersion,
-      candidateSha256,
-      requirementVersion: plan.requirementVersion,
-      verificationSha256: verification.reportSha256,
-      verdict,
-      reportJson,
-      reportPath,
-      reportSha256: sha256OfText(reportJson),
-      sessionId: run.sessionId,
-      reviewedAt: this.deps.now(),
     })
     if (verdict === 'block') {
       const blockingText = blocking.join('；')
@@ -1063,6 +973,25 @@ export class VerificationPipeline {
     | { ok: false; outcome: { state: 'failed'; detail: string } }
   > {
     const started = Date.now()
+    const failure = (message: string, status?: string) => {
+      if (classifyFailure(message) === 'context_overflow')
+        return {
+          ok: false as const,
+          outcome: this.recordContextOverflow(
+            input.reqId,
+            input.plan,
+            input.candidateSha256,
+            message,
+          ),
+        }
+      const detail = '业务终审未取得结论：' + message
+      this.deps.repo.setStatus(
+        input.reqId,
+        'blocked',
+        status === undefined ? detail : '业务终审 Agent ' + status + '：' + message,
+      )
+      return { ok: false as const, outcome: { state: 'failed' as const, detail } }
+    }
     try {
       const run = await this.deps.runner.run({
         role: AGENT_VERIFY,
@@ -1083,42 +1012,9 @@ export class VerificationPipeline {
       })
       this.deps.charge(input.reqId, started)
       if (run.status === 'completed') return { ok: true, run }
-      if (classifyFailure(run.reason) === 'context_overflow') {
-        return {
-          ok: false,
-          outcome: this.recordContextOverflow(
-            input.reqId,
-            input.plan,
-            input.candidateSha256,
-            run.reason,
-          ),
-        }
-      }
-      this.deps.repo.setStatus(
-        input.reqId,
-        'blocked',
-        `业务终审 Agent ${runStatusLabel(run.status)}：${run.reason}`,
-      )
-      return {
-        ok: false,
-        outcome: { state: 'failed', detail: `业务终审未取得结论：${run.reason}` },
-      }
+      return failure(run.reason, runStatusLabel(run.status))
     } catch (error) {
-      const message = errorMessage(error)
-      if (classifyFailure(message) === 'context_overflow') {
-        return {
-          ok: false,
-          outcome: this.recordContextOverflow(
-            input.reqId,
-            input.plan,
-            input.candidateSha256,
-            message,
-          ),
-        }
-      }
-      const detail = `业务终审未取得结论：${message}`
-      this.deps.repo.setStatus(input.reqId, 'blocked', detail)
-      return { ok: false, outcome: { state: 'failed', detail } }
+      return failure(errorMessage(error))
     }
   }
 
