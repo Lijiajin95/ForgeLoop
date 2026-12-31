@@ -37,9 +37,25 @@ function apiChange(path: string, method: string, body: Record<string, unknown>) 
   return recordOf(data)
 }
 
+function readRef(root: string, name: string): string {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return git(root, 'ls-remote', '--heads', 'origin', name)
+    } catch (error) {
+      if (
+        attempt >= 3 ||
+        !(error instanceof Error) ||
+        !/SSL_ERROR_SYSCALL|connection reset by peer|TLS handshake timeout/iu.test(error.message)
+      )
+        throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * attempt)
+    }
+  }
+}
+
 function ref(root: string, branch: string): string {
   const name = 'refs/heads/' + branch
-  const result = git(root, 'ls-remote', '--heads', 'origin', name)
+  const result = readRef(root, name)
   if (result === '') return ''
   const [hash, path] = result.split('\t')
   if (hash === undefined || path !== name || !/^[a-f0-9]{40}$/.test(hash))
