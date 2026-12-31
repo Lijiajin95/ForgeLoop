@@ -64,29 +64,48 @@ function currentEntry(repo: Repository, context: Context, key: ReviewKey, now: s
   return value.confirmed ? 'confirmed' : 'draft'
 }
 
+function reviewedKeys(raw: unknown, history: readonly SemanticReview[]) {
+  const proof = new Set<unknown>()
+  if (Array.isArray(raw)) {
+    for (const row of raw) {
+      const evidence = asRecord(row)?.['evidence']
+      if (Array.isArray(evidence)) for (const value of evidence) proof.add(value)
+    }
+  }
+  return history
+    .filter((row) => proof.has('manual:review:' + row.revision + '@' + row.commit))
+    .map(({ id, version, digest, path }) => ({ id, version, digest, path }))
+}
+
 function candidatesAt(repo: Repository, context: Context, commit: string, now: string) {
   const snapshot = asRecord(repo.architectureP1.semanticMapping(context.project, commit))
-  const candidates = asRecord(snapshot?.['mappings'])?.['gitHistoryCandidates']
+  const mappings = asRecord(snapshot?.['mappings'])
+  const candidates = mappings?.['gitHistoryCandidates']
   const paths = snapshot?.['productionFiles']
   if (!Array.isArray(candidates) || !Array.isArray(paths)) throw new Error('所选提交缺少语义快照')
   const production = paths.filter((path: unknown): path is string => typeof path === 'string')
+  const history = reviewHistory(repo.libraryStore.db.handle, context.project, now)
+  const inherited = reviewedKeys(mappings?.['confirmedFormal'], history)
+  const existing = new Set(inherited.map(reviewKey))
   const latest = new Map(
-    reviewHistory(repo.libraryStore.db.handle, context.project, now)
-      .filter((row) => row.commit === commit)
+    history
+      .filter((row) => row.commit === commit || existing.has(reviewKey(row)))
       .map((row) => [reviewKey(row), row]),
   )
-  const items = candidates.flatMap((raw: unknown) =>
-    citation(raw).map((key) => {
-      const digest = createHash('sha256')
-        .update(JSON.stringify([context.project, commit, raw]))
-        .digest('hex')
-      const status = currentEntry(repo, context, key, now)
-      const decision = latest.get(reviewKey(key))
-      const ruleEligible =
-        status === 'confirmed' && repo.libraryStore.version(key.id, key.version)?.domain === 'rule'
-      return { digest, status, key, decision, ruleEligible }
-    }),
-  )
+  const keys = new Map<string, { key: ReviewKey; raw: unknown }>()
+  for (const raw of candidates)
+    for (const key of citation(raw)) keys.set(reviewKey(key), { key, raw })
+  for (const key of inherited) keys.set(reviewKey(key), { key, raw: key })
+  const items = [...keys.values()].map(({ key, raw }) => {
+    const digest = createHash('sha256')
+      .update(JSON.stringify([context.project, commit, raw]))
+      .digest('hex')
+    const status = currentEntry(repo, context, key, now)
+    const decision = latest.get(reviewKey(key))
+    const ruleEligible =
+      status === 'confirmed' && repo.libraryStore.version(key.id, key.version)?.domain === 'rule'
+    return { digest, status, key, decision, ruleEligible }
+  })
   return { production, items }
 }
 
@@ -115,6 +134,7 @@ function describeCandidate({
     id: key.id,
     ruleEligible,
     ruleImplementation: state.ruleImplementation === true,
+    ruleAttribution: decision?.ruleAttribution === true,
     path: key.path,
     version: key.version,
     action: state.action,
@@ -179,9 +199,13 @@ const allowed = new Set([
   'component',
   'reason',
   'ruleImplementation',
+  'ruleAttribution',
 ])
 
 function implementationRole(body: Payload, candidate: Selection['items'][number]) {
+  const direct = body['ruleAttribution']
+  if (direct !== undefined && (direct !== true || body['ruleImplementation'] !== true))
+    throw new Error('直接归属需要同时确认规则实现')
   if (body['ruleImplementation'] === undefined) return {}
   if (
     body['ruleImplementation'] !== true ||
@@ -189,7 +213,10 @@ function implementationRole(body: Payload, candidate: Selection['items'][number]
     !candidate.ruleEligible
   )
     throw new Error('只能将已确认版本的规则条目标记为规则实现')
-  return { ruleImplementation: true as const }
+  return {
+    ruleImplementation: true as const,
+    ...(direct === true ? { ruleAttribution: true as const } : {}),
+  }
 }
 
 function addDecision(

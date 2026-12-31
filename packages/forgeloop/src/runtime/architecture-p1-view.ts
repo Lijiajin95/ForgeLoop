@@ -130,6 +130,7 @@ export interface ArchitectureP1PropagationView {
 export interface ArchitectureP1SemanticView {
   readonly candidates?: readonly unknown[]
   readonly counts: unknown
+  readonly capabilities?: readonly unknown[]
   readonly formalSummary: unknown
   readonly exploratorySummary: unknown
   readonly gaps: {
@@ -308,6 +309,7 @@ function semanticView(raw: Record<string, unknown> | null): ArchitectureP1Semant
   return {
     candidates: asArray(asRecord(raw['mappings'])?.['gitHistoryCandidates']),
     counts: raw['counts'],
+    capabilities: asArray(formal['capabilities']),
     formalSummary: formal['summary'] ?? null,
     exploratorySummary: exploratory['summary'] ?? null,
     gaps: {

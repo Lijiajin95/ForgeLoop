@@ -1,3 +1,4 @@
+import type { OperationResult } from './operation-result.js'
 import { governanceCost } from '../domain/architecture-governance-cost.js'
 import { architectureActivity } from '../records/architecture-activity.js'
 import { reviewSemanticMapping } from './architecture-semantic-review.js'
@@ -137,14 +138,21 @@ function boardResponse(body: BoardOutcome, status = 200): Response {
   })
 }
 
+function operationResponse(
+  result: OperationResult,
+  failureStatus: number | ((code: string) => number),
+): Response {
+  if (result.ok) return boardResponse({ ok: true, value: result.data })
+  const status = typeof failureStatus === 'number' ? failureStatus : failureStatus(result.code)
+  return boardResponse(boardFailure(result.code, result.message), status)
+}
+
 function handleDetail(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime } = context
   const reqId = text(body?.['reqId'])
   if (!reqId) return boardResponse(boardFailure('bad_request', '缺少需求身份 reqId'), 400)
-  const result = runtime.requirementDetail(reqId)
-  if (!result.ok) return boardResponse(boardFailure(result.code, result.message), 404)
-  return boardResponse({ ok: true, value: result.data })
+  return operationResponse(context.runtime.requirementDetail(reqId), 404)
 }
+
 function handleTask(body: BoardBody | null, context: BoardContext): Response {
   const { runtime } = context
   const reqId = text(body?.['reqId'])
@@ -154,10 +162,7 @@ function handleTask(body: BoardBody | null, context: BoardContext): Response {
     return boardResponse(boardFailure('bad_request', '任务详情需要 reqId 与 taskId'), 400)
   }
   const result = runtime.taskDetail(reqId, taskId, planVersion)
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 404,
-  )
+  return operationResponse(result, 404)
 }
 function readExecutionInput(body: BoardBody | null): {
   reqId: string
@@ -194,10 +199,7 @@ function handleExecution(body: BoardBody | null, context: BoardContext): Respons
     offset: input.offset,
     limit: input.limit,
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 404,
-  )
+  return operationResponse(result, 404)
 }
 
 function handleSession(body: BoardBody | null, context: BoardContext): Response {
@@ -287,10 +289,7 @@ function handleRead(
 function handleDeliveryMetrics(body: BoardBody | null, context: BoardContext): Response {
   const cutoff = text(body?.['cutoff'])
   const result = deliveryMetricsSnapshot(context.runtime, cutoff ? { cutoff } : {})
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 400,
-  )
+  return operationResponse(result, 400)
 }
 
 function deploymentStatus(code: string): number {
@@ -344,72 +343,34 @@ async function handleDeploymentIntent(
     by: context.config.owner,
     source: `web-decision:${sessionId || 'unknown-session'}:deployment-intent`,
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : deploymentStatus(result.code),
-  )
+  return operationResponse(result, deploymentStatus)
 }
 
-async function handleDeploymentApprove(
+async function deploymentDecision(
   body: BoardBody | null,
   context: BoardContext,
+  action: 'approve' | 'reject' | 'verify' | 'rollback',
 ): Promise<Response> {
   const intentId = text(body?.['intentId'])
-  if (!intentId) return boardResponse(boardFailure('bad_request', '批准部署需要 intentId'), 400)
-  const result = await context.runtime.deploymentService.approve({
-    intentId,
-    by: context.config.owner,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : deploymentStatus(result.code),
-  )
-}
-
-function handleDeploymentReject(body: BoardBody | null, context: BoardContext): Response {
-  const intentId = text(body?.['intentId'])
-  if (!intentId) return boardResponse(boardFailure('bad_request', '拒绝部署需要 intentId'), 400)
-  const result = context.runtime.deploymentService.reject({
-    intentId,
-    by: context.config.owner,
-    reason: text(body?.['reason']),
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : deploymentStatus(result.code),
-  )
-}
-
-async function handleDeploymentVerify(
-  body: BoardBody | null,
-  context: BoardContext,
-): Promise<Response> {
-  const intentId = text(body?.['intentId'])
-  if (!intentId) return boardResponse(boardFailure('bad_request', '核对部署需要 intentId'), 400)
-  const result = await context.runtime.deploymentService.verify({
-    intentId,
-    by: context.config.owner,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : deploymentStatus(result.code),
-  )
-}
-
-async function handleDeploymentRollback(
-  body: BoardBody | null,
-  context: BoardContext,
-): Promise<Response> {
-  const intentId = text(body?.['intentId'])
-  if (!intentId) return boardResponse(boardFailure('bad_request', '回退部署需要 intentId'), 400)
-  const result = await context.runtime.deploymentService.rollback({
-    intentId,
-    by: context.config.owner,
-    reason: text(body?.['reason']),
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : deploymentStatus(result.code),
+  if (!intentId) {
+    const label = {
+      approve: '批准部署',
+      reject: '拒绝部署',
+      verify: '核对部署',
+      rollback: '回退部署',
+    }[action]
+    return boardResponse(boardFailure('bad_request', label + '需要 intentId'), 400)
+  }
+  const service = context.runtime.deploymentService
+  const identity = { intentId, by: context.config.owner }
+  if (action === 'approve')
+    return operationResponse(await service.approve(identity), deploymentStatus)
+  if (action === 'verify')
+    return operationResponse(await service.verify(identity), deploymentStatus)
+  const input = { ...identity, reason: text(body?.['reason']) }
+  return operationResponse(
+    action === 'reject' ? service.reject(input) : await service.rollback(input),
+    deploymentStatus,
   )
 }
 
@@ -607,23 +568,7 @@ function rebuildRunView(
   context: BoardContext,
   report: Record<string, unknown> | null,
 ) {
-  const {
-    runId,
-    status,
-    stage,
-    batches,
-    batchesDone,
-    batchLogJson,
-    materials,
-    candidates,
-    published,
-    drafts,
-    conflicts,
-    unresolved,
-    error,
-    startedAt,
-    finishedAt,
-  } = run
+  const { status } = run
   const remaining = report?.['remainingMaterials']
   const resumable =
     typeof remaining === 'number' &&
@@ -631,21 +576,21 @@ function rebuildRunView(
     (status === 'done' || status === 'failed') &&
     typeof report?.['processedMaterials'] === 'number'
   return {
-    runId,
-    status,
-    stage,
-    batches,
-    batchesDone,
-    batchLogJson,
-    materials,
-    candidates,
-    published,
-    drafts,
-    conflicts,
-    unresolved,
-    error,
-    startedAt,
-    finishedAt,
+    runId: run.runId,
+    status: run.status,
+    stage: run.stage,
+    batches: run.batches,
+    batchesDone: run.batchesDone,
+    batchLogJson: run.batchLogJson,
+    materials: run.materials,
+    candidates: run.candidates,
+    published: run.published,
+    drafts: run.drafts,
+    conflicts: run.conflicts,
+    unresolved: run.unresolved,
+    error: run.error,
+    startedAt: run.startedAt,
+    finishedAt: run.finishedAt,
     processedMaterials: report?.['processedMaterials'],
     totalMaterials: report?.['totalMaterials'],
     remainingMaterials: remaining,
@@ -862,38 +807,33 @@ function handleLibraryRebuildConfirm(body: BoardBody | null, context: BoardConte
   }
 }
 
-function handleAdvance(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime, config } = context
+function requestWork(
+  body: BoardBody | null,
+  context: BoardContext,
+  action: 'advance' | 'verify' | 'requeue' | 'retry-analysis',
+): Response {
   const reqId = text(body?.['reqId'])
-  if (!reqId) return boardResponse(boardFailure('bad_request', '推进需要 reqId'), 400)
-  const sessionId = text(body?.['sessionId'])
-  const result = runtime.requestOperation({
-    reqId,
-    action: 'advance',
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}:advance`,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
+  if (!reqId) {
+    const label = {
+      advance: '推进',
+      verify: '独立测试',
+      requeue: '重新执行',
+      'retry-analysis': '重新分析',
+    }[action]
+    return boardResponse(boardFailure('bad_request', label + '需要 reqId'), 400)
+  }
+  const source = `web-decision:${text(body?.['sessionId']) || 'unknown-session'}`
+  const identity = { reqId, by: context.config.owner, source }
+  const { runtime } = context
+  if (action === 'requeue') return operationResponse(runtime.requeue(identity), 409)
+  if (action === 'retry-analysis')
+    return operationResponse(runtime.analysisQueue.retry(identity), 409)
+  return operationResponse(
+    runtime.requestOperation({ ...identity, action, source: source + ':' + action }),
+    409,
   )
 }
-function handleVerify(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime, config } = context
-  const reqId = text(body?.['reqId'])
-  if (!reqId) return boardResponse(boardFailure('bad_request', '独立测试需要 reqId'), 400)
-  const sessionId = text(body?.['sessionId'])
-  const result = runtime.requestOperation({
-    reqId,
-    action: 'verify',
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}:verify`,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
+
 function readCommitmentDecision(body: BoardBody | null): 'revise' | 'replace' | 'reject' | null {
   return body?.['decision'] === 'revise' ||
     body?.['decision'] === 'replace' ||
@@ -928,42 +868,9 @@ function handleResolveCommitment(body: BoardBody | null, context: BoardContext):
         : {}),
     },
   )
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
+  return operationResponse(result, 409)
 }
 
-function handleRequeue(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime, config } = context
-  const reqId = text(body?.['reqId'])
-  if (!reqId) return boardResponse(boardFailure('bad_request', '重新执行需要 reqId'), 400)
-  const sessionId = text(body?.['sessionId'])
-  const result = runtime.requeue({
-    reqId,
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}`,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
-function handleRetryAnalysis(body: BoardBody | null, context: BoardContext): Response {
-  const { runtime, config } = context
-  const reqId = text(body?.['reqId'])
-  if (!reqId) return boardResponse(boardFailure('bad_request', '重新分析需要 reqId'), 400)
-  const sessionId = text(body?.['sessionId'])
-  const result = runtime.analysisQueue.retry({
-    reqId,
-    by: config.owner,
-    source: `web-decision:${sessionId || 'unknown-session'}`,
-  })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
-}
 async function handleBuild(body: BoardBody | null, context: BoardContext): Promise<Response> {
   const { runtime, config } = context
   const reqId = text(body?.['reqId'])
@@ -974,10 +881,7 @@ async function handleBuild(body: BoardBody | null, context: BoardContext): Promi
     by: config.owner,
     ...(version !== undefined ? { version } : {}),
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
+  return operationResponse(result, 409)
 }
 function readRetryInput(body: BoardBody | null): {
   reqId: string
@@ -1008,10 +912,7 @@ function handleRetry(body: BoardBody | null, context: BoardContext): Response {
     by: config.owner,
     source: `web-decision:${sessionId || 'unknown-session'}`,
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
+  return operationResponse(result, 409)
 }
 
 function handleAccept(body: BoardBody | null, context: BoardContext): Response {
@@ -1026,10 +927,7 @@ function handleAccept(body: BoardBody | null, context: BoardContext): Response {
     source: `web-decision:${sessionId || 'unknown-session'}:accept`,
     ...(artifactSha256 !== undefined ? { artifactSha256 } : {}),
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
+  return operationResponse(result, 409)
 }
 function handleCancel(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config, coordinator } = context
@@ -1043,10 +941,7 @@ function handleCancel(body: BoardBody | null, context: BoardContext): Response {
     by: config.owner,
     reason: reason || `Web 取消请求（${sessionId || 'unknown-session'}）`,
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
+  return operationResponse(result, 409)
 }
 function handleStop(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config, coordinator } = context
@@ -1210,13 +1105,13 @@ function handleWrite(
   if (endpoint === 'library-rebuild-confirm') return handleLibraryRebuildConfirm(body, context)
   if (endpoint === 'library-rebuild-proposal-confirm') return handleProposalConfirm(body, context)
 
-  if (endpoint === 'deployment-approve') return handleDeploymentApprove(body, context)
+  if (endpoint === 'deployment-approve') return deploymentDecision(body, context, 'approve')
 
-  if (endpoint === 'deployment-reject') return handleDeploymentReject(body, context)
+  if (endpoint === 'deployment-reject') return deploymentDecision(body, context, 'reject')
 
-  if (endpoint === 'deployment-verify') return handleDeploymentVerify(body, context)
+  if (endpoint === 'deployment-verify') return deploymentDecision(body, context, 'verify')
 
-  if (endpoint === 'deployment-rollback') return handleDeploymentRollback(body, context)
+  if (endpoint === 'deployment-rollback') return deploymentDecision(body, context, 'rollback')
 
   if (endpoint === 'resolve-commitment') return handleResolveCommitment(body, context)
 
@@ -1255,13 +1150,13 @@ function handleLegacyWrite(
   endpoint: unknown,
   context: BoardContext,
 ): Response | Promise<Response> | null {
-  if (endpoint === 'advance') return handleAdvance(body, context)
+  if (endpoint === 'advance') return requestWork(body, context, endpoint)
 
-  if (endpoint === 'verify') return handleVerify(body, context)
+  if (endpoint === 'verify') return requestWork(body, context, endpoint)
 
-  if (endpoint === 'requeue') return handleRequeue(body, context)
+  if (endpoint === 'requeue') return requestWork(body, context, endpoint)
 
-  if (endpoint === 'retry-analysis') return handleRetryAnalysis(body, context)
+  if (endpoint === 'retry-analysis') return requestWork(body, context, endpoint)
 
   if (endpoint === 'build') return handleBuild(body, context)
 
@@ -1286,10 +1181,7 @@ function handleOpsDetail(body: BoardBody | null, context: BoardContext): Respons
   const eventId = text(body?.['eventId'])
   if (!eventId) return boardResponse(boardFailure('bad_request', '缺少运维事件 eventId'), 400)
   const result = runtime.opsStatus(eventId)
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 404,
-  )
+  return operationResponse(result, 404)
 }
 function readOpsDecision(body: BoardBody | null): 'approve' | 'decline' | null {
   return body?.['decision'] === 'approve' || body?.['decision'] === 'decline'
@@ -1316,10 +1208,7 @@ function handleOpsDecide(body: BoardBody | null, context: BoardContext): Respons
     source: `web-decision:${sessionId || 'unknown-session'}:ops-${decision}`,
     ...(reason ? { reason } : {}),
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
+  return operationResponse(result, 409)
 }
 function handleOpsClose(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
@@ -1332,10 +1221,7 @@ function handleOpsClose(body: BoardBody | null, context: BoardContext): Response
     by: config.owner,
     reason: reason || `Web 关闭（${sessionId || 'unknown-session'}）`,
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
+  return operationResponse(result, 409)
 }
 function handleOpsRequestFix(body: BoardBody | null, context: BoardContext): Response {
   const { runtime, config } = context
@@ -1347,10 +1233,7 @@ function handleOpsRequestFix(body: BoardBody | null, context: BoardContext): Res
     by: config.owner,
     source: `web-decision:${sessionId || 'unknown-session'}:ops-fix`,
   })
-  return boardResponse(
-    result.ok ? { ok: true, value: result.data } : boardFailure(result.code, result.message),
-    result.ok ? 200 : 409,
-  )
+  return operationResponse(result, 409)
 }
 
 function handleOps(

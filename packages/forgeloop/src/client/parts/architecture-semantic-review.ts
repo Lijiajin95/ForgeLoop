@@ -3,6 +3,7 @@ import { ReactRuntime, h } from './runtime'
 interface Review {
   readonly ruleEligible?: boolean
   readonly ruleImplementation?: boolean
+  readonly ruleAttribution?: boolean
   readonly id: string
   readonly version: number
   readonly path: string
@@ -221,6 +222,11 @@ function ReviewPanel(props: Props) {
   )
 }
 
+function ruleChoice(confirm: boolean, implemented: boolean, direct: boolean) {
+  if (!confirm || !implemented) return {}
+  return { ruleImplementation: true, ...(direct ? { ruleAttribution: true } : {}) }
+}
+
 function Decision({
   item,
   zh,
@@ -237,6 +243,7 @@ function Decision({
   const [capability, cap] = ReactRuntime.useState(item.capability)
   const [reason, note] = ReactRuntime.useState('')
   const [asRule, setRule] = ReactRuntime.useState(item.ruleImplementation === true)
+  const [direct, setDirect] = ReactRuntime.useState(item.ruleAttribution === true)
   const field = (label: string, value: string, write: (value: string) => void) =>
     h(
       'label',
@@ -258,7 +265,7 @@ function Decision({
         onClick: () =>
           save({
             action,
-            ...(action === 'confirm' && asRule ? { ruleImplementation: true } : {}),
+            ...ruleChoice(action === 'confirm', asRule, direct),
             target,
             component,
             capability,
@@ -287,7 +294,10 @@ function Decision({
       { className: 'flb-arch-controls' },
       field(zh ? '实现文件' : 'Implementation file', target, file),
       field(zh ? '组件' : 'Component', component, group),
-      field(zh ? '业务能力' : 'Capability', capability, cap),
+      field(zh ? '业务能力' : 'Capability', capability, (value) => {
+        cap(value)
+        setDirect(false)
+      }),
       field(zh ? '复核依据' : 'Review reason', reason, note),
     ),
     item.ruleEligible === true
@@ -298,7 +308,10 @@ function Decision({
             type: 'checkbox',
             disabled: busy,
             checked: asRule,
-            onChange: () => setRule(!asRule),
+            onChange: () => {
+              setRule(!asRule)
+              setDirect(false)
+            },
           }),
           zh ? '此文件实现了该规则' : 'This file implements the rule',
           ' · ',
@@ -314,6 +327,7 @@ function Decision({
           ),
         )
       : null,
+    directControl({ zh, busy, asRule, direct, setDirect }),
     h(
       'div',
       { className: 'flb-card-actions' },
@@ -325,4 +339,39 @@ function Decision({
       button('reject', zh ? '驳回映射' : 'Reject mapping', item.action === 'reject'),
     ),
   )
+}
+
+function directControl({
+  zh,
+  busy,
+  asRule,
+  direct,
+  setDirect,
+}: {
+  zh: boolean
+  busy: boolean
+  asRule: boolean
+  direct: boolean
+  setDirect: (value: boolean) => void
+}) {
+  return asRule
+    ? h(
+        'label',
+        { className: 'flb-rel-note' },
+        h('input', {
+          type: 'checkbox',
+          checked: direct,
+          disabled: busy,
+          onChange: () => setDirect(!direct),
+        }),
+        zh ? '该规则直接归属此能力' : 'This rule belongs directly to this capability',
+        h(
+          'p',
+          null,
+          zh
+            ? '确认规则的业务归属后再勾选。仅实现公共校验时请留空。'
+            : 'Select only for confirmed ownership. Leave unchecked for shared validation.',
+        ),
+      )
+    : null
 }

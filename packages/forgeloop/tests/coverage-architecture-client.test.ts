@@ -1433,3 +1433,84 @@ it('does not treat invalid semantic counts or malformed evidence as measured zer
   expect(view.text).toContain('valid.ts')
   expect(view.text).not.toContain('重复条件组 0')
 })
+
+it.each([zh, en])(
+  'shows direct attribution and distinguishes coverage gaps from zero overlap (%#)',
+  (t) => {
+    const snapshot = detail()
+    const semantic = snapshot.semantic
+    if (semantic === null) throw new Error('missing semantic snapshot')
+    const view = mount(() =>
+      ArchitectureP1Section({
+        t,
+        view: {
+          ...snapshot,
+          semantic: {
+            ...semantic,
+            capabilities: [
+              {
+                capabilityId: 'Delivery',
+                ruleIds: ['rules.delivery'],
+                productionFileCount: 3,
+                comparableFileCount: 2,
+                cohesion: 1,
+              },
+              {
+                capabilityId: 'Empty',
+                ruleIds: [],
+                productionFileCount: 2,
+                comparableFileCount: 0,
+                cohesion: null,
+              },
+              {
+                capabilityId: 'Pending',
+                ruleIds: ['rules.pending'],
+                productionFileCount: 1,
+                comparableFileCount: 0,
+                cohesion: null,
+              },
+              {
+                capabilityId: 'None',
+                ruleIds: ['rules.none'],
+                productionFileCount: 1,
+                comparableFileCount: 1,
+                cohesion: 0,
+              },
+            ],
+          },
+        },
+      }),
+    )
+    for (const label of [
+      'Delivery',
+      'rules.delivery',
+      '2 / 3',
+      '100.00%',
+      '0.00%',
+      ...(t === zh
+        ? ['缺少直接归属', '缺少可比较文件']
+        : ['No direct rule attribution', 'No comparable files']),
+    ])
+      expect(view.text).toContain(label)
+  },
+)
+
+it.each([
+  [11, true],
+  [null, false],
+] as const)(
+  'offers revision when only formal relationships remain (%#)',
+  async (formal, visible) => {
+    const snapshot = detail()
+    const read = vi.fn<Reader['read']>().mockResolvedValue({
+      ...snapshot,
+      semantic: { ...snapshot.semantic, candidates: [], counts: { formal } },
+    })
+    const reader = withReader(read)
+    const view = mount(() =>
+      ArchitectureP1Section({ t: en, selected: last, reader, revision: '1' }),
+    )
+    await view.advance()
+    expect(view.elements.some((el) => el.props['data-semantic-review'] !== undefined)).toBe(visible)
+  },
+)

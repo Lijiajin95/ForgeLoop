@@ -252,7 +252,6 @@ function makePipeline(): AdvancePipeline {
     issues: runtime.issues,
     executionDev: runtime['executionDev'],
     recordRun: (...args: unknown[]) => runs.push(args),
-    verificationPipeline: runtime['verificationPipeline'],
     legacyVerification: runtime['legacyVerification'],
     devSessions: runtime['sessionRouting'].devSessions,
     orchestrator: runtime['sessionRouting'].orchestrator,

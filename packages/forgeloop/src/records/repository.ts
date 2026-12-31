@@ -456,6 +456,10 @@ export class Repository extends DevSessionStore {
     return this.analysisStore.attempts(reqId, requirementVersion)
   }
 
+  libraryReviewForQuestion(reqId: string, questionId: string, question: string): string {
+    return this.analysisStore.reviewForQuestion(reqId, questionId, question)
+  }
+
   latestLibraryReview(reqId: string): string {
     return this.analysisStore.latestReview(reqId)
   }
@@ -1641,54 +1645,17 @@ export class Repository extends DevSessionStore {
       )
   }
 
-  latestCandidateBuild(reqId: string): {
-    reqId: string
-    planVersion: number
-    candidateSha256: string
-    verificationSha256: string
-    packageVersion: string
-    artifactSha256: string
-    tarball: string
-    files: string[]
-    gitHead: string
-    builtAt: string
-    evidenceDir: string
-  } | null {
+  latestCandidateBuild(reqId: string) {
     const row = this.db
       .prepare(
         `SELECT * FROM requirement_candidate_builds
          WHERE req_id = ? ORDER BY built_at DESC LIMIT 1`,
       )
       .get(reqId)
-    if (!row) return null
-    return {
-      reqId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      candidateSha256: text(row, 'candidate_sha256'),
-      verificationSha256: text(row, 'verification_sha256'),
-      packageVersion: text(row, 'package_version'),
-      artifactSha256: text(row, 'artifact_sha256'),
-      tarball: text(row, 'tarball'),
-      files: parseStringList(text(row, 'files_json')),
-      gitHead: text(row, 'git_head'),
-      builtAt: text(row, 'built_at'),
-      evidenceDir: text(row, 'evidence_dir'),
-    }
+    return row ? candidateBuildFromRow(row) : null
   }
 
-  candidate(
-    reqId: string,
-    planVersion: number,
-  ): {
-    reqId: string
-    planVersion: number
-    sha256: string
-    tarball: string
-    files: string[]
-    gitHead: string
-    builtAt: string
-    evidenceDir: string
-  } | null {
+  candidate(reqId: string, planVersion: number) {
     const row = this.db
       .prepare('SELECT * FROM requirement_candidates WHERE req_id = ? AND plan_version = ?')
       .get(reqId, planVersion)
@@ -1746,42 +1713,14 @@ export class Repository extends DevSessionStore {
       )
   }
 
-  candidateBuild(
-    reqId: string,
-    planVersion: number,
-  ): {
-    reqId: string
-    planVersion: number
-    candidateSha256: string
-    verificationSha256: string
-    packageVersion: string
-    artifactSha256: string
-    tarball: string
-    files: string[]
-    gitHead: string
-    builtAt: string
-    evidenceDir: string
-  } | null {
+  candidateBuild(reqId: string, planVersion: number) {
     const row = this.db
       .prepare(
         `SELECT * FROM requirement_candidate_builds
          WHERE req_id = ? AND plan_version = ? ORDER BY built_at DESC LIMIT 1`,
       )
       .get(reqId, planVersion)
-    if (!row) return null
-    return {
-      reqId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      candidateSha256: text(row, 'candidate_sha256'),
-      verificationSha256: text(row, 'verification_sha256'),
-      packageVersion: text(row, 'package_version'),
-      artifactSha256: text(row, 'artifact_sha256'),
-      tarball: text(row, 'tarball'),
-      files: parseStringList(text(row, 'files_json')),
-      gitHead: text(row, 'git_head'),
-      builtAt: text(row, 'built_at'),
-      evidenceDir: text(row, 'evidence_dir'),
-    }
+    return row ? candidateBuildFromRow(row) : null
   }
 
   recordDeployment(deployment: {
@@ -1830,24 +1769,7 @@ export class Repository extends DevSessionStore {
       )
   }
 
-  deployment(
-    reqId: string,
-    planVersion: number,
-  ): {
-    reqId: string
-    planVersion: number
-    candidateSha256: string
-    packageVersion: string
-    targetProfile: string
-    artifactSha256: string
-    runtimeVersion: string
-    state: string
-    checks: unknown[]
-    evidenceDir: string
-    recordedBy: string
-    source: string
-    recordedAt: string
-  } | null {
+  deployment(reqId: string, planVersion: number) {
     const row = this.db
       .prepare(
         `SELECT * FROM requirement_deployments
@@ -1891,6 +1813,22 @@ export class Repository extends DevSessionStore {
   getMeta(key: string): string | null {
     const row = this.db.prepare('SELECT value FROM runtime_meta WHERE key = ?').get(key)
     return row ? text(row, 'value') : null
+  }
+}
+
+function candidateBuildFromRow(row: Row) {
+  return {
+    reqId: text(row, 'req_id'),
+    planVersion: num(row, 'plan_version'),
+    candidateSha256: text(row, 'candidate_sha256'),
+    verificationSha256: text(row, 'verification_sha256'),
+    packageVersion: text(row, 'package_version'),
+    artifactSha256: text(row, 'artifact_sha256'),
+    tarball: text(row, 'tarball'),
+    files: parseStringList(text(row, 'files_json')),
+    gitHead: text(row, 'git_head'),
+    builtAt: text(row, 'built_at'),
+    evidenceDir: text(row, 'evidence_dir'),
   }
 }
 

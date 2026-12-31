@@ -74,10 +74,21 @@ export function domainDescendants(taxonomy: LibraryTaxonomy, id: string): Set<st
 const ANALYSIS_LIBRARY_BATCH = 16
 const CATEGORY_MATCH = 5
 
+function containsTerm(text: string, term: string): boolean {
+  const key = term.normalize('NFKC').toLowerCase()
+  if (key.length < 2) return false
+  const joined = /[a-z0-9_-]{2}/u
+  for (let i = text.indexOf(key); i >= 0; i = text.indexOf(key, i + 1)) {
+    const end = i + key.length
+    if (joined.test(text.charAt(i - 1) + text.charAt(i))) continue
+    if (!joined.test(text.charAt(end - 1) + text.charAt(end))) return true
+  }
+  return false
+}
+
 function appearsIn(text: string, terms: readonly string[], maxGap = 2): boolean {
   return terms.some((term) => {
-    if (term.length < 2) return false
-    if (text.includes(term.toLocaleLowerCase())) return true
+    if (containsTerm(text, term)) return true
     const pair = /^(\p{Script=Han}{2})(\p{Script=Han}{2})$/u.exec(term)
     return (
       pair !== null &&
@@ -94,13 +105,12 @@ function matchPriority(
 ): number {
   const title = entry.title.normalize('NFKC').toLowerCase()
   if (text === entry.id || text === title) return 0
-  if (ids.has(entry.id) || (title !== entry.id && title.length >= 2 && text.includes(title)))
-    return 1
+  if (ids.has(entry.id) || (title !== entry.id && containsTerm(text, title))) return 1
   if ((title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase))) return 2
   const terms = entry.topics.flatMap(libraryTopicTerms)
   if (terms.some((term) => ids.has(term))) return 3
   if (appearsIn(text, terms, 4)) return 4
-  if (labels.some((label) => title.includes(label))) return 4
+  if (labels.some((label) => containsTerm(title, label))) return 4
   return CATEGORY_MATCH
 }
 
@@ -185,10 +195,10 @@ export function applicableLibraryEntries(
   const active = entries.filter((entry) => entry.status !== 'superseded')
   if (active.length <= ANALYSIS_LIBRARY_BATCH) return active
   const text = requirementText.normalize('NFKC').trim().toLowerCase()
-  const ids = new Set(text.match(/[a-z0-9]+(?:[._-]+[a-z0-9]+)*/gu))
+  const ids = new Set(text.match(/[a-z0-9_-]+(?:\.+[a-z0-9_-]+)*/gu))
   const labels = taxonomy.nodes
     .flatMap((node) => [node.name, ...node.aliases])
-    .filter((term) => term.length >= 3 && text.includes(term))
+    .filter((term) => term.length >= 3 && containsTerm(text, term))
   const scopes = new Set(
     taxonomy.nodes
       .filter((node) => appearsIn(text, [node.name, node.id, ...node.aliases]))

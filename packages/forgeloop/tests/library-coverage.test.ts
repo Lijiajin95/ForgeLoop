@@ -205,7 +205,7 @@ describe('library writeback edge branches', () => {
     const target = decisionTarget(projectDir())
     const repo = {
       libraryStore: target.repo.libraryStore,
-      latestLibraryReview: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
+      libraryReviewForQuestion: () => JSON.stringify({ reviewed: [], used: [], gaps: [gap] }),
     }
     const input = {
       recordsRoot: target.recordsRoot,
@@ -221,7 +221,7 @@ describe('library writeback edge branches', () => {
       reqId: 'req-2',
       repo: {
         ...repo,
-        latestLibraryReview: () =>
+        libraryReviewForQuestion: () =>
           JSON.stringify({ reviewed: [], used: [], gaps: [{ ...gap, topic: 'another' }] }),
       },
     })
@@ -234,7 +234,7 @@ describe('library writeback edge branches', () => {
     const target = decisionTarget(projectDir())
     const repo = {
       libraryStore: target.repo.libraryStore,
-      latestLibraryReview: () => {
+      libraryReviewForQuestion: () => {
         throw new Error('records unavailable')
       },
     }
