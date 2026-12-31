@@ -107,6 +107,11 @@ function matchPriority(
   if (text === entry.id || text === title) return 0
   if (ids.has(entry.id) || (title !== entry.id && containsTerm(text, title))) return 1
   if ((title.match(/\p{Script=Han}{4,}/gu) ?? []).some((phrase) => text.includes(phrase))) return 2
+  for (const [phrase] of title.matchAll(
+    /[a-z][a-z0-9_-]*\s+\p{Script=Han}{2,}\s+[a-z][a-z0-9_-]*/gu,
+  )) {
+    if (containsTerm(text, phrase)) return 2
+  }
   const terms = entry.topics.flatMap(libraryTopicTerms)
   if (terms.some((term) => ids.has(term))) return 3
   if (appearsIn(text, terms, 4)) return 4
@@ -166,6 +171,14 @@ function summaryMatches(entries: readonly LibraryEntry[], text: string): Library
     .map((x) => x.entry)
 }
 
+function domainEntries(taxonomy: LibraryTaxonomy, domains: Set<string>): Set<string> {
+  return new Set(
+    taxonomy.assignments
+      .filter((item) => domains.has(item.domain) || item.crossRefs.some((ref) => domains.has(ref)))
+      .map((item) => item.entryId),
+  )
+}
+
 function confirmedFallback(
   text: string,
   taxonomy: LibraryTaxonomy,
@@ -175,9 +188,7 @@ function confirmedFallback(
   const chosen = new Set(selected.map((item) => item.id))
   const pool = active.filter((item) => item.status === 'confirmed' && !chosen.has(item.id))
   const domains = taggedDomains(text, taxonomy)
-  const tagged = new Set(
-    taxonomy.assignments.filter((item) => domains.has(item.domain)).map((item) => item.entryId),
-  )
+  const tagged = domainEntries(taxonomy, domains)
   const category = pool.filter((item) => tagged.has(item.id))
   const summary = summaryMatches(
     pool.filter((item) => !tagged.has(item.id)),
@@ -204,11 +215,7 @@ export function applicableLibraryEntries(
       .filter((node) => appearsIn(text, [node.name, node.id, ...node.aliases]))
       .flatMap((node) => [...domainDescendants(taxonomy, node.id)]),
   )
-  const relevant = new Set(
-    taxonomy.assignments
-      .filter((assignment) => scopes.has(assignment.domain))
-      .flatMap((assignment) => [assignment.entryId, ...assignment.crossRefs]),
-  )
+  const relevant = domainEntries(taxonomy, scopes)
   const classified = new Set(taxonomy.assignments.map(({ entryId }) => entryId))
   const matches = active
     .map((entry) => ({ entry, priority: matchPriority(entry, text, ids, labels) }))
@@ -226,8 +233,25 @@ export function applicableLibraryEntries(
     )
     .sort((a, b) => a.priority - b.priority)
   const confirmed = matches.filter((x) => x.entry.status === 'confirmed')
-  const drafts = matches.filter((x) => x.entry.status === 'draft').slice(0, ANALYSIS_LIBRARY_BATCH)
-  const selected = [...confirmed, ...drafts]
+  const drafts = matches.filter((x) => x.entry.status === 'draft')
+  if (drafts.length > ANALYSIS_LIBRARY_BATCH) {
+    const primary = new Set(
+      taxonomy.assignments.filter((item) => scopes.has(item.domain)).map((item) => item.entryId),
+    )
+    const preferred = new Set(
+      summaryMatches(
+        drafts.map((x) => x.entry),
+        text,
+      ),
+    )
+    drafts.sort(
+      (a, b) =>
+        a.priority - b.priority ||
+        Number(preferred.has(b.entry)) - Number(preferred.has(a.entry)) ||
+        Number(primary.has(b.entry.id)) - Number(primary.has(a.entry.id)),
+    )
+  }
+  const selected = [...confirmed, ...drafts.slice(0, ANALYSIS_LIBRARY_BATCH)]
   if (selected.length > ANALYSIS_LIBRARY_BATCH)
     selected.sort(
       (a, b) =>
