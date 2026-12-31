@@ -1,3 +1,4 @@
+import type { ControlExecutionResult } from './verification-controls.js'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ForgeLoopConfig } from '../config.js'
@@ -265,23 +266,7 @@ export class LegacyVerification {
     readonly prompt: string
     readonly chargeFrom: number
     readonly transcript: string
-  }): Promise<
-    | { readonly ok: true; readonly run: AgentRunResult }
-    | {
-        readonly ok: false
-        readonly result: {
-          ok: false
-          result: {
-            state: 'block'
-            detail: string
-            blocking: string[]
-            verification: VerificationRecord
-            failureKind?: string
-            repairRecommended?: boolean
-          }
-        }
-      }
-  > {
+  }) {
     const label = input.transcript === 'business-review.jsonl' ? '业务验收' : '业务验收补充'
     let run: AgentRunResult
     try {
@@ -293,38 +278,13 @@ export class LegacyVerification {
       })
     } catch (error) {
       const detail = `${label}未取得结论：${errorMessage(error)}`
-      this.recordBusinessReviewError({
-        ...input.input,
-        detail,
-        kind: failureKindOf(detail),
-        blocking: [detail],
-      })
-      return { ok: false, result: this.businessReviewBlock(detail, input.input.verification) }
+      return this.businessReviewBlock(input.input, detail)
     } finally {
       this.deps.charge(input.input.reqId, input.chargeFrom)
     }
-    if (run.status === 'completed') return { ok: true, run }
+    if (run.status === 'completed') return { ok: true as const, run }
     const detail = `${label}未取得结论：${run.reason}`
-    this.recordBusinessReviewError({
-      ...input.input,
-      detail,
-      kind: failureKindOf(detail),
-      blocking: [run.reason],
-    })
-    return {
-      ok: false,
-      result: {
-        ok: false,
-        result: {
-          state: 'block',
-          detail,
-          blocking: [run.reason],
-          verification: input.input.verification,
-          failureKind: failureKindOf(detail),
-          repairRecommended: false,
-        },
-      },
-    }
+    return this.businessReviewBlock(input.input, detail, failureKindOf(detail), [run.reason])
   }
 
   private async correctBusinessReview(
@@ -343,7 +303,7 @@ ${feedback}`
       chargeFrom: Date.now(),
       transcript,
     })
-    if (!correction.ok) return correction.result
+    if (!correction.ok) return correction
     try {
       return {
         ok: true as const,
@@ -352,82 +312,36 @@ ${feedback}`
       }
     } catch (error) {
       const detail = `业务验收材料畸形：${errorMessage(error)}`
-      this.recordBusinessReviewError({
-        ...input,
-        detail,
-        kind: 'insufficient_evidence',
-        blocking: [detail],
-      })
-      return this.businessReviewBlock(detail, input.verification, 'insufficient_evidence')
+      return this.businessReviewBlock(input, detail, 'insufficient_evidence')
     }
   }
 
   private reviewBudgetBlock(input: LegacyBusinessReviewInput, chars: number) {
     const detail = `业务验收未取得结论（上下文超限，context_overflow）：输入 ${chars} 字符超过上下文预算 ${BUSINESS_REVIEW_PROMPT_BUDGET_CHARS}；未发送给模型`
-    this.recordBusinessReviewError({ ...input, detail, kind: 'test_error', blocking: [detail] })
-    return this.businessReviewBlock(detail, input.verification, 'test_error')
+    return this.businessReviewBlock(input, detail, 'test_error')
   }
 
   private businessReviewBlock(
+    input: LegacyBusinessReviewInput,
     detail: string,
-    verification: VerificationRecord,
     kind = failureKindOf(detail),
-  ): {
-    ok: false
-    result: {
-      state: 'block'
-      detail: string
-      blocking: string[]
-      verification: VerificationRecord
-      failureKind: string
-      repairRecommended: boolean
-    }
-  } {
+    blocking = [detail],
+  ) {
+    this.recordBusinessReviewError({ ...input, detail, kind, blocking })
     return {
-      ok: false,
+      ok: false as const,
       result: {
-        state: 'block',
+        state: 'block' as const,
         detail,
-        blocking: [detail],
-        verification,
+        blocking,
+        verification: input.verification,
         failureKind: kind,
         repairRecommended: false,
       },
     }
   }
 
-  async runLegacyBusinessReview(input: {
-    reqId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
-    plan: TaskPlan
-    verificationPlan: VerificationPlan
-    candidate: CandidateFile
-    session: AgentSession
-    dir: string
-    signal: AbortSignal
-    runs: readonly VerificationCheckRecord[]
-    verification: VerificationRecord
-    attemptId: string
-  }): Promise<
-    | {
-        ok: true
-        review: BusinessReview
-        businessRun: Awaited<ReturnType<AgentSession['send']>>
-        issues: readonly string[]
-      }
-    | {
-        ok: false
-        result: {
-          state: 'block'
-          detail: string
-          blocking: string[]
-          verification: VerificationRecord
-          failureKind?: string
-          repairRecommended?: boolean
-        }
-      }
-  > {
+  async runLegacyBusinessReview(input: LegacyBusinessReviewInput) {
     const { runs } = input
     const bounded = boundedBusinessReviewPrompt({
       requirement: input.requirement,
@@ -455,7 +369,7 @@ ${feedback}`
       chargeFrom: Date.now(),
       transcript: 'business-review.jsonl',
     })
-    if (!first.ok) return first.result
+    if (!first.ok) return first
     let businessRun = first.run
     let review: BusinessReview
     try {
@@ -484,7 +398,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       businessRun = retried.run
       issues = this.validateReview(input, review)
     }
-    return { ok: true, review, businessRun, issues }
+    return { ok: true as const, review, businessRun, issues }
   }
 
   private validateReview(input: LegacyBusinessReviewInput, review: BusinessReview): string[] {
@@ -814,20 +728,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     afterHead: string
     afterChanges: readonly string[]
     sessionId: string
-    controls: readonly {
-      label: string
-      patch: string
-      controlDir: string
-      applied: boolean
-      exitCode: number | null
-      timedOut: boolean
-      aborted: boolean
-      durationMs: number
-      output: string
-      logPath: string
-      logSha256: string
-      issue: string
-    }[]
+    controls: readonly ControlExecutionResult[]
     controlIssues: readonly string[]
     attempt: { number: number; id: string; previousAttemptId: string; dir: string }
   }): Promise<
@@ -1117,16 +1018,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     )
     if (added.code !== 0) {
       const detail = `无法从研发现场创建独立测试工作区：${added.stderr.trim() || added.stdout.trim()}`
-      this.failPreparation({ attemptId, dir, detail, label: '独立测试工作区创建失败' })
-      return {
-        ok: false,
-        result: {
-          state: 'block',
-          detail,
-          blocking: ['独立测试工作区创建失败'],
-          verification: null,
-        },
-      }
+      return this.failPreparation({ attemptId, dir }, detail, '独立测试工作区创建失败')
     }
     linkDependencyLayout(this.deps.config.projectPath, workspace)
     const applied = await runCommand(
@@ -1137,16 +1029,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     )
     if (applied.code !== 0) {
       const detail = `候选 diff 无法应用到独立测试工作区：${applied.stderr.trim() || applied.stdout.trim()}`
-      this.failPreparation({ attemptId, dir, detail, label: '候选 diff 无法应用' })
-      return {
-        ok: false,
-        result: {
-          state: 'block',
-          detail,
-          blocking: ['候选 diff 无法应用'],
-          verification: null,
-        },
-      }
+      return this.failPreparation({ attemptId, dir }, detail, '候选 diff 无法应用')
     }
     await runCommand('git', ['add', '-A'], workspace)
     await runCommand('git', ['commit', '-qm', 'forgeloop: verification candidate'], workspace)
@@ -1160,16 +1043,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       )
       if (prepare.code !== 0) {
         const detail = `测试工作区准备命令失败（退出码 ${prepare.code}）`
-        this.failPreparation({ attemptId, dir, detail, label: '测试工作区准备命令失败' })
-        return {
-          ok: false,
-          result: {
-            state: 'block',
-            detail,
-            blocking: [detail],
-            verification: null,
-          },
-        }
+        return this.failPreparation({ attemptId, dir }, detail, '测试工作区准备命令失败', detail)
       }
       await runCommand('git', ['reset', '--hard', 'HEAD'], workspace)
       await runCommand('git', ['clean', '-fd'], workspace)
@@ -1209,28 +1083,32 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       workspaceHead,
       attempt: {
         number: attempt.attemptNumber,
-        id: `verification-v${input.plan.planVersion}-${input.candidate.candidateSha256.slice(0, 12)}-a${attempt.attemptNumber}`,
+        id: attemptId,
         previousAttemptId: attempt.previousAttemptId,
         dir,
       },
     }
   }
 
-  private failPreparation(input: {
-    attemptId: string
-    dir: string
-    detail: string
-    label: string
-  }): void {
-    const logPath = join(input.dir, 'workspace-prepare.log')
-    writeFileSync(logPath, `${input.detail}\n`, 'utf8')
-    this.deps.repo.verifications.updatePreparation(input.attemptId, {
+  private failPreparation(
+    { attemptId, dir }: { attemptId: string; dir: string },
+    detail: string,
+    label: string,
+    blocking = label,
+  ) {
+    const logPath = join(dir, 'workspace-prepare.log')
+    writeFileSync(logPath, detail + '\n', 'utf8')
+    this.deps.repo.verifications.updatePreparation(attemptId, {
       state: 'failed',
-      detail: input.detail,
+      detail,
       firstFailurePath: logPath,
-      firstFailureLabel: input.label,
+      firstFailureLabel: label,
       updatedAt: this.deps.now(),
     })
+    return {
+      ok: false as const,
+      result: { state: 'block' as const, detail, blocking: [blocking], verification: null },
+    }
   }
 
   private async candidateIntegrity(
@@ -1495,6 +1373,15 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     const { dir, workspace, workspaceSha256, workspaceHead, attempt } = prepared
     const verificationSession = input.verification
     let verificationPlan = verificationSession.plan
+    const evidence = {
+      reqId: input.reqId,
+      plan: input.plan,
+      candidate: input.candidate,
+      workspaceSha256,
+      dir,
+      attempt,
+      sessionId: verificationSession.sessionId,
+    }
     if (needsExecutionPreparation(verificationPlan)) {
       const prep = await this.prepareVerificationPlan({
         reqId: input.reqId,
@@ -1509,14 +1396,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
       })
       if (!prep.ok) {
         return this.recordBlockedAttempt({
-          reqId: input.reqId,
-          plan: input.plan,
+          ...evidence,
           verificationPlan,
-          candidate: input.candidate,
-          workspaceSha256,
-          dir,
-          attempt,
-          sessionId: verificationSession.sessionId,
           detail: prep.detail,
           blocking: [prep.detail],
           failureKind: failureKindOf(prep.detail),
@@ -1548,14 +1429,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     })
     if (!executed.ok) {
       return this.recordBlockedAttempt({
-        reqId: input.reqId,
-        plan: input.plan,
+        ...evidence,
         verificationPlan,
-        candidate: input.candidate,
-        workspaceSha256,
-        dir,
-        attempt,
-        sessionId: verificationSession.sessionId,
         detail: executed.detail,
         blocking: [executed.detail],
         failureKind: executed.failureKind,
@@ -1567,14 +1442,8 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     const preJudge = this.preJudgeBlock(recorded, verificationPlan, executed.agentNote)
     if (preJudge) {
       return this.recordBlockedAttempt({
-        reqId: input.reqId,
-        plan: input.plan,
+        ...evidence,
         verificationPlan,
-        candidate: input.candidate,
-        workspaceSha256,
-        dir,
-        attempt,
-        sessionId: verificationSession.sessionId,
         detail: preJudge.detail,
         blocking: preJudge.blocking,
         failureKind: failureKindOf(preJudge.detail),
@@ -1615,21 +1484,15 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
         .map((check) => check.label),
     })
     const recordedVerification = await this.recordAgentVerification({
-      reqId: input.reqId,
-      plan: input.plan,
-      candidate: input.candidate,
-      dir,
-      workspaceSha256,
-      verificationPlan: verificationPlan,
+      ...evidence,
+      verificationPlan,
       result,
       checks: recorded.runs,
       integrityIssues: integrity.issues,
       afterHead: integrity.head,
       afterChanges: integrity.changes,
-      sessionId: verificationSession.sessionId,
       controls: controlOutcome.results,
       controlIssues: [...controlCoverageIssues, ...controlOutcome.issues],
-      attempt,
     })
     if (!recordedVerification.ok) return recordedVerification.result
     const verification = recordedVerification.verification
@@ -1690,17 +1553,7 @@ ${issues.map((issue) => `- ${issue}`).join('\n')}`,
     })
     if (!business.ok) return business.result
     const { review, businessRun, issues } = business
-    return this.recordLegacyBusinessReview({
-      reqId: input.reqId,
-      attemptId: attempt.id,
-      plan: input.plan,
-      candidate: input.candidate,
-      verification,
-      review,
-      businessRun,
-      issues,
-      runs: recorded.runs,
-    })
+    return this.recordLegacyBusinessReview({ ...reviewInput, review, businessRun, issues })
   }
 
   private async executeVerification(context: {

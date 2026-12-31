@@ -118,6 +118,43 @@ function baselineOf(deps: VerificationPipelineDeps, analysis: RequirementAnalysi
   )
 }
 
+type VerificationOutcome = { state: 'done' | 'failed' | 'repair'; detail: string }
+
+interface VerificationAttempt {
+  reqId: string
+  plan: TaskPlan
+  candidateSha256: string
+  baselineSha256: string
+  attempt: { number: number; previousAttemptId: string; dir: string }
+}
+
+interface PreparedCandidate extends VerificationAttempt {
+  requirement: Requirement
+  analysis: RequirementAnalysis
+  signal: AbortSignal
+  workspace: string
+  workspaceSha256: string
+  workspaceHead: string
+  baseline: string
+  dir: string
+}
+
+interface VerificationEvidence extends PreparedCandidate {
+  planReview: PlanReview
+  run: Awaited<ReturnType<AgentRunner['run']>>
+  report: VerificationReport
+  commandRuns: VerificationCommandRun[]
+  failedCommands: readonly string[]
+  integrityIssues: readonly string[]
+  afterHead: string
+  afterChanges: readonly string[]
+  candidateContentSha256: string
+  materials: ReturnType<typeof verificationMaterials>
+  controls: readonly { label: string; patch: string; expectedFailureOutput: string }[]
+  controlRuns: readonly ControlExecutionResult[]
+  controlIssues: readonly string[]
+}
+
 export class VerificationPipeline {
   static readonly MAX_SAME_CANDIDATE_ATTEMPTS = 5
 
@@ -141,20 +178,13 @@ export class VerificationPipeline {
     }
   }
 
-  private recordPreflightBlock(input: {
-    reqId: string
-    plan: TaskPlan
-    candidateSha256: string
-    baselineSha256: string
-    blocking: readonly string[]
-    attempt: { number: number; previousAttemptId: string; dir: string }
-  }): string {
+  private recordPreflightBlock(input: VerificationAttempt, blocking: readonly string[]): string {
     const dir = input.attempt.dir
     mkdirSync(dir, { recursive: true })
     const classification = classifyVerificationFailure({
-      blocking: input.blocking,
+      blocking,
       commandRuns: [],
-      materialIssues: input.blocking,
+      materialIssues: blocking,
     })
     const report = {
       kind: 'verification',
@@ -221,7 +251,7 @@ export class VerificationPipeline {
     signal: AbortSignal,
   ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string } | null> {
     const reuse = this.verificationReuse(reqId, plan, candidateSha256)
-    this.verificationBudgetGuard(reqId, plan)
+    this.deps.repo.ensureBudget(reqId, planLimitSeconds(plan.tasks))
     if (reuse.action === 'review') {
       const review = await this.executeBusinessReview(
         reqId,
@@ -263,12 +293,12 @@ export class VerificationPipeline {
           }
         : null,
       current: { requirementVersion: plan.requirementVersion, candidateSha256 },
-      verificationMaterialValid: latest ? this.verificationMaterialValid(latest) : false,
+      verificationMaterialValid: latest ? this.reportMaterialValid(latest) : false,
       business: business
         ? {
             verdict: business.verdict,
             verificationSha256: business.verificationSha256,
-            materialValid: this.businessReviewMaterialValid(business),
+            materialValid: this.reportMaterialValid(business),
           }
         : null,
       maxAttempts: VerificationPipeline.MAX_SAME_CANDIDATE_ATTEMPTS,
@@ -276,32 +306,11 @@ export class VerificationPipeline {
     })
   }
 
-  private verificationBudgetGuard(
-    reqId: string,
-    plan: TaskPlan,
-  ): { state: 'failed'; detail: string } | null {
-    this.deps.repo.ensureBudget(reqId, planLimitSeconds(plan.tasks))
-    return null
-  }
-
-  private async prepareVerificationWorkspace(input: {
-    reqId: string
-    plan: TaskPlan
-    candidateSha256: string
-    baselineSha256: string
-    attempt: { number: number; previousAttemptId: string; dir: string }
-  }): Promise<
-    | {
-        ok: true
-        dir: string
-        workspace: string
-        diffs: string[]
-        baseline: string
-        snapshot: Awaited<ReturnType<typeof prepareSnapshotWorkspace>>
-      }
-    | { ok: false; outcome: { state: 'failed'; detail: string } }
-  > {
-    const { reqId, plan, candidateSha256, baselineSha256, attempt } = input
+  private async prepareVerificationWorkspace(
+    input: VerificationAttempt,
+    artifacts: ReturnType<Repository['taskArtifacts']>,
+  ) {
+    const { reqId, plan, candidateSha256, attempt } = input
     const dir = attempt.dir
     const workspace = join(dir, 'workspace')
     mkdirSync(dir, { recursive: true })
@@ -314,12 +323,8 @@ export class VerificationPipeline {
     const diffs: string[] = []
     for (const task of plan.tasks) {
       const evidence = this.deps.repo.evidence(reqId, plan.planVersion, task.taskId)
-      if (!evidence) {
-        return {
-          ok: false,
-          outcome: { state: 'failed', detail: `任务 ${task.taskId} 缺少交付证据；不能验证` },
-        }
-      }
+      if (!evidence)
+        return { ok: false, detail: `任务 ${task.taskId} 缺少交付证据；不能验证` } as const
       const applied = await this.deps.applyDiffFile(
         workspace,
         evidence.candidatePath,
@@ -327,45 +332,16 @@ export class VerificationPipeline {
         task.taskId,
       )
       if (!applied.ok) {
-        const blocking = [`任务 ${task.taskId} 的候选 diff 无法应用到验证副本：${applied.detail}`]
-        const reportPath = this.recordPreflightBlock({
-          reqId,
-          plan,
-          candidateSha256,
-          baselineSha256,
-          blocking,
-          attempt,
-        })
+        const detail = `任务 ${task.taskId} 的候选 diff 无法应用到验证副本：${applied.detail}`
+        const reportPath = this.recordPreflightBlock(input, [detail])
         return {
           ok: false,
-          outcome: {
-            state: 'failed',
-            detail: `任务 ${task.taskId} 的候选 diff 无法应用到验证副本：${applied.detail}；证据 ${reportPath}；需修复后产生新候选再验证`,
-          },
-        }
+          detail: `${detail}；证据 ${reportPath}；需修复后产生新候选再验证`,
+        } as const
       }
       const diff = readFileSync(evidence.candidatePath, 'utf8')
       if (diff.trim()) diffs.push(diff)
     }
-    return { ok: true, dir, workspace, diffs, baseline, snapshot }
-  }
-
-  private async finalizeVerificationWorkspace(input: {
-    reqId: string
-    plan: TaskPlan
-    dir: string
-    workspace: string
-    diffs: readonly string[]
-    candidateSha256: string
-    baseline: string
-    snapshot: Awaited<ReturnType<typeof prepareSnapshotWorkspace>>
-    artifacts: ReturnType<Repository['taskArtifacts']>
-  }): Promise<
-    | { ok: true; workspaceSha256: string; workspaceHead: string; candidateDiff: string }
-    | { ok: false; outcome: { state: 'failed'; detail: string } }
-  > {
-    const { reqId, plan, dir, workspace, diffs, candidateSha256, baseline, snapshot, artifacts } =
-      input
     await runCommand('git', ['add', '-A'], workspace)
     await runCommand('git', ['commit', '-qm', 'forgeloop: verification candidate'], workspace)
     const [prepareCommand, ...prepareArgs] = this.deps.config.worktreePrepareCommand
@@ -389,11 +365,8 @@ export class VerificationPipeline {
         )
         return {
           ok: false,
-          outcome: {
-            state: 'failed',
-            detail: `验证工作副本准备命令失败（退出码 ${prepare.code}）；需修复依赖或环境后重新验证`,
-          },
-        }
+          detail: `验证工作副本准备命令失败（退出码 ${prepare.code}）；需修复依赖或环境后重新验证`,
+        } as const
       }
       await runCommand('git', ['reset', '--hard', 'HEAD'], workspace)
       await runCommand('git', ['clean', '-fd'], workspace)
@@ -421,103 +394,47 @@ export class VerificationPipeline {
       )}\n`,
       'utf8',
     )
-    return { ok: true, workspaceSha256, workspaceHead, candidateDiff }
+    return { ok: true, dir, workspace, baseline, workspaceSha256, workspaceHead } as const
   }
 
-  private verificationInputs(reqId: string):
-    | {
-        ok: true
-        requirement: Requirement
-        analysis: RequirementAnalysis
-        plan: TaskPlan
-        artifacts: ReturnType<Repository['taskArtifacts']>
-        candidateSha256: string
-      }
-    | { ok: false; outcome: { state: 'failed'; detail: string } } {
+  private candidateInputs(reqId: string, stage: 'verification' | 'review') {
+    const { repo } = this.deps
     const authorized = this.deps.requireAuthorizedPlan(reqId)
-    if (!authorized.ok) {
-      return { ok: false, outcome: { state: 'failed', detail: authorized.result.message } }
-    }
-    const requirement = this.deps.repo.getRequirement(reqId)
-    if (!requirement) {
-      return { ok: false, outcome: { state: 'failed', detail: `未找到需求 ${reqId}` } }
-    }
-    const analysis = this.deps.repo.latestAnalysis(reqId)
-    if (!analysis) {
+    if (!authorized.ok) return { ok: false, detail: authorized.result.message } as const
+    const requirement = repo.getRequirement(reqId)
+    if (!requirement) return { ok: false, detail: `未找到需求 ${reqId}` } as const
+    const action = stage === 'review' ? '做业务终审' : '验证'
+    const gate = stage === 'review' ? action : '开始独立测试'
+    const analysis = repo.latestAnalysis(reqId)
+    if (!analysis)
+      return { ok: false, detail: `需求 ${reqId} 尚无分析结论；不能${action}` } as const
+    const { plan } = authorized.value
+    if (analysis.requirementVersion !== plan.requirementVersion)
       return {
         ok: false,
-        outcome: { state: 'failed', detail: `需求 ${reqId} 尚无分析结论；不能验证` },
-      }
-    }
-    const plan = authorized.value.plan
-    if (analysis.requirementVersion !== plan.requirementVersion) {
-      return {
-        ok: false,
-        outcome: {
-          state: 'failed',
-          detail: `最新分析依据需求 v${analysis.requirementVersion}，任务包依据 v${plan.requirementVersion}；版本不一致，不能开始独立测试`,
-        },
-      }
-    }
-    if (analysis.clarifications.length > 0) {
-      return {
-        ok: false,
-        outcome: { state: 'failed', detail: '需求仍有待澄清项；不能开始独立测试' },
-      }
-    }
-    const artifacts = this.deps.repo.taskArtifacts(reqId, plan.planVersion)
-    const orderedArtifacts: ReturnType<Repository['taskArtifacts']> = []
+        detail: `最新分析依据需求 v${analysis.requirementVersion}，任务包依据 v${plan.requirementVersion}；版本不一致，不能${gate}`,
+      } as const
+    if (analysis.clarifications.length > 0)
+      return { ok: false, detail: `需求仍有待澄清项；不能${gate}` } as const
+    const artifacts = repo.taskArtifacts(reqId, plan.planVersion)
+    const ordered: typeof artifacts = []
     const missing: string[] = []
     for (const { taskId } of plan.tasks) {
       const artifact = artifacts.find((item) => item.taskId === taskId)
-      if (artifact) orderedArtifacts.push(artifact)
+      if (artifact) ordered.push(artifact)
       else missing.push(taskId)
     }
-    if (missing.length > 0) {
-      return {
-        ok: false,
-        outcome: {
-          state: 'failed',
-          detail: `仍有任务未交付，不能开始独立测试：${missing.join('、')}`,
-        },
-      }
-    }
-    return {
-      ok: true,
-      requirement,
-      analysis,
-      plan,
-      artifacts: orderedArtifacts,
-      candidateSha256: this.deps.candidateIdentity(plan, artifacts),
-    }
+    if (missing.length > 0)
+      return { ok: false, detail: `仍有任务未交付，不能${gate}：${missing.join('、')}` } as const
+    return { ok: true, requirement, analysis, plan, artifacts, ordered } as const
   }
 
-  private async completeVerification(input: {
-    reqId: string
-    signal: AbortSignal
-    plan: TaskPlan
-    planReview: PlanReview
-    baselineSha256: string
-    candidateSha256: string
-    workspaceSha256: string
-    run: Awaited<ReturnType<AgentRunner['run']>>
-    report: VerificationReport
-    commandRuns: VerificationCommandRun[]
-    failedCommands: readonly string[]
-    integrityIssues: readonly string[]
-    dir: string
-    afterHead: string
-    afterChanges: readonly string[]
-    candidateContentSha256: string
-    analysisVersion: number
-    materials: ReturnType<typeof verificationMaterials>
-    attempt: { number: number; previousAttemptId: string; dir: string }
-    controls: readonly { label: string; patch: string; expectedFailureOutput: string }[]
-    controlRuns: readonly ControlExecutionResult[]
-    controlIssues: readonly string[]
-  }): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string }> {
-    const { verdict, blocking, classification } = this.verificationConclusion(input)
-    const canonical = this.verificationCanonical(input, { verdict, blocking, classification })
+  private async completeVerification(
+    input: VerificationEvidence,
+  ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string }> {
+    const conclusion = this.verificationConclusion(input)
+    const { verdict, blocking, classification } = conclusion
+    const canonical = this.verificationCanonical(input, conclusion)
     const reportJson = `${JSON.stringify(canonical, null, 2)}\n`
     const reportPath = join(input.dir, 'verification.json')
     writeFileSync(reportPath, reportJson, 'utf8')
@@ -557,15 +474,7 @@ export class VerificationPipeline {
     }
   }
 
-  private verificationConclusion(input: {
-    planReview: PlanReview
-    report: VerificationReport
-    commandRuns: VerificationCommandRun[]
-    failedCommands: readonly string[]
-    integrityIssues: readonly string[]
-    controls: readonly { label: string }[]
-    controlIssues: readonly string[]
-  }) {
+  private verificationConclusion(input: VerificationEvidence) {
     const coverageIssues = validateVerificationCoverage(
       input.planReview.verificationPlan,
       input.report,
@@ -607,27 +516,8 @@ export class VerificationPipeline {
   }
 
   private verificationCanonical(
-    input: {
-      reqId: string
-      plan: TaskPlan
-      candidateSha256: string
-      baselineSha256: string
-      workspaceSha256: string
-      run: Awaited<ReturnType<AgentRunner['run']>>
-      report: VerificationReport
-      commandRuns: VerificationCommandRun[]
-      afterHead: string
-      afterChanges: readonly string[]
-      candidateContentSha256: string
-      materials: ReturnType<typeof verificationMaterials>
-      attempt: { number: number; previousAttemptId: string }
-      controlRuns: readonly ControlExecutionResult[]
-    },
-    conclusion: {
-      verdict: 'pass' | 'block'
-      blocking: readonly string[]
-      classification: ReturnType<typeof classifyVerificationFailure> | null
-    },
+    input: VerificationEvidence,
+    conclusion: ReturnType<VerificationPipeline['verificationConclusion']>,
   ): Record<string, unknown> {
     const { classification } = conclusion
     return {
@@ -670,17 +560,13 @@ export class VerificationPipeline {
     }
   }
 
-  private blockedVerificationOutcome(input: {
-    reqId: string
-    plan: TaskPlan
-    planReview: PlanReview
-    candidateSha256: string
-    commandRuns: VerificationCommandRun[]
-    attempt: { number: number; previousAttemptId: string }
-    blocking: readonly string[]
-    classification: ReturnType<typeof classifyVerificationFailure>
-    reportPath: string
-  }): { state: 'failed' | 'repair'; detail: string } {
+  private blockedVerificationOutcome(
+    input: VerificationEvidence & {
+      blocking: readonly string[]
+      classification: ReturnType<typeof classifyVerificationFailure>
+      reportPath: string
+    },
+  ): { state: 'failed' | 'repair'; detail: string } {
     const { reqId, plan, candidateSha256, attempt, classification } = input
     const blockingText = input.blocking.join('；')
     const kind = classification.kind
@@ -741,18 +627,9 @@ export class VerificationPipeline {
     }
   }
 
-  private async runVerificationAgent(input: {
-    reqId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
-    plan: TaskPlan
-    planReview: PlanReview
-    candidateSha256: string
-    workspaceSha256: string
-    workspace: string
-    dir: string
-    signal: AbortSignal
-  }): Promise<
+  private async runVerificationAgent(
+    input: PreparedCandidate & { planReview: PlanReview },
+  ): Promise<
     | { ok: true; run: Awaited<ReturnType<AgentRunner['run']>> }
     | { ok: false; outcome: { state: 'failed'; detail: string } }
   > {
@@ -807,52 +684,47 @@ export class VerificationPipeline {
     return { ok: true, run }
   }
 
-  async executeVerification(
+  executeVerification(reqId: string, signal: AbortSignal): Promise<VerificationOutcome> {
+    return this.verify(reqId, signal, 'materials')
+  }
+
+  executeVerificationBlackBox(reqId: string, signal: AbortSignal): Promise<VerificationOutcome> {
+    return this.verify(reqId, signal, 'black-box')
+  }
+
+  private async verify(
     reqId: string,
     signal: AbortSignal,
-  ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string }> {
-    const inputs = this.verificationInputs(reqId)
-    if (!inputs.ok) return inputs.outcome
-    const { requirement, analysis, plan, artifacts, candidateSha256 } = inputs
+    mode: 'materials' | 'black-box',
+  ): Promise<VerificationOutcome> {
+    const inputs = this.candidateInputs(reqId, 'verification')
+    if (!inputs.ok) return { state: 'failed', detail: inputs.detail }
+    const { requirement, analysis, plan, artifacts, ordered } = inputs
+    const candidateSha256 = this.deps.candidateIdentity(plan, artifacts)
     const reused = await this.applyVerificationReuse(reqId, plan, candidateSha256, signal)
     if (reused) return reused
-    const planReview = baselineOf(this.deps, analysis)
-    const baselineSha256 = sha256OfText(JSON.stringify(planReview))
+    const planReview = mode === 'materials' ? baselineOf(this.deps, analysis) : null
     const attempt = this.attemptOf(reqId, plan, candidateSha256)
-    const prepared = await this.prepareVerificationWorkspace({
+    const identity = {
       reqId,
       plan,
       candidateSha256,
-      baselineSha256,
       attempt,
-    })
-    if (!prepared.ok) return prepared.outcome
-    const { dir, workspace, diffs, baseline, snapshot } = prepared
-    const finalized = await this.finalizeVerificationWorkspace({
-      reqId,
-      plan,
-      dir,
-      workspace,
-      diffs,
-      candidateSha256,
-      baseline,
-      snapshot,
-      artifacts,
-    })
-    if (!finalized.ok) return finalized.outcome
-    const { workspaceSha256, workspaceHead } = finalized
-    const agent = await this.runVerificationAgent({
-      reqId,
-      requirement,
-      analysis,
-      plan,
-      planReview,
-      candidateSha256,
-      workspaceSha256,
-      workspace,
-      dir,
-      signal,
-    })
+      baselineSha256: planReview ? sha256OfText(JSON.stringify(planReview)) : '',
+    }
+    const prepared = await this.prepareVerificationWorkspace(identity, ordered)
+    if (!prepared.ok) return { state: 'failed', detail: prepared.detail }
+    const context = { ...identity, ...prepared, requirement, analysis, signal }
+    return planReview
+      ? this.verifyMaterials({ ...context, planReview })
+      : this.verifyBlackBox(context)
+  }
+
+  private async verifyMaterials(
+    input: PreparedCandidate & { planReview: PlanReview },
+  ): Promise<VerificationOutcome> {
+    const { reqId, workspace, dir, signal, workspaceHead } = input
+    const agent = await this.runVerificationAgent(input)
     if (!agent.ok) return agent.outcome
     const run = agent.run
     const parsed = parseVerificationMaterials(workspace)
@@ -882,115 +754,62 @@ export class VerificationPipeline {
       }
     }
 
+    const runTest = (cwd: string, argv: readonly string[], logPath: string) =>
+      this.deps.formalTest({
+        ctx: this.deps.ctx,
+        config: this.deps.config,
+        cwd,
+        argv,
+        logPath,
+        signal,
+        timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
+      })
     const ran = await runVerificationCommands({
       reqId,
       dir,
       commands,
-      run: async (argv, logPath) =>
-        this.deps.formalTest({
-          ctx: this.deps.ctx,
-          config: this.deps.config,
-          cwd: workspace,
-          argv,
-          timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
-          logPath,
-          signal,
-        }),
-      setBlocked: (message) => {
-        this.deps.repo.setStatus(reqId, 'blocked', message)
-      },
+      run: (argv, logPath) => runTest(workspace, argv, logPath),
+      setBlocked: (message) => this.deps.repo.setStatus(reqId, 'blocked', message),
     })
     if (!ran.ok) return { state: 'failed', detail: ran.detail }
-    const { commandRuns, failedCommands } = ran
     const controlOutcome = await executeVerificationControls({
       workspace,
       dir,
       commands,
       controls,
       dependencyRoot: this.deps.config.projectPath,
-      run: async ({ argv, cwd, logPath }) => {
-        const test = await this.deps.formalTest({
-          ctx: this.deps.ctx,
-          config: this.deps.config,
-          cwd,
-          argv,
-          timeoutMs: this.deps.config.formalTestTimeoutSeconds * 1000,
-          logPath,
-          signal,
-        })
-        return {
-          exitCode: test.exitCode,
-          timedOut: test.timedOut,
-          aborted: test.aborted,
-          durationMs: test.durationMs,
-          output: test.output,
-          logPath: test.logPath,
-          logSha256: test.logSha256,
-        }
-      },
+      run: ({ argv, cwd, logPath }) => runTest(cwd, argv, logPath),
     })
     const integrity = await verificationIntegrity(workspace, workspaceHead)
     if (!integrity.ok) return { state: 'failed', detail: integrity.detail }
-    const { integrityIssues, afterHead, afterChanges, candidateContentSha256 } = integrity
-    const materials = verificationMaterials(dir)
-
-    return await this.completeVerification({
-      reqId,
-      signal,
-      plan,
-      planReview,
-      baselineSha256,
-      candidateSha256,
-      workspaceSha256,
+    return this.completeVerification({
+      ...input,
       run,
       report,
-      commandRuns,
-      failedCommands,
-      integrityIssues,
-      dir,
-      afterHead,
-      afterChanges,
-      candidateContentSha256,
-      analysisVersion: analysis.analysisVersion,
-      materials,
-      attempt,
       controls,
+      commandRuns: ran.commandRuns,
+      failedCommands: ran.failedCommands,
+      ...integrity,
+      materials: verificationMaterials(dir),
       controlRuns: controlOutcome.results,
       controlIssues: controlOutcome.issues,
     })
   }
 
-  async executeVerificationBlackBox(
-    reqId: string,
-    signal: AbortSignal,
-  ): Promise<{ state: 'done' | 'failed' | 'repair'; detail: string }> {
-    const inputs = this.verificationInputs(reqId)
-    if (!inputs.ok) return inputs.outcome
-    const { requirement, analysis, plan, artifacts, candidateSha256 } = inputs
-    const reused = await this.applyVerificationReuse(reqId, plan, candidateSha256, signal)
-    if (reused) return reused
-    const attempt = this.attemptOf(reqId, plan, candidateSha256)
-    const prepared = await this.prepareVerificationWorkspace({
+  private async verifyBlackBox(input: PreparedCandidate): Promise<VerificationOutcome> {
+    const {
       reqId,
       plan,
-      candidateSha256,
-      baselineSha256: '',
-      attempt,
-    })
-    if (!prepared.ok) return prepared.outcome
-    const { dir, workspace, diffs, baseline, snapshot } = prepared
-    const finalized = await this.finalizeVerificationWorkspace({
-      reqId,
-      plan,
+      requirement,
+      analysis,
+      signal,
       dir,
-      workspace,
-      diffs,
       candidateSha256,
+      attempt,
+      workspace,
       baseline,
-      snapshot,
-      artifacts,
-    })
-    if (!finalized.ok) return finalized.outcome
+      workspaceHead,
+    } = input
     const diffPath = join(dir, 'candidate-in-snapshot.diff')
     writeFileSync(diffPath, '', 'utf8')
     const candidate: CandidateFile = {
@@ -1000,7 +819,7 @@ export class VerificationPipeline {
       candidateSha256,
       requirementVersion: plan.requirementVersion,
       baselineCommit: baseline,
-      snapshotCommit: finalized.workspaceHead,
+      snapshotCommit: workspaceHead,
       diffPath,
       diffSha256: sha256OfText(''),
       createdAt: this.deps.now(),
@@ -1036,69 +855,32 @@ export class VerificationPipeline {
     }
   }
 
-  private businessReviewMaterialValid(record: {
-    reportPath: string
-    reportSha256: string
-  }): boolean {
+  private reportMaterialValid(record: { reportPath: string; reportSha256: string }): boolean {
     return (
       existsSync(record.reportPath) &&
       sha256OfText(readFileSync(record.reportPath, 'utf8')) === record.reportSha256
     )
   }
 
-  private businessReviewInputs(reqId: string):
-    | {
-        ok: true
-        requirement: Requirement
-        analysis: RequirementAnalysis
-        plan: TaskPlan
-        verification: VerificationRecord
-        candidateSha256: string
-      }
-    | { ok: false; detail: string } {
-    const authorized = this.deps.requireAuthorizedPlan(reqId)
-    if (!authorized.ok) return { ok: false, detail: authorized.result.message }
-    const requirement = this.deps.repo.getRequirement(reqId)
-    if (!requirement) return { ok: false, detail: `未找到需求 ${reqId}` }
-    const analysis = this.deps.repo.latestAnalysis(reqId)
-    if (!analysis) {
-      return { ok: false, detail: `需求 ${reqId} 尚无分析结论；不能做业务终审` }
-    }
-    const plan = authorized.value.plan
-    if (analysis.requirementVersion !== plan.requirementVersion) {
-      return {
-        ok: false,
-        detail: `最新分析依据需求 v${analysis.requirementVersion}，任务包依据 v${plan.requirementVersion}；版本不一致，不能做业务终审`,
-      }
-    }
-    if (analysis.clarifications.length > 0) {
-      return { ok: false, detail: '需求仍有待澄清项；不能做业务终审' }
-    }
-    const artifacts = this.deps.repo.taskArtifacts(reqId, plan.planVersion)
-    const missing = plan.tasks.filter(
-      (task) => !artifacts.some((artifact) => artifact.taskId === task.taskId),
-    )
-    if (missing.length > 0) {
-      return {
-        ok: false,
-        detail: `仍有任务未交付，不能做业务终审：${missing.map((task) => task.taskId).join('、')}`,
-      }
-    }
+  private businessReviewInputs(reqId: string) {
+    const inputs = this.candidateInputs(reqId, 'review')
+    if (!inputs.ok) return inputs
+    const { requirement, analysis, plan, artifacts } = inputs
     const verification = this.deps.repo.verification(reqId, plan.planVersion)
     if (!verification || verification.verdict !== 'pass') {
-      return { ok: false, detail: '独立测试未通过；不能做业务终审' }
+      return { ok: false as const, detail: '独立测试未通过；不能做业务终审' }
     }
     const candidateSha256 = this.deps.candidateIdentity(plan, artifacts)
     if (verification.candidateSha256 !== candidateSha256) {
       return {
-        ok: false,
+        ok: false as const,
         detail: '独立测试绑定的候选与当前材料不一致；需重新验证后再终审',
       }
     }
-    if (!this.verificationMaterialValid(verification)) {
-      return { ok: false, detail: '独立测试报告文件缺失或摘要不一致；不能做业务终审' }
+    if (!this.reportMaterialValid(verification)) {
+      return { ok: false as const, detail: '独立测试报告文件缺失或摘要不一致；不能做业务终审' }
     }
-    return { ok: true, requirement, analysis, plan, verification, candidateSha256 }
+    return { ok: true as const, requirement, analysis, plan, verification, candidateSha256 }
   }
 
   private existingReviewOutcome(
@@ -1121,7 +903,7 @@ export class VerificationPipeline {
     }
     if (
       existing.verificationSha256 === verification.reportSha256 &&
-      this.businessReviewMaterialValid(existing)
+      this.reportMaterialValid(existing)
     ) {
       return { state: 'done', detail: '业务终审已通过；等待验收' }
     }
@@ -1264,13 +1046,6 @@ export class VerificationPipeline {
       state: 'done',
       detail: `业务终审通过（候选 ${candidateSha256.slice(0, 16)}…，${review.scenarios.length} 个业务场景）`,
     }
-  }
-
-  private verificationMaterialValid(record: VerificationRecord): boolean {
-    return (
-      existsSync(record.reportPath) &&
-      sha256OfText(readFileSync(record.reportPath, 'utf8')) === record.reportSha256
-    )
   }
 
   private async runBusinessReviewTurn(input: {

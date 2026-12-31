@@ -156,7 +156,6 @@ let devClarifications: Array<Record<string, unknown>>
 let commitRecords: RequirementCommitRecord[]
 let codeCandidates: CandidateFile[]
 let codeCandidateRecords: CandidateFile[]
-let verificationOutcomes: Array<{ state: 'done' | 'failed' | 'repair'; detail: string }>
 
 function planOf(): TaskPlan {
   return {
@@ -455,12 +454,6 @@ function makePipeline(
         }),
     },
     recordRun: () => undefined,
-    verificationPipeline: {
-      executeVerification: () =>
-        asyncResult(() => {
-          return verificationOutcomes.shift() ?? { state: 'done', detail: '测试通过' }
-        }),
-    },
     legacyVerification: {
       openVerification: () =>
         asyncResult(() => {
@@ -636,7 +629,6 @@ function resetSessionState(): void {
   commitRecords = []
   codeCandidates = []
   codeCandidateRecords = []
-  verificationOutcomes = []
 }
 
 afterEach(() => {
