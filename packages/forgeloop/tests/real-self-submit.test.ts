@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { stageLine } from '../../../scripts/ts/real-self-stages.ts'
 import {
   MAX_SUBMIT_ATTEMPTS,
   observeSubmission,
@@ -13,6 +14,129 @@ const REQUIREMENT_ID = 'req-20261215083918-4b812e'
 function attempt(overrides: Partial<SubmitAttempt> = {}): SubmitAttempt {
   return { status: 0, stdout: '', stderr: '', signal: null, ...overrides }
 }
+
+function terminalError(status: unknown, code: string) {
+  return JSON.stringify({
+    type: 'final',
+    reason: { kind: 'error', error: { code, status, message: 'private: 401 secret body' } },
+    sessionId: 'private-session',
+    text: 'private-output',
+  })
+}
+
+it.each([
+  [400, 'INVALID_REQUEST', 'invalid_request', 'failed'],
+  [401, 'AUTH', 'authentication', 'failed'],
+  [402, 'PI_AI_ERROR', 'payment_required', 'failed'],
+  [403, 'AUTH', 'authentication', 'failed'],
+  [404, 'PI_AI_ERROR', 'not_found', 'failed'],
+  [408, 'PI_AI_ERROR', 'timeout', 'retry'],
+  [409, 'PI_AI_ERROR', 'conflict', 'retry'],
+  [413, 'CONTEXT_WINDOW_EXCEEDED', 'payload_too_large', 'failed'],
+  [422, 'PI_AI_ERROR', 'invalid_request', 'failed'],
+  [429, 'RATE_LIMIT', 'rate_limit', 'retry'],
+  [503, 'SERVER', 'upstream', 'retry'],
+] as const)(
+  'diagnoses DSH HTTP %i without persisting the response',
+  (status, code, kind, action) => {
+    const input = attempt({
+      status: 1,
+      stdout: 'not json\n' + terminalError(status, code) + '\n',
+      stderr: 'private body mentions HTTP 401 Unauthorized',
+    })
+    const diagnostic = submissionDiagnostic(input)
+    expect(diagnostic).toMatchObject({ kind, httpStatus: status, dshCode: code, exitCode: 1 })
+    expect(submitOutcome(input, 1).kind).toBe(action)
+    expect(submitOutcome(input, MAX_SUBMIT_ATTEMPTS)).toMatchObject({ kind: 'failed', diagnostic })
+    const line = stageLine('submission', { ...diagnostic, attempt: 1 })
+    expect(line).toContain('"httpStatus":' + status)
+    expect(line).toContain('"attempt":1')
+    expect(line).not.toContain('private')
+  },
+)
+
+it('uses the last terminal event and accepts turn_end when the final event was lost', () => {
+  const partial = JSON.stringify({
+    type: 'status',
+    phase: 'turn_end',
+    reason: { kind: 'error', error: { status: 429, code: 'RATE_LIMIT' } },
+  })
+  expect(submissionDiagnostic(attempt({ status: 1, stdout: partial }))).toMatchObject({
+    httpStatus: 429,
+    kind: 'rate_limit',
+  })
+  expect(
+    submissionDiagnostic(
+      attempt({ status: 1, stdout: partial + '\n' + terminalError(404, 'PI_AI_ERROR') }),
+    ),
+  ).toMatchObject({
+    httpStatus: 404,
+    kind: 'not_found',
+  })
+  expect(
+    submissionDiagnostic(attempt({ stdout: partial + '\n{"type":"final","text":"HTTP 400"}' }))
+      .kind,
+  ).toBe('tool_unobserved')
+})
+
+it('accepts the DSH stderr envelope without interpreting arbitrary numbers as HTTP status', () => {
+  const failed = attempt({ status: 1, stderr: 'dsh: INVALID_REQUEST: 400: private api key' })
+  expect(submissionDiagnostic(failed)).toMatchObject({ kind: 'invalid_request', httpStatus: 400 })
+  expect(submitOutcome(failed, 1).kind).toBe('failed')
+  for (const stderr of ['pid 401 crashed', 'at /tmp/private:503:17', 'payload bytes: 429']) {
+    expect(submissionDiagnostic(attempt({ status: 1, stderr })).kind).toBe('process')
+  }
+})
+
+it('does not infer failures from untrusted fields or expose unknown DSH codes', () => {
+  for (const status of [399, 600, 413.5, '429', null, { status: 401 }]) {
+    const diag = submissionDiagnostic(
+      attempt({ status: 1, stdout: terminalError(status, 'private') }),
+    )
+    expect(diag.kind).toBe('process')
+    expect(diag).not.toHaveProperty('httpStatus')
+    expect(diag).not.toHaveProperty('dshCode')
+  }
+  const diag = submissionDiagnostic(
+    attempt({ status: 1, stdout: terminalError(402, 'DO_NOT_EXPORT') }),
+  )
+  expect(diag).toMatchObject({ kind: 'payment_required', httpStatus: 402 })
+  const extra = { ...diag, stderr: 'private', message: 'private', prompt: 'private' }
+  const line = stageLine('submission', extra)
+  expect(line).not.toContain('DO_NOT_EXPORT')
+  expect(line).not.toContain('private')
+  expect(
+    submissionDiagnostic(attempt({ status: 1, stdout: '{"type":"text","error":{"status":402}}' }))
+      .kind,
+  ).toBe('process')
+})
+
+it('keeps an observed receipt ahead of a terminal error and never replays it', () => {
+  const stdout = [TOOL_CALL, REQUIREMENT_ID, terminalError(402, 'PI_AI_ERROR')].join('\n')
+  expect(submitOutcome(attempt({ status: 1, stdout }), 1)).toEqual({
+    kind: 'submitted',
+    reqId: REQUIREMENT_ID,
+  })
+})
+
+it('records the diagnostic used for the retry decision exactly once', () => {
+  const lines: string[] = []
+  const input = attempt({ status: 1, stdout: terminalError(503, 'SERVER') })
+  const outcome = submitOutcome(input, 1, (diagnostic) => {
+    lines.push(stageLine('submission', diagnostic))
+  })
+  expect(outcome.kind).toBe('retry')
+  expect(lines).toHaveLength(1)
+  expect(lines[0]).toContain('"httpStatus":503')
+  expect(lines[0]).not.toContain('private')
+})
+
+it('does not include an arbitrary upstream code in the stage file', () => {
+  const diagnostic = submissionDiagnostic(attempt({ status: 1 }))
+  expect(stageLine('submission', { ...diagnostic, dshCode: 'SECRET_RESPONSE' })).not.toContain(
+    'SECRET_RESPONSE',
+  )
+})
 
 it('observes the spawn result fields the diagnostic needs', () => {
   const observed = observeSubmission({

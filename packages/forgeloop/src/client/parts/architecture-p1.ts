@@ -1,4 +1,4 @@
-import { cohesionPanel, semanticScopePanel } from './architecture-semantic-scope'
+import { cohesionPanel, semanticScopePanel, ruleTestPanel } from './architecture-semantic-scope'
 import { SemanticReview } from './architecture-semantic-review'
 import { ReactRuntime, h } from './runtime'
 import { Chip, formatMoment, shortCommitId } from './shared'
@@ -1106,48 +1106,21 @@ function candidateList(t: Translator, items: readonly unknown[]) {
   )
 }
 
-function semanticSection(t: Translator, view: P1View, reader?: Reader) {
-  const semantic = view.semantic
-  if (semantic === null)
-    return h(
-      'section',
-      { 'data-p1-semantic': 'true' },
-      h('h5', null, p1(t, 'semantic.title')),
-      h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty')),
-    )
-  const counts = semanticEntries(semantic.counts, SEMANTIC_COUNT_KEYS)
-  const formalCount = counts.find((entry) => entry.key === 'formal')?.count ?? null
-  const readings = semanticReadings(semantic.formalSummary)
-  const gaps = semanticEntries(semantic.gaps, SEMANTIC_GAP_KEYS)
+function semanticReviewControl(
+  view: P1View,
+  reader: Reader | undefined,
+  formalCount: number | null,
+  zh: boolean,
+) {
+  if (!reader || view.head === null) return null
+  if ((view.semantic?.candidates?.length ?? 0) === 0 && (formalCount ?? 0) === 0) return null
+  return h(SemanticReview, { reader, commit: view.head, zh })
+}
+
+function formalReadings(t: Translator, readings: readonly SemanticReading[]) {
   return h(
-    'section',
-    { 'data-p1-semantic': 'true' },
-    h('h5', null, p1(t, 'semantic.title')),
-    formalCount === 0
-      ? h(
-          'p',
-          { className: 'flb-arch-notice', 'data-p1-semantic-no-formal': 'true' },
-          p1(t, 'semantic.noFormal'),
-        )
-      : null,
-    metricGrid(
-      counts.map((entry) =>
-        grid(entry.key, p1(t, 'semantic.' + entry.key), numberText(entry.count), {
-          'data-p1-semantic-count': entry.key,
-        }),
-      ),
-    ),
-    candidateList(t, semantic.candidates ?? []),
-    reader &&
-      view.head !== null &&
-      ((semantic.candidates?.length ?? 0) > 0 || (formalCount ?? 0) > 0)
-      ? h(SemanticReview, {
-          reader,
-          commit: view.head,
-          zh: t('reliability.architecture.catalogLanguage') === 'zh',
-        })
-      : null,
-    cohesionPanel(t('reliability.architecture.catalogLanguage') === 'zh', semantic.capabilities),
+    'div',
+    null,
     h('h6', null, p1(t, 'semantic.formalReadings')),
     readings.length === 0
       ? h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty'))
@@ -1171,6 +1144,46 @@ function semanticSection(t: Translator, view: P1View, reader?: Reader) {
             ],
           })),
         ),
+  )
+}
+
+function semanticSection(t: Translator, view: P1View, reader?: Reader) {
+  const semantic = view.semantic
+  if (semantic === null)
+    return h(
+      'section',
+      { 'data-p1-semantic': 'true' },
+      h('h5', null, p1(t, 'semantic.title')),
+      h('p', { className: 'flb-rel-empty' }, p1(t, 'semantic.empty')),
+    )
+  const zh = t('reliability.architecture.catalogLanguage') === 'zh'
+  const counts = semanticEntries(semantic.counts, SEMANTIC_COUNT_KEYS)
+  const formalCount = counts.find((entry) => entry.key === 'formal')?.count ?? null
+  const readings = semanticReadings(semantic.formalSummary)
+  const gaps = semanticEntries(semantic.gaps, SEMANTIC_GAP_KEYS)
+  return h(
+    'section',
+    { 'data-p1-semantic': 'true' },
+    h('h5', null, p1(t, 'semantic.title')),
+    formalCount === 0
+      ? h(
+          'p',
+          { className: 'flb-arch-notice', 'data-p1-semantic-no-formal': 'true' },
+          p1(t, 'semantic.noFormal'),
+        )
+      : null,
+    metricGrid(
+      counts.map((entry) =>
+        grid(entry.key, p1(t, 'semantic.' + entry.key), numberText(entry.count), {
+          'data-p1-semantic-count': entry.key,
+        }),
+      ),
+    ),
+    candidateList(t, semantic.candidates ?? []),
+    semanticReviewControl(view, reader, formalCount, zh),
+    cohesionPanel(zh, semantic.capabilities),
+    ruleTestPanel(zh, semantic.testCoverage),
+    formalReadings(t, readings),
     h('h6', null, p1(t, 'semantic.gaps')),
     metricGrid(
       gaps.map((gap) =>

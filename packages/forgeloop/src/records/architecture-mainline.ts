@@ -135,9 +135,14 @@ export function libraryStamp(db: DatabaseSync, project: string) {
       'SELECT entry_id,version,body_sha256,confirmed_by,confirmed_at,replaced_at FROM architecture_confirmation_history ORDER BY entry_id,version,confirmed_at',
     )
     .all()
-  const all = hash([entries, versions, reviews, past])
+  const cases = db
+    .prepare(
+      "SELECT commit_sha,source_sha256,observed_at FROM architecture_metric_evidence WHERE project=? AND metric_key='rule-test-execution' ORDER BY commit_sha",
+    )
+    .all(project)
+  const all = hash([entries, versions, reviews, past, cases])
   const missing = entries.filter((r) => r['missing'] === 1).map((r) => r['id'])
-  function at(cutoff: string) {
+  function at(cutoff: string, commit?: string) {
     const ms = Date.parse(cutoff)
     const visible = versions.filter((r) => Date.parse(String(r['created_at'])) <= ms)
     const confirmed = entries.filter((r) => Date.parse(String(r['confirmed_at'])) <= ms)
@@ -153,7 +158,15 @@ export function libraryStamp(db: DatabaseSync, project: string) {
       (r) =>
         Date.parse(String(r['confirmed_at'])) <= ms && ms < Date.parse(String(r['replaced_at'])),
     )
-    return hash([visible, confirmed, reviewed, missing, index, prior])
+    return hash([
+      visible,
+      confirmed,
+      reviewed,
+      missing,
+      index,
+      prior,
+      cases.filter((row) => row['commit_sha'] === commit),
+    ])
   }
   return { all, at }
 }

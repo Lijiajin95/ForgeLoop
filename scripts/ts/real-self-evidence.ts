@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { isRecord } from './support/runtime.ts'
+import { httpSubmissionKind } from './real-self-submit.ts'
 import {
   copyFileSync,
   existsSync,
@@ -171,8 +172,10 @@ function verificationFailure(reason: string): string {
 }
 
 function stageFailure(reason: string): string | undefined {
+  const http = /需求提交失败：([a-z_]+)（HTTP ([45][0-9]{2})）$/u.exec(reason)
+  if (http && http[1] === httpSubmissionKind(Number(http[2]))) return http[0]
   const submission =
-    /需求提交失败：(authentication|rate_limit|upstream|network|timeout|process|tool_unobserved|id_missing)$/u.exec(
+    /需求提交失败：(authentication|invalid_request|payload_too_large|rate_limit|upstream|network|timeout|process|tool_unobserved|id_missing)$/u.exec(
       reason,
     )
   if (submission?.[1] !== undefined) return `需求提交失败：${submission[1]}`
