@@ -98,7 +98,7 @@ function withIssueOverrides(overrides: Record<string, unknown>): RequirementIssu
 
 describe('analysis vocabulary', () => {
   it('keeps prompt/retry/document/tool allowlist literals stable', () => {
-    expect(ANALYSIS_PROMPT_VERSION).toBe('analysis-v14')
+    expect(ANALYSIS_PROMPT_VERSION).toBe('analysis-v15')
     expect(MAX_AUTO_ANALYSIS_RETRIES).toBe(20)
     expect(BUSINESS_CONTEXT_DOC).toBe('docs/product/business-context.md')
     expect(PRODUCT_TOOL_ALLOWLIST).toEqual([
