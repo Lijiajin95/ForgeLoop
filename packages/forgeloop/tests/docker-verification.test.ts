@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { mkdirSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { indexContainerRuns } from '../../../scripts/ts/metrics-archive-import.ts'
+import { mkdirSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -11,8 +13,10 @@ import {
 } from '../../../scripts/ts/verification-container.ts'
 import {
   baseImageReadinessIssue,
+  verificationScenarioBuildArgs,
   proxyAddress,
   verificationRunName,
+  verificationRunIdentity,
   pinnedUpstreams,
   preflightGateNeeded,
   explicitDockerSocket,
@@ -103,7 +107,104 @@ it('gates every model scenario behind the network preflight', () => {
   expect(preflightGateNeeded('e2e')).toBe(false)
 })
 
+it('selects source preparation only for self delivery and keeps all offline checks on the candidate image', () => {
+  expect(verificationScenarioBuildArgs('real-self-e2e')).toEqual(['--build-arg', 'SELF_SOURCE=1'])
+  for (const name of Object.keys(VERIFICATION_TARGETS)) {
+    if (isVerificationTarget(name) && name !== 'real-self-e2e')
+      expect(verificationScenarioBuildArgs(name)).toEqual([])
+  }
+  const file = readFileSync(
+    new URL('../../../scripts/docker/verification/Dockerfile', import.meta.url),
+    'utf8',
+  )
+  expect(file).toContain('ARG SELF_SOURCE=0')
+  const stages = file.split('if [ "$SELF_SOURCE" = 1 ]; then exit 0; fi')
+  expect(stages).toHaveLength(2)
+  expect(stages[0]).toContain('git add -A')
+  expect(stages[0]).not.toMatch(/git commit|run candidate|dsh --profile/)
+  expect(stages[1]).toContain('run candidate')
+  expect(stages[1]).toContain('dsh --profile')
+})
+
 describe('verification evidence', () => {
+  it('retains the default identity and existing non-self prefixes while rejecting unsafe names', () => {
+    const standard = verificationRunIdentity('real-self-e2e', undefined)
+    expect(standard.run).toBe(standard.container)
+    expect(standard.run).toMatch(/^forgeloop-verify-/u)
+    const preflight = verificationRunIdentity('model-preflight', 'fl-lead')
+    expect(preflight.run).toBe(preflight.container)
+    expect(preflight.run).toMatch(/^fl-lead-/u)
+    expect(() => verificationRunIdentity('real-self-e2e', '../unsafe')).toThrow(
+      'FORGELOOP_VERIFICATION_RUN_PREFIX',
+    )
+  })
+
+  it.each([0, 1])(
+    'indexes self verification exit %i with a custom Docker prefix exactly once',
+    (exitCode) => {
+      const root = mkdtempSync(join(tmpdir(), 'fl-self-ledger-'))
+      try {
+        const { run, container } = verificationRunIdentity('real-self-e2e', 'fl-dogfood-c8a75f93')
+        expect(run).toMatch(/^forgeloop-verify-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u)
+        expect(container).toBe('fl-dogfood-c8a75f93-' + run.slice(-36))
+        const report = join(root, 'docker-verification', run)
+        const calls: string[][] = []
+        const sourceSha256 = 'a'.repeat(64)
+        recordVerificationEvidence({
+          report,
+          run,
+          container,
+          exitCode,
+          target: 'real-self-e2e',
+          network: container,
+          usesModel: true,
+          proxy: container + '-model',
+          launched: true,
+          identity: { sourceSha256, image: 'image', baseImage: 'base', candidateSha256: '' },
+          docker: {
+            sync(args) {
+              calls.push([...args])
+              return args[0] === 'logs' ? 'log for ' + args[1] : ''
+            },
+          },
+        })
+        expect(calls).toContainEqual(['cp', container + ':/opt/forgeloop/reports/.', report])
+        expect(readFileSync(join(report, 'container.log'), 'utf8')).toBe('log for ' + container)
+        expect(readFileSync(join(report, 'model-proxy.log'), 'utf8')).toBe(
+          'log for ' + container + '-model',
+        )
+        const evidence = readFileSync(join(report, 'container.json'), 'utf8')
+        expect(JSON.parse(evidence)).toMatchObject({ run, container, network: container, exitCode })
+        const ledger = join(root, 'test-metrics/ledger/container-runs.json')
+        const before = readFileSync(ledger, 'utf8')
+        expect(JSON.parse(before)).toMatchObject({
+          runs: [
+            {
+              run,
+              sourceSha256,
+              exitCode,
+              evidenceSha256: createHash('sha256').update(evidence).digest('hex'),
+            },
+          ],
+        })
+        const customPath = join(root, 'docker-verification', container)
+        mkdirSync(customPath)
+        writeFileSync(
+          join(customPath, 'container.json'),
+          JSON.stringify({ run: container, target: 'real-self-e2e', exitCode: 1 }),
+        )
+        indexContainerRuns(root)
+        expect(readFileSync(ledger, 'utf8')).toBe(before)
+        expect(() => indexContainerRuns(root, container)).toThrow('无效运行标识')
+        writeFileSync(join(report, 'container.json'), evidence + '\n')
+        expect(() => indexContainerRuns(root, run)).toThrow('运行证据已变更')
+        expect(readFileSync(ledger, 'utf8')).toBe(before)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
+
   it('keeps the run container log next to the copied report', () => {
     const report = mkdtempSync(join(tmpdir(), 'forgeloop-report-'))
     const calls: string[][] = []
