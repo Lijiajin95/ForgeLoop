@@ -51,7 +51,6 @@ import type { IssueStore } from '../records/issues.js'
 import type { RequirementDevSessionRecord, VerificationAttemptRecord } from '../records/rows.js'
 import type { AgentSession } from './agent-runner.js'
 import type { ExecutionDev } from './execution-dev.js'
-import type { VerificationPipeline } from './verification-pipeline.js'
 import type {
   LegacyVerification,
   LegacyVerificationSession,
@@ -147,7 +146,6 @@ export interface AdvancePipelineDeps {
     task: PlannedTask,
     outcome: { state: TaskRunState; reason: string },
   ) => void
-  verificationPipeline: VerificationPipeline
   legacyVerification: LegacyVerification
   devSessions: DevSessionRegistry
   orchestrator: SessionOrchestrator
@@ -186,28 +184,38 @@ function sameVerificationFailure(
   return classifyFailure(text) !== 'transient'
 }
 
-interface BlockedVerificationContext {
+interface DevelopmentWork {
   readonly reqId: string
   readonly requirement: Requirement
-  readonly plan: TaskPlan
-  readonly workspace: string
+  readonly session: AgentSession
+  readonly signal: AbortSignal
+}
+
+interface DevelopmentSession extends DevelopmentWork {
+  readonly analysis: RequirementAnalysis
+  readonly authorizationSource: string
+  readonly requestId: string
   readonly workspaceInfo: {
     readonly workspace: string
     readonly baselineCommit: string
     readonly snapshotCommit: string
     readonly fresh: boolean
   }
-  readonly session: AgentSession
-  readonly signal: AbortSignal
+}
+
+interface PlannedWork extends DevelopmentWork {
+  readonly plan: TaskPlan
+  readonly workspace: string
+}
+
+type VerificationOutcome = Awaited<ReturnType<LegacyVerification['verifyCandidate']>>
+type AdvanceOutcome = { state: 'done' | 'failed'; detail: string }
+
+interface BlockedVerificationContext extends PlannedWork {
+  readonly workspaceInfo: DevelopmentSession['workspaceInfo']
   readonly candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>>
   readonly round: number
-  readonly verification: {
-    readonly detail: string
-    readonly blocking: string[]
-    readonly verification: VerificationRecord | null
-    readonly failureKind?: string
-    readonly repairRecommended?: boolean
-  }
+  readonly verification: VerificationOutcome
 }
 
 export class AdvancePipeline {
@@ -411,14 +419,7 @@ export class AdvancePipeline {
     })
   }
 
-  private async verifyCandidate(input: LegacyVerifyInput): Promise<{
-    state: 'pass' | 'block'
-    detail: string
-    blocking: string[]
-    verification: VerificationRecord | null
-    failureKind?: string
-    repairRecommended?: boolean
-  }> {
+  private async verifyCandidate(input: LegacyVerifyInput): Promise<VerificationOutcome> {
     try {
       return await this.verifyLegacy(input)
     } catch (error) {
@@ -933,14 +934,9 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     return { ok: true, requirement, analysis, admission }
   }
 
-  private async ensureContinuousPlan(input: {
-    reqId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
-    session: AgentSession
-    authorizationSource: string
-    signal: AbortSignal
-  }): Promise<
+  private async ensureContinuousPlan(
+    input: DevelopmentSession,
+  ): Promise<
     { ok: true; plan: TaskPlan } | { ok: false; outcome: { state: 'failed'; detail: string } }
   > {
     const { reqId, requirement, analysis, session, authorizationSource, signal } = input
@@ -971,16 +967,9 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     }
   }
 
-  private async developContinuousTasks(input: {
-    reqId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
-    plan: TaskPlan
-    workspace: string
-    session: AgentSession
-    authorizationSource: string
-    signal: AbortSignal
-  }): Promise<
+  private async developContinuousTasks(
+    input: PlannedWork & Pick<DevelopmentSession, 'analysis' | 'authorizationSource'>,
+  ): Promise<
     | { ok: true; reports: Array<{ taskId: string; report: SelfVerificationReport | null }> }
     | { ok: false; detail: string; clarification?: { question: string; context: string } }
   > {
@@ -1017,14 +1006,9 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     return { ok: true, reports }
   }
 
-  private async repairOpenIssue(input: {
-    reqId: string
-    requirement: Requirement
-    plan: TaskPlan
-    workspace: string
-    session: AgentSession
-    signal: AbortSignal
-  }): Promise<{ ok: true } | { ok: false; detail: string }> {
+  private async repairOpenIssue(
+    input: PlannedWork,
+  ): Promise<{ ok: true } | { ok: false; detail: string }> {
     const { reqId, requirement, plan, workspace, session, signal } = input
     const openIssue = this.deps.issues.latestOpen(reqId)
     if (!openIssue) return { ok: true }
@@ -1268,7 +1252,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>>
     requirementTitle: string
     workspace: string
-  }): Promise<{ state: 'done' | 'failed'; detail: string }> {
+  }): Promise<AdvanceOutcome> {
     const commit = await this.commitCandidate({
       reqId: input.reqId,
       plan: input.plan,
@@ -1302,19 +1286,13 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     }
   }
 
-  private async verifyContinuousCandidate(input: {
-    reqId: string
-    requestId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
-    plan: TaskPlan
-    candidate: Awaited<ReturnType<AdvancePipeline['finalizeCandidate']>>
-    workspace: string
-    workspaceInfo: BlockedVerificationContext['workspaceInfo']
-    session: AgentSession
-    verification: LegacyVerificationSession
-    signal: AbortSignal
-  }): Promise<{ state: 'done' | 'failed'; detail: string }> {
+  private async verifyContinuousCandidate(
+    input: PlannedWork &
+      Omit<DevelopmentSession, 'authorizationSource'> & {
+        readonly candidate: BlockedVerificationContext['candidate']
+        readonly verification: LegacyVerificationSession
+      },
+  ): Promise<AdvanceOutcome> {
     const { reqId, requirement, analysis, plan, workspace, workspaceInfo, session, signal } = input
     let candidate = input.candidate
     for (let round = 1; ; round += 1) {
@@ -1372,18 +1350,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
           workspace,
         })
       }
-      const handled = await this.handleBlockedOutcome({
-        reqId,
-        requirement,
-        plan,
-        workspace,
-        workspaceInfo,
-        session,
-        signal,
-        candidate,
-        round,
-        verification,
-      })
+      const handled = await this.handleBlockedOutcome({ ...input, candidate, round, verification })
       if (handled !== null) {
         if (handled.stop) return handled.result
         candidate = handled.candidate
@@ -1463,15 +1430,9 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       )
   }
 
-  private async finishDevSession(input: {
-    reqId: string
-    requirementVersion: number
-    sessionId: string
-    session: AgentSession
-    requirement: Requirement
-    plan: TaskPlan | null
-    outcome: string
-  }): Promise<void> {
+  private async finishDevSession(
+    input: Parameters<DevSessionRegistry['finish']>[0],
+  ): Promise<void> {
     try {
       await this.deps.devSessions.finish(input)
     } catch {
@@ -1484,43 +1445,28 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     }
   }
 
-  private async developInDevSession(input: {
-    reqId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
-    authorizationSource: string
-    requestId: string
-    workspaceInfo: {
-      workspace: string
-      baselineCommit: string
-      snapshotCommit: string
-      fresh: boolean
-    }
-    session: AgentSession
-    planRef: { plan: TaskPlan | null }
-    signal: AbortSignal
-  }): Promise<{ state: 'done' | 'failed'; detail: string }> {
+  private async developInDevSession(
+    input: DevelopmentSession & { planRef: { plan: TaskPlan | null } },
+  ): Promise<AdvanceOutcome> {
     const { reqId, requirement, analysis, signal } = input
     const planned = await this.ensureContinuousPlan(input)
     if (!planned.ok) return planned.outcome
     const plan = planned.plan
     input.planRef.plan = plan
     this.deps.repo.ensureBudget(reqId, planLimitSeconds(plan.tasks))
-    if (this.canDeferVerification(reqId, analysis, plan)) {
-      return this.developUnderVerification({ ...input, plan, verification: null })
-    }
+    const plannedSession = { ...input, plan }
+    if (this.canDeferVerification(reqId, analysis, plan))
+      return this.developUnderVerification({ ...plannedSession, verification: null })
     return this.withVerificationSession(
       { reqId, requirement, analysis, plan, signal },
-      (verification) => this.developUnderVerification({ ...input, plan, verification }),
+      (verification) => this.developUnderVerification({ ...plannedSession, verification }),
     )
   }
 
   private async withVerificationSession(
     input: Parameters<LegacyVerification['openVerification']>[0],
-    run: (
-      verification: LegacyVerificationSession,
-    ) => Promise<{ state: 'done' | 'failed'; detail: string }>,
-  ): Promise<{ state: 'done' | 'failed'; detail: string }> {
+    run: (verification: LegacyVerificationSession) => Promise<AdvanceOutcome>,
+  ): Promise<AdvanceOutcome> {
     const { reqId, signal, plan } = input
     const blocked = () =>
       signal.aborted ? '验证已取消' : this.inactiveReason(reqId, plan.requirementVersion)
@@ -1739,22 +1685,15 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     }
   }
 
-  private async developUnderVerification(input: {
-    reqId: string
-    requestId: string
-    requirement: Requirement
-    analysis: RequirementAnalysis
-    plan: TaskPlan
-    authorizationSource: string
-    workspaceInfo: BlockedVerificationContext['workspaceInfo']
-    session: AgentSession
-    verification: LegacyVerificationSession | null
-    signal: AbortSignal
-  }): Promise<{ state: 'done' | 'failed'; detail: string }> {
-    const { reqId, requirement, analysis, plan, workspaceInfo, session, authorizationSource } =
-      input
-    const { signal } = input
-    const workspace = workspaceInfo.workspace
+  private async developUnderVerification(
+    input: DevelopmentSession & {
+      readonly plan: TaskPlan
+      readonly verification: LegacyVerificationSession | null
+    },
+  ): Promise<AdvanceOutcome> {
+    const { reqId, requirement, analysis, plan, workspaceInfo, signal } = input
+    const { workspace } = workspaceInfo
+    const work = { ...input, workspace }
     this.deps.repo.setStatus(reqId, DEVELOPING, '研发 Agent 在同一会话与工作区实现并自验')
     await captureExecutionBaseline({
       repo: this.deps.repo,
@@ -1774,16 +1713,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       fresh: workspaceInfo.fresh,
     })
     if (restoreBlocked) return restoreBlocked
-    const developed = await this.developContinuousTasks({
-      reqId,
-      requirement,
-      analysis,
-      plan,
-      workspace,
-      session,
-      authorizationSource,
-      signal,
-    })
+    const developed = await this.developContinuousTasks(work)
     if (!developed.ok) {
       if (developed.clarification) {
         return this.requestDevClarification({
@@ -1794,14 +1724,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       }
       return { state: 'failed', detail: developed.detail }
     }
-    const repairedIssue = await this.repairOpenIssue({
-      reqId,
-      requirement,
-      plan,
-      workspace,
-      session,
-      signal,
-    })
+    const repairedIssue = await this.repairOpenIssue(work)
     if (!repairedIssue.ok) return { state: 'failed', detail: repairedIssue.detail }
     const initial = await this.finalizeCandidate({
       reqId,
@@ -1845,7 +1768,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
       }
     }
     const verify = (verification: LegacyVerificationSession) =>
-      this.verifyContinuousCandidate({ ...input, candidate, workspace, verification })
+      this.verifyContinuousCandidate({ ...work, candidate, verification })
     if (input.verification) return verify(input.verification)
     const blocked = this.verificationEntryBlock({ reqId, plan, requirement, candidate })
     if (blocked) return blocked
@@ -1859,7 +1782,7 @@ ${input.blocking.map((item) => `- ${item}`).join('\n') || '- 测试 Agent 未给
     reqId: string,
     signal: AbortSignal,
     requestId = '',
-  ): Promise<{ state: 'done' | 'failed'; detail: string }> {
+  ): Promise<AdvanceOutcome> {
     const inputs = this.continuousInputs(reqId)
     if (!inputs.ok) return inputs.outcome
     const { requirement, analysis, admission } = inputs
