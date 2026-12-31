@@ -1064,7 +1064,31 @@ function writeHistoricalDetails(
   }
 }
 
+function stageRiskWindow(store: ArchitectureP1Store, input: PersistInput) {
+  if (input.cache.policyRef === undefined) return
+  store.db.exec(
+    'CREATE TABLE IF NOT EXISTS risk_refresh (project TEXT,commit_sha TEXT,head TEXT,active INTEGER,new_count INTEGER,rows INTEGER,summary TEXT,PRIMARY KEY(project,commit_sha))',
+  )
+  const insert = store.db.prepare('INSERT OR REPLACE INTO risk_refresh VALUES (?,?,?,?,?,?,?)')
+  for (const point of input.series) {
+    if (input.selected?.has(point.commit) === true) continue
+    const risk = input.riskHistory.get(point.commit)
+    if (!risk) throw new Error('复用提交缺少风险历史 ' + point.commit)
+    store.replaceRisks(input.project, point.commit, risk)
+    insert.run(
+      input.project,
+      point.commit,
+      input.prepared.ref,
+      point.riskActive,
+      point.riskNew,
+      risk.findings.length + risk.resolved.length + risk.unobserved.length,
+      JSON.stringify(riskSummaryOf(risk)),
+    )
+  }
+}
+
 function writeWindowRows(store: ArchitectureP1Store, input: PersistInput): void {
+  stageRiskWindow(store, input)
   const { prepared } = input
   for (const info of prepared.window) {
     if (input.selected && !input.selected.has(info.sha)) continue
