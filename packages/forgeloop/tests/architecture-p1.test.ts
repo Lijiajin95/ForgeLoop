@@ -90,6 +90,8 @@ describe('architecture P1 store', () => {
     insert.run('p', COMMIT_A, 'broken', 'v1', 'partial', '{"deflateV1":false}')
     const values = store.propagationWindows('p', COMMIT_A, ['short', 'missing', 'long', 'short'])
     expect(values.size).toBe(2)
+    expect(store.weightedPropagation('p', COMMIT_A, 'missing')).toBeNull()
+    expect(store.weightedPropagation('p', COMMIT_B, 'short')).toEqual({ total: 23 })
     expect(values.get('short')).toEqual({ total: 0 })
     expect(values.get('long')).toEqual({ total: 17 })
     expect(store.propagationWindows('p', COMMIT_A, []).size).toBe(0)
