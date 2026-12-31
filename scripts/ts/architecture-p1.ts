@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { recordedRuleTests } from './support/architecture-rule-cases.ts'
 import { riskSignals, type FileSignals } from './support/architecture-risk-signals.ts'
 import { riskEvidence } from './support/architecture-risk-evidence.ts'
 import {
@@ -511,6 +512,7 @@ function changeHistory(history: readonly EvolutionCommit[], index: number): Chan
 }
 
 function semanticMappingOf(input: {
+  readonly commit: string
   readonly cutoff: string
   readonly project: string
   readonly history: readonly EvolutionCommit[]
@@ -529,10 +531,6 @@ function semanticMappingOf(input: {
       kind: 'import' as const,
     })),
   )
-  const testFiles = input.history
-    .flatMap((commit) => commit.files.map((file) => file.path))
-    .filter((path) => /(^|\/)(tests?|__tests__)\//.test(path) || /\.test\.ts$/.test(path))
-  const tests = [...new Set(testFiles)].sort().map((testPath) => ({ testPath }))
   const productionFiles = input.files.map((file) => file.path)
   const libraryQuery = {
     recordsRoot: input.libraryRoot,
@@ -541,8 +539,15 @@ function semanticMappingOf(input: {
     commits,
     productionFiles,
   }
+  const evidence = semanticLibraryInput(libraryQuery)
+  const tests = recordedRuleTests(
+    input.libraryRoot,
+    input.project,
+    input.commit,
+    'mappings' in evidence ? evidence.mappings : [],
+  )
   return analyzeSemanticMapping({
-    ...semanticLibraryInput(libraryQuery),
+    ...evidence,
     commits,
     sourceReferences,
     tests,
@@ -718,6 +723,7 @@ function buildSeries(input: {
     if (info === undefined) continue
     const facts = factsFor(input.root, info, input.cache, input.log)
     const analysis = semanticMappingOf({
+      commit: info.sha,
       project: input.project,
       libraryRoot: input.libraryRoot,
       cutoff: info.committedAt,

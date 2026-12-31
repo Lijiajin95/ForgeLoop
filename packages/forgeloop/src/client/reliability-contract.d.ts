@@ -249,6 +249,7 @@ declare namespace ReliabilityContract {
     readonly candidates?: readonly unknown[]
     readonly counts: unknown
     readonly capabilities?: readonly unknown[]
+    readonly testCoverage?: readonly unknown[]
     readonly formalSummary: unknown
     readonly exploratorySummary: unknown
     readonly gaps: {
