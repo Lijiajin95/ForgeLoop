@@ -359,6 +359,20 @@ describe('isolated self-upgrade dispatch', () => {
     expect(entry).toMatch(/submitOutcome\([\s\S]+?!SUCCESSOR,?\s*\)/)
   })
 
+  it('uploads only public receipts unless raw diagnostic evidence is explicitly requested', () => {
+    const paths = self.split('          path: ')[1]?.split('          if-no-files-found:')[0]
+    expect(paths?.trim().split(/\n\s*/)).toEqual([
+      '|',
+      'reports/docker-verification/*/model-preflight.json',
+      'reports/docker-verification/*/model-availability.json',
+      'reports/docker-verification/*/real-self-e2e.json',
+      'reports/docker-verification/*/real-self-stages.jsonl',
+      'reports/docker-verification/*/scenario.json',
+      'reports/docker-verification/*/container.json',
+      "${{ inputs.evidence && 'reports/docker-verification/' || '' }}",
+    ])
+  })
+
   const allowed = {
     SELF: 'true',
     HOST: 'false',
