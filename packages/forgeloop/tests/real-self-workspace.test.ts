@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   lstatSync,
   realpathSync,
   mkdirSync,
@@ -14,6 +15,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import {
+  createSelfProject,
   currentVerification,
   linkDependencies,
   prepareSelfWorkspace,
@@ -55,6 +57,85 @@ beforeEach(() => {
   }
 })
 afterEach(() => rmSync(site, { recursive: true, force: true }))
+
+function stagedSource() {
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: source, encoding: 'utf8', stdio: 'pipe' }).trim()
+  git('init', '-q')
+  git('config', 'user.email', 'fixture@example.invalid')
+  git('config', 'user.name', 'Self verification fixture')
+  mkdirSync(join(source, '.githooks'))
+  const hook = join(source, '.githooks/pre-commit')
+  writeFileSync(hook, '#!/bin/sh\necho commit-check-light >&2\nexit 1\n')
+  chmodSync(hook, 0o755)
+  writeFileSync(join(source, '.gitignore'), 'node_modules/\nreports/\n')
+  writeFileSync(
+    join(source, '.forgeloop.json'),
+    JSON.stringify({ activeRoots: ['scripts/ts/', 'packages/', 'justfile'] }),
+  )
+  writeFileSync(join(source, 'package.json'), '{}')
+  git('add', '-A')
+  git('update-index', '--chmod=+x', '.githooks/pre-commit')
+  return git
+}
+
+it('creates one clean fixture snapshot and enforces the real hook on subsequent delivery commits', () => {
+  const git = stagedSource()
+  const destination = join(site, 'delivery')
+  const records = join(site, 'self-records')
+  mkdirSync(join(source, 'reports'))
+  writeFileSync(join(source, 'reports', 'model-availability.json'), 'untracked')
+  const commit = createSelfProject(source, destination, records, {
+    check: 'self-check',
+    pack: 'self-pack',
+  })
+  expect(git('rev-list', '--count', 'HEAD')).toBe('1')
+  expect(git('rev-parse', 'HEAD')).toBe(commit)
+  expect(git('show', 'HEAD:scripts/m1-check.mjs')).toBe('self-check')
+  expect(git('show', 'HEAD:scripts/m1-package.mjs')).toBe('self-pack')
+  expect(JSON.parse(git('show', 'HEAD:.forgeloop.json'))).toEqual({ activeRoots: ['packages/'] })
+  expect(git('ls-files', 'reports', 'node_modules')).toBe('')
+  expect(readFileSync(join(records, 'documents/m1-self-requirement.md'), 'utf8')).toContain(
+    'FL-001',
+  )
+  expect(git('-C', destination, 'status', '--porcelain')).toBe('')
+  expect(git('-C', destination, 'rev-parse', 'HEAD')).toBe(commit)
+  writeFileSync(join(destination, 'feature.ts'), 'new behavior')
+  git('-C', destination, 'add', 'feature.ts')
+  expect(() => git('-C', destination, 'commit', '-qm', 'fixture change')).toThrow(
+    /commit-check-light/,
+  )
+  expect(git('-C', destination, 'rev-parse', 'HEAD')).toBe(commit)
+})
+
+it('refuses an existing history or a modified staged source without rewriting its configuration', () => {
+  const git = stagedSource()
+  const prepare = () =>
+    createSelfProject(source, join(site, 'delivery'), join(site, 'records-out'), {
+      check: 'check',
+      pack: 'pack',
+    })
+  const config = readFileSync(join(source, '.forgeloop.json'), 'utf8')
+  writeFileSync(join(source, 'package.json'), 'changed')
+  expect(prepare).toThrow(/快照/)
+  git('restore', 'package.json')
+  git('commit', '-qm', 'existing')
+  expect(prepare).toThrow(/快照/)
+  expect(readFileSync(join(source, '.forgeloop.json'), 'utf8')).toBe(config)
+  expect(git('rev-list', '--count', 'HEAD')).toBe('1')
+})
+
+it('rejects an unavailable commit hook before starting the self project', () => {
+  const git = stagedSource()
+  git('rm', '-q', '.githooks/pre-commit', '-f')
+  expect(() =>
+    createSelfProject(source, join(site, 'delivery'), join(site, 'docs'), {
+      check: 'check',
+      pack: 'pack',
+    }),
+  ).toThrow(/pre-commit/)
+  expect(git('rev-list', '--all', '--count')).toBe('0')
+})
 it('gives pnpm real task state directories without staging host dependency links', () => {
   writeFileSync(join(project, '.gitignore'), 'node_modules/\n')
   linkDependencies(source, project)

@@ -99,6 +99,27 @@ it('failure report rejects unknown text and malformed identifiers', () => {
   })
 })
 
+it('retains only safe submission categories and HTTP status in the public report', () => {
+  const report = publicSelfReport({
+    failures: [
+      '执行失败：需求提交失败：payment_required（HTTP 402）',
+      '需求提交失败：payload_too_large（HTTP 413）',
+      '需求提交失败：process',
+      '需求提交失败：private（HTTP 403）',
+      '需求提交失败：invalid_request（HTTP 422） /private',
+      '需求提交失败：upstream（HTTP 999）',
+    ],
+  })
+  expect(report.failures).toEqual([
+    '需求提交失败：payment_required（HTTP 402）',
+    '需求提交失败：payload_too_large（HTTP 413）',
+    '需求提交失败：process',
+    '未分类失败',
+    '未分类失败',
+    '未分类失败',
+  ])
+})
+
 it('success report retains verified hashes without nested records or arbitrary values', () => {
   const commitSha = 'a'.repeat(40)
   expect(
