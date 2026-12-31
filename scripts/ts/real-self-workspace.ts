@@ -1,16 +1,71 @@
 import { linkDependencyLayout } from '../../packages/forgeloop/src/runtime/workspace-modules.ts'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isRecord } from './support/runtime.ts'
+import { configureProjectHooks } from './real-self-check.ts'
+import { writeSelfBaseline } from './real-self-evidence.ts'
+import { protectSelfChecks, requireSelfCommitHook } from './real-self-scope.ts'
+
+export function createSelfProject(
+  source: string,
+  project: string,
+  records: string,
+  scripts: { check: string; pack: string },
+): string {
+  const git = (...args: string[]) =>
+    execFileSync('git', args, {
+      cwd: source,
+      stdio: 'pipe',
+      encoding: 'utf8',
+      timeout: 60000,
+    }).trim()
+  if (
+    !lstatSync(join(source, '.git')).isDirectory() ||
+    realpathSync(git('rev-parse', '--show-toplevel')) !== realpathSync(source) ||
+    git('rev-list', '--count', '--all') !== '0' ||
+    git('diff', '--name-only') !== '' ||
+    git('ls-files', '--others', '--exclude-standard') !== ''
+  ) {
+    throw new Error('隔离快照必须是未提交、无额外变更的已暂存源码')
+  }
+  const config = join(source, '.forgeloop.json')
+  git('ls-files', '--error-unmatch', '.githooks/pre-commit', '.forgeloop.json', 'package.json')
+  if (
+    !lstatSync(config).isFile() ||
+    existsSync(join(source, 'scripts/m1-check.mjs')) ||
+    existsSync(join(source, 'scripts/m1-package.mjs'))
+  ) {
+    throw new Error('隔离快照配置或预置脚本异常')
+  }
+  const protectedConfig = protectSelfChecks(readFileSync(config, 'utf8'))
+  writeSelfBaseline(source, records, scripts)
+  writeFileSync(config, protectedConfig, 'utf8')
+  git('add', '--', '.forgeloop.json', 'scripts/m1-check.mjs', 'scripts/m1-package.mjs')
+  git('commit', '-qm', 'Verification snapshot')
+  const head = git('rev-parse', 'HEAD')
+  configureProjectHooks(source)
+  git('worktree', 'add', '-q', '--detach', project, head)
+  requireSelfCommitHook(project)
+  if (
+    git('-C', project, 'status', '--porcelain') !== '' ||
+    git('-C', project, 'rev-parse', 'HEAD') !== head
+  ) {
+    throw new Error('隔离工作树与初始快照不一致')
+  }
+  return head
+}
 
 export type Row = Record<string, unknown>
 export function prepareSelfWorkspace(source: string, project: string) {

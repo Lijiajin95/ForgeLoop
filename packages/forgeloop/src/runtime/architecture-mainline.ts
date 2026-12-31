@@ -93,7 +93,7 @@ export async function mainlineInputs(repo: Repository, config: MainlineConfig, h
         (parent.length !== 0 && !architectureCommitSha(parent))
       )
         throw new Error('主线提交信息不完整')
-      return { sha, parent: parent || null, at, key: hash(scope + library.at(at)) }
+      return { sha, parent: parent || null, at, key: hash(scope + library.at(at, sha)) }
     })
   if (
     points.at(-1)?.sha !== head ||

@@ -552,32 +552,23 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT * FROM requirement_task_plans WHERE req_id = ? AND plan_version = ?')
       .get(reqId, planVersion)
-    if (!row) return null
-    return planFromPayload(JSON.parse(text(row, 'plan')), {
-      requirementId: reqId,
-      taskPlanId: text(row, 'task_plan_id'),
-      planVersion,
-      createdAt: text(row, 'created_at'),
-    })
+    return row ? planFromRow(row) : null
   }
 
   taskPlans(reqId: string): TaskPlan[] {
-    const rows = this.db
+    return this.db
       .prepare('SELECT * FROM requirement_task_plans WHERE req_id = ? ORDER BY plan_version')
       .all(reqId)
-    return rows.map((row) =>
-      planFromPayload(JSON.parse(text(row, 'plan')), {
-        requirementId: reqId,
-        taskPlanId: text(row, 'task_plan_id'),
-        planVersion: num(row, 'plan_version'),
-        createdAt: text(row, 'created_at'),
-      }),
-    )
+      .map(planFromRow)
   }
 
   latestTaskPlan(reqId: string): TaskPlan | null {
-    const plans = this.taskPlans(reqId)
-    return plans.at(-1) ?? null
+    const row = this.db
+      .prepare(
+        'SELECT * FROM requirement_task_plans WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
+      )
+      .get(reqId)
+    return row ? planFromRow(row) : null
   }
 
   recordPlanApproval(approval: TaskPlanApproval): void {
@@ -601,14 +592,7 @@ export class Repository extends DevSessionStore {
     const row = this.db
       .prepare('SELECT * FROM requirement_plan_approvals WHERE req_id = ? AND plan_version = ?')
       .get(reqId, planVersion)
-    if (!row) return null
-    return {
-      requirementId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      approvedBy: text(row, 'approved_by'),
-      source: text(row, 'source'),
-      approvedAt: text(row, 'approved_at'),
-    }
+    return approvalFromRow(row)
   }
 
   latestPlanApproval(reqId: string): TaskPlanApproval | null {
@@ -617,14 +601,7 @@ export class Repository extends DevSessionStore {
         'SELECT * FROM requirement_plan_approvals WHERE req_id = ? ORDER BY plan_version DESC LIMIT 1',
       )
       .get(reqId)
-    if (!row) return null
-    return {
-      requirementId: text(row, 'req_id'),
-      planVersion: num(row, 'plan_version'),
-      approvedBy: text(row, 'approved_by'),
-      source: text(row, 'source'),
-      approvedAt: text(row, 'approved_at'),
-    }
+    return approvalFromRow(row)
   }
 
   recordAdmission(input: {
@@ -1947,6 +1924,26 @@ function planToPayload(plan: TaskPlan): unknown {
       authorization_source: task.authorizationSource,
       ...(task.covers === undefined ? {} : { covers: task.covers }),
     })),
+  }
+}
+
+function planFromRow(row: Row) {
+  return planFromPayload(JSON.parse(text(row, 'plan')), {
+    requirementId: text(row, 'req_id'),
+    taskPlanId: text(row, 'task_plan_id'),
+    planVersion: num(row, 'plan_version'),
+    createdAt: text(row, 'created_at'),
+  })
+}
+
+function approvalFromRow(row: Row | undefined): TaskPlanApproval | null {
+  if (!row) return null
+  return {
+    requirementId: text(row, 'req_id'),
+    planVersion: num(row, 'plan_version'),
+    approvedBy: text(row, 'approved_by'),
+    source: text(row, 'source'),
+    approvedAt: text(row, 'approved_at'),
   }
 }
 

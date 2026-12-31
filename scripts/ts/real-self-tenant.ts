@@ -138,6 +138,23 @@ async function registerWorkspace(probe: WebProbe, projectPath: string): Promise<
   return id
 }
 
+async function activateWorkspace(probe: WebProbe, workspaceId: string): Promise<void> {
+  const session = recordOf(await webRpc(probe, 'session/create', { request: { workspaceId } }))
+  const sessionId = session['sessionId']
+  if (typeof sessionId !== 'string' || sessionId === '') throw new Error('缺少隔离会话身份')
+  const response = await fetch(`${probe.base}/api/forgeloop/board`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: probe.headers,
+    body: JSON.stringify({ endpoint: 'board', limit: 1, sessionId }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const body = parseJsonRecord(await response.text(), '看板响应')
+  if (response.status !== 200 || body['ok'] !== true) throw new Error('无法读取隔离工作区看板')
+  const workspace = recordOf(recordOf(body['value'])['workspace'])
+  if (workspace['id'] !== workspaceId) throw new Error('看板工作区与注册身份不一致')
+}
+
 async function registerCoordinatorWorkspace(
   child: HostLiveness,
   paths: TenantHostPaths,
@@ -145,7 +162,9 @@ async function registerCoordinatorWorkspace(
   try {
     const tokenUrl = await waitForToken(child, paths.coordinatorLog)
     const probe = await webProbeOf(tokenUrl)
-    return await registerWorkspace(probe, paths.project)
+    const workspaceId = await registerWorkspace(probe, paths.project)
+    if (!existsSync(paths.dbPath)) await activateWorkspace(probe, workspaceId)
+    return workspaceId
   } catch (error) {
     throw new Error(
       `协调宿主没有可消费的租户：注册工作区 ${paths.project} 失败：${errorOf(error).message}`,

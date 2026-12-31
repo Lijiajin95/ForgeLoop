@@ -328,7 +328,7 @@ function inside(target: VerificationTarget): number {
       if (gateCode !== 0) return gateCode
     }
     const names = process.env['FORGELOOP_VERIFICATION_KEY_NAMES']
-    if (names !== undefined && names !== '')
+    if (target !== 'real-self-e2e' && names !== undefined && names !== '')
       process.env['FORGELOOP_VERIFICATION_CREDENTIALS'] = writeVerificationCredentials(
         mkdtempSync(join(tmpdir(), 'fl-keys-')),
         names.split(','),
@@ -397,10 +397,15 @@ function installAbortHandlers(): AbortSetup {
 }
 
 interface ImageBuildRequest {
+  readonly target: VerificationTarget
   readonly docker: Docker
   readonly context: string
   readonly imageId: string
   readonly signal: AbortSignal
+}
+
+export function verificationScenarioBuildArgs(target: VerificationTarget): string[] {
+  return target === 'real-self-e2e' ? ['--build-arg', 'SELF_SOURCE=1'] : []
 }
 
 async function buildVerificationImage(request: ImageBuildRequest): Promise<VerificationIdentity> {
@@ -425,6 +430,7 @@ async function buildVerificationImage(request: ImageBuildRequest): Promise<Verif
         join(context, DOCKERFILE),
         '--iidfile',
         imageId,
+        ...verificationScenarioBuildArgs(request.target),
         ...buildArgs,
         '--label',
         'forgeloop.verification.candidate=1',
@@ -482,6 +488,7 @@ interface VerificationEvidenceRequest {
   readonly report: string
   readonly target: VerificationTarget
   readonly run: string
+  readonly container?: string
   readonly network: string
   readonly identity: VerificationIdentity | null
   readonly exitCode: number
@@ -520,10 +527,11 @@ function readPreflight(report: string): Record<string, unknown> | undefined {
 export function recordVerificationEvidence(request: VerificationEvidenceRequest): void {
   const { report, target, run, network, identity, exitCode, launched, docker, usesModel, proxy } =
     request
+  const container = request.container ?? run
   mkdirSync(report, { recursive: true })
   if (launched && docker) {
-    docker.sync(['cp', `${run}:${REPORTS}/.`, report], {}, true)
-    const containerLog = docker.sync(['logs', run], {}, true)
+    docker.sync(['cp', `${container}:${REPORTS}/.`, report], {}, true)
+    const containerLog = docker.sync(['logs', container], {}, true)
     if (containerLog !== '') writeFileSync(join(report, 'container.log'), containerLog)
   }
   if (usesModel && docker) {
@@ -537,6 +545,7 @@ export function recordVerificationEvidence(request: VerificationEvidenceRequest)
       {
         target,
         run,
+        ...(container === run ? {} : { container }),
         network,
         identity,
         exitCode,
@@ -610,21 +619,33 @@ function assertVerificationDiskSpace(docker: Docker): void {
   }
 }
 
+const DEFAULT_VERIFICATION_PREFIX = 'forgeloop-verify'
+
 export function verificationRunName(prefix: string | undefined): string {
   const configured = prefix?.trim() ?? ''
-  const value = configured === '' ? 'forgeloop-verify' : configured
+  const value = configured === '' ? DEFAULT_VERIFICATION_PREFIX : configured
   if (!/^[a-z][a-z0-9-]{0,40}$/u.test(value)) {
     throw new Error('FORGELOOP_VERIFICATION_RUN_PREFIX 必须是合法容器名前缀')
   }
   return value
 }
 
+export function verificationRunIdentity(target: VerificationTarget, prefix: string | undefined) {
+  const id = randomUUID()
+  const container = `${verificationRunName(prefix)}-${id}`
+  const run = target === 'real-self-e2e' ? `${DEFAULT_VERIFICATION_PREFIX}-${id}` : container
+  return { run, container }
+}
+
 async function verify(target: VerificationTarget): Promise<number> {
   const settings = verificationSettings(target, process.env)
-  const run = `${verificationRunName(process.env['FORGELOOP_VERIFICATION_RUN_PREFIX'])}-${randomUUID()}`
-  const proxy = `${run}-model`
+  const { run, container } = verificationRunIdentity(
+    target,
+    process.env['FORGELOOP_VERIFICATION_RUN_PREFIX'],
+  )
+  const proxy = `${container}-model`
   const usesModel = settings.modelHosts.length > 0
-  const network = usesModel ? run : 'none'
+  const network = usesModel ? container : 'none'
   const pending = createPendingInput()
   const { control, stop } = installAbortHandlers()
   let docker: Docker | undefined
@@ -645,6 +666,7 @@ async function verify(target: VerificationTarget): Promise<number> {
     }
     assertVerificationDiskSpace(docker)
     const built = await buildVerificationImage({
+      target,
       docker,
       context: join(tmpdir(), run),
       imageId: join(pending, 'image-id'),
@@ -671,7 +693,7 @@ async function verify(target: VerificationTarget): Promise<number> {
       [
         'create',
         '--name',
-        run,
+        container,
         '--network',
         network,
         ...(proxyAddressForRun === '' ? [] : ['--add-host', `${proxy}:${proxyAddressForRun}`]),
@@ -689,10 +711,12 @@ async function verify(target: VerificationTarget): Promise<number> {
       env,
     )
     launched = true
-    if (docker.sync(['inspect', '--format', '{{.HostConfig.NetworkMode}}', run]) !== network) {
+    if (
+      docker.sync(['inspect', '--format', '{{.HostConfig.NetworkMode}}', container]) !== network
+    ) {
       throw new Error('验证容器网络与本轮隔离要求不一致')
     }
-    exitCode = await docker.attached(['start', '--attach', run], control.signal)
+    exitCode = await docker.attached(['start', '--attach', container], control.signal)
     return exitCode
   } finally {
     try {
@@ -700,6 +724,7 @@ async function verify(target: VerificationTarget): Promise<number> {
         report,
         target,
         run,
+        container,
         network,
         identity,
         exitCode,
@@ -712,7 +737,7 @@ async function verify(target: VerificationTarget): Promise<number> {
     } finally {
       releaseVerification({
         docker,
-        run,
+        run: container,
         proxy,
         network,
         usesModel,

@@ -8,11 +8,14 @@ RUN pnpm install --frozen-lockfile --offline
 COPY --chown=node:node . .
 RUN git init -q \
     && git add -A \
-    && git commit -qm 'Verification snapshot' \
     && test -f "$FORGELOOP_DSH_CLI" \
-    && pnpm --filter forgeloop-dsh run candidate \
     && mkdir -p reports
+
+ARG SELF_SOURCE=0
 RUN set -eu; \
+    if [ "$SELF_SOURCE" = 1 ]; then exit 0; fi; \
+    git commit -qm 'Verification snapshot'; \
+    pnpm --filter forgeloop-dsh run candidate; \
     export DSH_HOME=/tmp/verification-prefetch; \
     tarball=$(ls packages/forgeloop/dist/forgeloop-dsh-*.tgz); \
     dsh --profile verification-web --from-default-profile web --dump-config >/dev/null \

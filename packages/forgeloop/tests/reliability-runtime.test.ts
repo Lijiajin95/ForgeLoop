@@ -756,6 +756,35 @@ describe('reliability metric trust', () => {
     ])
   })
 
+  it('separates failed dispatches across current and previous periods and excludes older and future work', async () => {
+    for (const [id, day, source, state] of [
+      ['old', '2026-10-02', 'auto-retry', 'failed'],
+      ['prior', '2026-10-24', 'auto-advance', 'failed'],
+      ['retried', '2026-11-01', 'auto-retry', 'failed'],
+      ['finished', '2026-11-02', 'auto-advance', 'done'],
+      ['future', '2026-11-04', 'auto-retry', 'failed'],
+    ] as const) {
+      const now = day + 'T12:00:00.000Z'
+      ensureRequirement(id)
+      repository.recordRequest({
+        requestId: id,
+        reqId: id,
+        project: PROJECT,
+        planVersion: 1,
+        action: 'advance',
+        requestedBy: 'scheduler',
+        source,
+        now,
+      })
+      repository.resolveRequest(id, state, state, now)
+    }
+    const { dispatch } = await dashboard({ snapshot: snapshot() }).report('7d')
+    expect(dispatch).toContainEqual({ key: 'requests.total', current: 2, previous: 1 })
+    expect(dispatch).toContainEqual({ key: 'requests.failed', current: 1, previous: 1 })
+    expect(dispatch).toContainEqual({ key: 'requests.autoAdvance', current: 1, previous: 1 })
+    expect(dispatch).toContainEqual({ key: 'requests.autoRetry', current: 1, previous: 0 })
+  })
+
   it('counts resumed work in the corresponding dispatch period and excludes malformed failure dates', async () => {
     for (const resumedAt of [
       '2026-10-02T00:00:00.000Z',

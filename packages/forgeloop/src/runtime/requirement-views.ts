@@ -83,6 +83,17 @@ function remainingRoundsOf(
   return Math.max(0, grants * MAX_ROUNDS_PER_GRANT - used)
 }
 
+export function requirementFacts(repo: Repository, requirement: Requirement) {
+  const plans = repo.taskPlans(requirement.reqId)
+  const latestPlan = planForRevision(plans.at(-1), requirement.versions.length)
+  const artifacts = latestPlan ? repo.taskArtifacts(requirement.reqId, latestPlan.planVersion) : []
+  const runs = latestPlan ? repo.taskRuns(requirement.reqId, latestPlan.planVersion) : []
+  const active = repo
+    .requestsFor(requirement.reqId)
+    .filter(({ state }) => state === 'pending' || state === 'claimed')
+  return { plans, latestPlan, artifacts, runs, active }
+}
+
 export function buildRequirementView(
   repo: Repository,
   hooks: {
@@ -95,15 +106,13 @@ export function buildRequirementView(
     /** 剩余失败轮次；不限时返回非有限值，由视图显示为“MAX”。缺省按历史额度公式计算。 */
     remainingFailureRounds?: ((reqId: string) => number) | undefined
   },
+  facts = requirementFacts(repo, hooks.requirement),
 ): unknown {
   const { requirement } = hooks
   const requestView = hooks.requestView
   const latestAnalysis = repo.latestAnalysis(requirement.reqId)
-  const plans = repo.taskPlans(requirement.reqId)
-  const latestPlan = planForRevision(plans.at(-1), requirement.versions.length)
+  const { plans, latestPlan, artifacts, runs, active } = facts
   const approval = latestPlan ? repo.planApproval(requirement.reqId, latestPlan.planVersion) : null
-  const artifacts = latestPlan ? repo.taskArtifacts(requirement.reqId, latestPlan.planVersion) : []
-  const runs = latestPlan ? repo.taskRuns(requirement.reqId, latestPlan.planVersion) : []
   const recordedFailures = repo.failureRounds(requirement.reqId)
   const grants = repo.grantCount(requirement.reqId)
   return {
@@ -162,10 +171,7 @@ export function buildRequirementView(
       used: recordedFailures.length,
       remaining: remainingRoundsOf(requirement.reqId, grants, recordedFailures.length, hooks),
     },
-    pendingRequests: repo
-      .requestsFor(requirement.reqId)
-      .filter((request) => ['pending', 'claimed'].includes(request.state))
-      .map(requestView),
+    pendingRequests: active.map(requestView),
   }
 }
 
