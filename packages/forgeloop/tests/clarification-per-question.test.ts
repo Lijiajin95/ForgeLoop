@@ -363,6 +363,55 @@ describe('inline answers in the authenticated business conversation', () => {
   })
 })
 
+it('keeps each original library topic after a partial answer and a new analysis', async () => {
+  const questions = ['是否包含已取消订单？', '取消订单是否按取消时间筛选？']
+  const first = analysisOf({
+    clarifications: questions,
+    library_review: {
+      reviewed: [],
+      used: [],
+      gaps: questions.map((question, i) => ({
+        question,
+        topic: i === 0 ? 'orders.scope' : 'orders.time',
+        searched: [],
+        blocking: 'scope',
+        reason: '业务范围未确定',
+      })),
+    },
+  })
+  const { runtime, responses } = makeHarness([first])
+  try {
+    const reqId = submit(runtime)
+    const original = await runtime.analyzeRequirement(reqId)
+    expect(original.ok, original.message).toBe(true)
+    const decision = (n: number) => 'decision.' + reqId.toLowerCase() + '.q1-' + n
+    const next = (payload: string, ids: string[]) =>
+      JSON.stringify({
+        ...recordOf(JSON.parse(payload)),
+        library_review: { reviewed: ids.map((id) => ({ id, mode: 'read' })), used: ids, gaps: [] },
+      })
+    responses.push(next(PARTIAL, [decision(1)]), next(RESOLVE_SECOND, [decision(1), decision(2)]))
+    const reply = (n: number, answer: string) =>
+      runtime.answerClarifications({
+        reqId,
+        answer,
+        by: 'test',
+        source: 'dsh-session:' + SESSION + ':reply-' + n,
+        questionIds: ['Q1-' + n],
+      })
+    const partial = await reply(1, '包含已取消订单')
+    expect(partial.ok, partial.message).toBe(true)
+    expect(runtime.repo.openClarifications(reqId).map((q) => q.questionId)).toEqual(['Q1-2'])
+    const final = await reply(2, '按取消时间筛选')
+    expect(runtime.repo.libraryStore.byId(decision(2))?.topics).toEqual(['orders.time'])
+    expect(runtime.repo.libraryStore.byId(decision(1))?.topics).toEqual(['orders.scope'])
+    expect(final.ok, final.message).toBe(true)
+    expect(runtime.repo.openClarifications(reqId)).toEqual([])
+  } finally {
+    runtime.close()
+  }
+})
+
 describe('per-question clarification binding', () => {
   it('binds an answer to one question and keeps the other open', async () => {
     const harness = makeHarness([TWO_QUESTIONS, PARTIAL, RESOLVE_SECOND])

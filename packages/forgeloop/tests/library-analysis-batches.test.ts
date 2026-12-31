@@ -35,6 +35,67 @@ function entries(count: number): LibraryEntry[] {
 
 const EMPTY_TAXONOMY: LibraryTaxonomy = { nodes: [], assignments: [] }
 
+describe('英文分类、别名、主题和标题的检索边界', () => {
+  const group = entries(20).map((item, i) =>
+    entry(item.id, {
+      title:
+        i === 0 ? 'Commit policy' : i === 1 ? '发货与 Ship' : i === 4 ? 'Build report' : item.id,
+      topics: i === 2 ? ['release.note'] : ['other'],
+      always: i === 3,
+      status: i === 1 ? 'draft' : 'confirmed',
+    }),
+  )
+  const taxonomy: LibraryTaxonomy = {
+    nodes: [
+      { id: 'commit', name: '受控提交', scope: '', aliases: ['Ship'], parent: '' },
+      { id: 'terms', name: '其他类别', scope: '', aliases: [], parent: '' },
+    ],
+    assignments: group.map((item, i) => ({
+      entryId: item.id,
+      type: 'rule',
+      domain: i === 0 ? 'commit' : 'terms',
+      crossRefs: [],
+    })),
+  }
+  const pick = (query: string) =>
+    applicableLibraryEntries(group, taxonomy, query).map((item) => item.id)
+
+  it.each([
+    'recommitment',
+    'uncommitted',
+    'precommit policy',
+    'Build reportX',
+    'myBuild report',
+    'commit_log',
+    'pre-commit',
+    'foo_ship',
+    '_commit',
+    'xrelease.note',
+    'release.notes',
+    '请检查 shipping',
+  ])('不会从长标识符内部误选：%s', (query) => {
+    expect(pick(query)).toEqual(['rules.item-003'])
+  })
+
+  it.each([
+    '中文ＣＯＭＭＩＴ说明',
+    'uncommitted, then COMMIT',
+    'commit.status',
+    '（Ship）',
+    '请检查受控提交',
+  ])('独立标识、命名空间与中文仍命中：%s', (query) => {
+    expect(pick(query)).toContain('rules.item-000')
+  })
+
+  it('英文别名匹配附带标题时同样要求边界', () => {
+    expect(pick('显示 Build report')).toContain('rules.item-004')
+    expect(pick('SHIP')).toContain('rules.item-001')
+    expect(pick('shipping')).not.toContain('rules.item-001')
+    expect(pick('核对 release.note')).toContain('rules.item-002')
+    expect(pick('核对 release.note_extra')).not.toContain('rules.item-002')
+  })
+})
+
 describe('检索优先级与复用边界', () => {
   const broad = entries(32).map((x) => entry(x.id, { status: 'draft', topics: ['orders'] }))
   const target = entry('orders.notify', { status: 'draft', title: '订单状态变化时只通知一次' })
