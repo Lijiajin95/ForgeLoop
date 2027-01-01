@@ -12,6 +12,7 @@ import {
 import { retryInfrastructure } from './ci-dispatch.ts'
 import {
   arrayFieldOf,
+  errorOf,
   isRecord,
   numberFieldOf,
   recordFieldOf,
@@ -279,7 +280,13 @@ export function syncMain(root: string, repo: string) {
 }
 
 export function advance(root: string, q: Queue, t: Ticket): string {
-  const base = syncMain(root, t.repo)
+  let base: string | null
+  try {
+    base = syncMain(root, t.repo)
+  } catch (error) {
+    console.error('[归并] 暂停整条队列，等待主线核验恢复，' + errorOf(error).message)
+    return 'wait'
+  }
   if (base === null) return 'wait'
   if (t.cleaning !== '') return clean(root, q, t, base)
   return processBranch(root, q, t, base)
