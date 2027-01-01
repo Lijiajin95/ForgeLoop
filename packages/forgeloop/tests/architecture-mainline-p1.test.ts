@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { collectArchitectureP1 } from '../../../scripts/ts/architecture-p1.ts'
+import { asRecord } from '../src/domain/json.js'
 import { ArchitectureP1Store } from '../src/records/architecture-p1.js'
 
 const cliPath = fileURLToPath(new URL('../../../scripts/ts/architecture-p1.ts', import.meta.url))
@@ -162,7 +163,7 @@ it('evaluates the whole mainline with tip policy and stages only requested detai
       'architecture_evolution_windows',
       'architecture_evolution_hotspots',
       'architecture_weighted_propagation',
-      'architecture_risk_instances',
+
       'architecture_semantic_mappings',
     ]) {
       const rows = db
@@ -173,6 +174,7 @@ it('evaluates the whole mainline with tip policy and stages only requested detai
         table,
       ).toEqual([fix, ref].sort())
     }
+    expect(store.risks(project, complex)).toMatchObject([{ status: 'new' }])
     for (const sha of [fix, ref]) {
       const hotspots = db
         .prepare('SELECT count(*) AS n FROM architecture_evolution_hotspots WHERE commit_sha=?')
@@ -255,3 +257,64 @@ it('rolls back every staged point and cache row when main moves during collectio
     db.close()
   }
 })
+
+it('replays cached lifetimes and expires resolved findings when the left edge moves, without rewriting file facts', () => {
+  const { base, complex, fix, ref } = fixture(
+    'export function run(x:number){' + 'if(x) return 1;'.repeat(17) + 'return 0}',
+  )
+  git('restore', 'contracts/architecture.json')
+  git('switch', 'main')
+  const live = join(root, 'live.sqlite')
+  const tips = [base, complex, fix, ref]
+  run(ref, live, '--mainline-only', tips.slice(1).join(','))
+  const db = new DatabaseSync(live)
+  const store = new ArchitectureP1Store(db)
+  try {
+    const before = store.snapshot(project, fix)?.generatedAt
+    expect(store.risks(project, fix)).toMatchObject([
+      { status: 'resolved', sustainedCommitCount: 2 },
+    ])
+    for (let step = 0; step < 2; step++) {
+      git('commit', '--allow-empty', '-qm', 'slide')
+      const next = git('rev-parse', 'HEAD')
+      tips.push(next)
+      const stage = join(root, 'step-' + step + '.sqlite')
+      const clean = join(root, 'clean-' + step + '.sqlite')
+      const window = tips.slice(-3)
+      run(next, stage, '--reuse-db', live, '--mainline-only', next)
+      run(next, clean, '--mainline-only', window.join(','))
+      const selection = { commit: next, selected: [next], cached: window.slice(0, -1) }
+      if (step === 1)
+        expect(() =>
+          store.publishStaged(stage, project, { ...selection, cached: [base] }, () => {}),
+        ).toThrow(/风险/)
+      expect(store.snapshot(project, next)).toBeFalsy()
+      store.publishStaged(stage, project, selection, () => {})
+      const reference = new DatabaseSync(clean)
+      try {
+        const fresh = new ArchitectureP1Store(reference)
+        for (const sha of window) {
+          expect(store.risks(project, sha)).toEqual(fresh.risks(project, sha))
+          const actual = store.snapshot(project, sha)?.payload
+          const expected = asRecord(fresh.snapshot(project, sha)?.payload)
+          expect(actual).toMatchObject({
+            riskRows: expected?.['riskRows'],
+            riskSummary: expected?.['riskSummary'],
+            riskNew: expected?.['riskNew'],
+            riskActive: expected?.['riskActive'],
+          })
+        }
+      } finally {
+        reference.close()
+      }
+      if (step === 0) {
+        expect(store.snapshot(project, fix)?.generatedAt).toBe(before)
+        expect(store.risks(project, fix)).toMatchObject([
+          { status: 'resolved', sustainedCommitCount: 1 },
+        ])
+      } else expect(store.risks(project, ref)).toEqual([])
+    }
+  } finally {
+    db.close()
+  }
+}, 120000)
