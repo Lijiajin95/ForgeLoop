@@ -215,19 +215,28 @@ function waitForRemote() {
 
 const readFailure = 'LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443'
 
-it('recovers a transient TLS read without losing the registered task or opening a duplicate PR', () => {
-  const sha = onServer(branch)
-  mock.readRef.mockImplementationOnce(() => {
-    throw new Error(readFailure)
-  })
-  expect(waitForRemote()).toBe('wait')
-  expect(db.first()).toMatchObject({ sha, head: sha, pr: 0, blocked: '' })
-  expect(onServer(branch)).toBe(sha)
-  expect(mock.request).not.toHaveBeenCalled()
-})
+const sshClosed =
+  'Connection closed by 192.0.2.10 port 443\r\nfatal: Could not read from remote repository.'
+
+it.each([readFailure, sshClosed])(
+  'recovers a transient remote read without losing the registered task or opening a duplicate PR: %s',
+  (failure) => {
+    const sha = onServer(branch)
+    mock.readRef.mockImplementationOnce(() => {
+      throw new Error(failure)
+    })
+    expect(waitForRemote()).toBe('wait')
+    expect(db.first()).toMatchObject({ sha, head: sha, pr: 0, blocked: '' })
+    expect(onServer(branch)).toBe(sha)
+    expect(mock.request).not.toHaveBeenCalled()
+  },
+)
 
 it.each([
   [readFailure, 3],
+  [sshClosed, 3],
+  ['Permission denied (publickey).\n' + sshClosed, 1],
+  ['Host key verification failed.\n' + sshClosed, 1],
   [
     'fatal: unable to access origin: SSL certificate problem: unable to get local issuer certificate',
     1,

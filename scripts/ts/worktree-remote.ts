@@ -8,6 +8,7 @@ import {
   readRemoteBranchSha,
   readRuns,
   selectWorkflowRun,
+  transientReadFailure,
 } from './ci-gate.ts'
 import { retryInfrastructure } from './ci-dispatch.ts'
 import {
@@ -42,11 +43,7 @@ function readRef(root: string, name: string): string {
     try {
       return git(root, 'ls-remote', '--heads', 'origin', name)
     } catch (error) {
-      if (
-        attempt >= 3 ||
-        !(error instanceof Error) ||
-        !/SSL_ERROR_SYSCALL|connection reset by peer|TLS handshake timeout/iu.test(error.message)
-      )
+      if (attempt >= 3 || !(error instanceof Error) || !transientReadFailure(error.message))
         throw error
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * attempt)
     }

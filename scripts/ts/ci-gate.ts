@@ -293,14 +293,25 @@ function detailOf(result: CommandResult): string {
   return `退出码 ${String(result.code)}`
 }
 
+export function transientReadFailure(detail: string): boolean {
+  if (
+    /HTTP 4\d\d\b|permission denied|authentication failed|host key verification failed|certificate (?:problem|verify failed)/iu.test(
+      detail,
+    )
+  )
+    return false
+  return /\b(?:EOF|ECONNRESET|ETIMEDOUT|SSL_ERROR_SYSCALL)\b|connection reset by peer|connection closed by \S+ port \d+\b|TLS handshake timeout|HTTP 50[234]\b|error connecting to api\.github\.com\b/iu.test(
+    detail,
+  )
+}
+
 function readGithub(path: string): string {
   for (let attempt = 1; ; attempt++) {
     const result = runProcess('gh', ['api', path], 30000)
     if (result.ok) return result.stdout
     const detail = detailOf(result)
-    const transient =
-      /\b(?:EOF|ECONNRESET|ETIMEDOUT)\b|connection reset by peer|TLS handshake timeout|HTTP 50[234]\b/iu
-    if (attempt >= 3 || !transient.test(detail)) throw new Error(`gh api ${path} 失败：${detail}`)
+    if (attempt >= 3 || !transientReadFailure(detail))
+      throw new Error(`gh api ${path} 失败：${detail}`)
     sleep(500 * attempt)
   }
 }
