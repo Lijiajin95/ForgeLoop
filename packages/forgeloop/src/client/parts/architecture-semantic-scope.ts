@@ -190,3 +190,71 @@ function cohesionRow(zh: boolean, row: Record<string, unknown>) {
     h('td', null, reading),
   )
 }
+
+function testOutcome(value: unknown, zh: boolean) {
+  if (value === 'passed') return zh ? '通过' : 'Passed'
+  if (value === 'failed') return zh ? '失败' : 'Failed'
+  if (value === 'skipped') return zh ? '跳过' : 'Skipped'
+  return zh ? '未执行' : 'Not run'
+}
+
+export function ruleTestPanel(zh: boolean, raw: unknown) {
+  const rows = items(raw).map(record)
+  if (rows.length === 0)
+    return h(
+      'p',
+      { className: 'flb-rel-note' },
+      zh ? '当前提交尚无规则用例执行证据。' : 'No rule test evidence for this commit.',
+    )
+  return h(
+    'details',
+    { className: 'flb-arch-guide', 'data-rule-tests': true },
+    h('summary', null, zh ? '规则与测试证据' : 'Rule test evidence', ' · ', String(rows.length)),
+    h(
+      'p',
+      { className: 'flb-rel-note' },
+      zh
+        ? '只统计本提交有通过用例的规则，每条规则计一次。单个用例通过只代表该场景。'
+        : 'Only rules with a passing case on this commit count, once per rule. A pass covers that scenario only.',
+    ),
+    h(
+      'div',
+      { className: 'flb-rel-table-wrap' },
+      h(
+        'table',
+        { className: 'flb-rel-table' },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            ...(zh
+              ? ['规则', '用例与文件', '结果', '执行时间（UTC）']
+              : ['Rule', 'Case and file', 'Outcome', 'Run time (UTC)']
+            ).map((label) => h('th', { key: label, scope: 'col' }, label)),
+          ),
+        ),
+        h(
+          'tbody',
+          null,
+          rows.map((row, index) =>
+            h(
+              'tr',
+              { key: index },
+              h('th', { scope: 'row' }, String(row['ruleId'])),
+              h(
+                'td',
+                null,
+                h('div', null, String(row['caseName'] ?? '—')),
+                h('code', null, String(row['testPath'])),
+              ),
+              h('td', null, testOutcome(row['status'], zh)),
+              h('td', null, String(row['observedAt'] ?? '—')),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+}

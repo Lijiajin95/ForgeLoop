@@ -11,7 +11,7 @@ export {
   type SemanticRef,
   type SymbolReference,
 } from './architecture-semantic-blocks.js'
-export const SEMANTIC_MAPPING_ALGORITHM_VERSION = 'semantic-mapping-v2'
+export const SEMANTIC_MAPPING_ALGORITHM_VERSION = 'semantic-mapping-v3'
 
 export type LibraryStatus = 'confirmed' | 'draft' | 'superseded'
 
@@ -65,6 +65,8 @@ export type TestCoverageTarget =
 
 export type TestEvidence = {
   readonly testPath: string
+  readonly caseName?: string
+  readonly observedAt?: string
   readonly status?: TestStatus
   readonly covers?: readonly TestCoverageTarget[]
 }
@@ -156,6 +158,8 @@ export interface UnconfirmedMappingRecord {
 
 export interface TestCoverageRelation {
   readonly testPath: string
+  readonly caseName?: string
+  readonly observedAt?: string
   readonly ruleId: string
   readonly via: 'direct' | 'file' | 'symbol'
   readonly status: TestStatus
@@ -1273,7 +1277,7 @@ function coveredRuleSet(params: MetricsParams): Set<string> {
   const ruleSet = new Set(params.rules)
   const covered = new Set<string>()
   for (const relation of params.testRelations) {
-    if (relation.status !== 'skipped' && ruleSet.has(relation.ruleId)) covered.add(relation.ruleId)
+    if (relation.status === 'passed' && ruleSet.has(relation.ruleId)) covered.add(relation.ruleId)
   }
   return covered
 }
@@ -1571,10 +1575,15 @@ function testRelationsOf(
   const sortedTests = [...tests].sort((left, right) => compareText(left.testPath, right.testPath))
   for (const test of sortedTests) {
     const status = test.status ?? 'unknown'
+    const identity = {
+      ...(test.caseName === undefined ? {} : { caseName: test.caseName }),
+      ...(test.observedAt === undefined ? {} : { observedAt: test.observedAt }),
+    }
     for (const cover of test.covers ?? []) {
       for (const ruleId of rulesForCover(cover, graph, ruleUniverse).sort(compareText)) {
         relations.push({
           testPath: test.testPath,
+          ...identity,
           ruleId,
           via: cover.kind === 'rule' ? 'direct' : cover.kind,
           status,
@@ -1585,7 +1594,14 @@ function testRelationsOf(
   const seen = new Set<string>()
   const unique: TestCoverageRelation[] = []
   for (const relation of relations) {
-    const key = [relation.testPath, relation.ruleId, relation.via, relation.status].join('|')
+    const key = JSON.stringify([
+      relation.testPath,
+      relation.caseName,
+      relation.ruleId,
+      relation.via,
+      relation.status,
+      relation.observedAt,
+    ])
     if (seen.has(key)) continue
     seen.add(key)
     unique.push(relation)
@@ -1594,6 +1610,7 @@ function testRelationsOf(
     (left, right) =>
       compareText(left.testPath, right.testPath) ||
       compareText(left.ruleId, right.ruleId) ||
+      compareText(left.caseName ?? '', right.caseName ?? '') ||
       compareText(left.via, right.via),
   )
 }
@@ -1953,7 +1970,7 @@ interface GapsInput {
 function gapsOf(params: GapsInput): SemanticMappingGaps {
   const coveredRules = new Set(
     params.testRelations
-      .filter((relation) => relation.status !== 'skipped')
+      .filter((relation) => relation.status === 'passed')
       .map((relation) => relation.ruleId),
   )
   return {

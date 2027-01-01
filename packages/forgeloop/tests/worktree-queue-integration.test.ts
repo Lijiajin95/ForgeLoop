@@ -10,6 +10,7 @@ import { processOne } from '../../../scripts/ts/worktree-merge.ts'
 import { requireValue } from '../../../scripts/ts/support/runtime.ts'
 
 const mock = vi.hoisted(() => ({
+  readRef: vi.fn<() => void>(),
   request: vi.fn<(args: string[]) => string>(),
   run: vi.fn<(ref?: string) => unknown>(),
   head: vi.fn<(repo: string, ref: string) => string>(),
@@ -19,8 +20,11 @@ vi.mock('node:child_process', async (load) => {
   const actual = await load<typeof import('node:child_process')>()
   return {
     ...actual,
-    execFileSync: (file: string, args: string[], opts: { encoding: 'utf8' }) =>
-      file === 'gh' ? mock.request(args) : actual.execFileSync(file, args, opts),
+    execFileSync: (file: string, args: string[], opts: { encoding: 'utf8' }) => {
+      if (file === 'gh') return mock.request(args)
+      if (file === 'git' && args[0] === 'ls-remote') mock.readRef()
+      return actual.execFileSync(file, args, opts)
+    },
   }
 })
 vi.mock('../../../scripts/ts/ci-gate.ts', async (load) => ({
@@ -262,4 +266,55 @@ it('integrates a parallel base, rechecks after a lost merge response and protect
   expect(git(project, 'branch', '--list', branch)).toBe('')
   expect(existsSync(workspace)).toBe(false)
   expect(db.pending()).toEqual([])
+})
+
+function waitForRemote() {
+  const head = onServer('main')
+  mock.head.mockReturnValue(head)
+  mock.run.mockReturnValue({
+    id: 123,
+    headSha: head,
+    headBranch: 'main',
+    event: 'push',
+    path: '.github/workflows/quality.yml',
+    status: 'completed',
+    runAttempt: 1,
+    conclusion: 'success',
+    createdAt: '',
+  })
+  mock.api.mockReturnValue({ workflow_runs: [{ status: 'in_progress' }] })
+  return advance(project, db, requireValue(db.first()))
+}
+
+const readFailure = 'LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443'
+
+it('recovers a transient TLS read without losing the registered task or opening a duplicate PR', () => {
+  const sha = onServer(branch)
+  mock.readRef.mockImplementationOnce(() => {
+    throw new Error(readFailure)
+  })
+  expect(waitForRemote()).toBe('wait')
+  expect(db.first()).toMatchObject({ sha, head: sha, pr: 0, blocked: '' })
+  expect(onServer(branch)).toBe(sha)
+  expect(mock.request).not.toHaveBeenCalled()
+})
+
+it.each([
+  [readFailure, 3],
+  [
+    'fatal: unable to access origin: SSL certificate problem: unable to get local issuer certificate',
+    1,
+  ],
+  ['fatal: Authentication failed', 1],
+  ['Host key verification failed.', 1],
+] as const)('keeps the worktree on unresolved remote reads: %s', (failure, limit) => {
+  const sha = onServer(branch)
+  mock.readRef.mockImplementation(() => {
+    throw new Error(failure)
+  })
+  expect(waitForRemote).toThrow(failure)
+  expect(mock.readRef).toHaveBeenCalledTimes(limit)
+  expect(existsSync(workspace)).toBe(true)
+  expect(onServer(branch)).toBe(sha)
+  expect(mock.request).not.toHaveBeenCalled()
 })

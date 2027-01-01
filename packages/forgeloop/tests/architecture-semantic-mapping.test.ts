@@ -123,7 +123,7 @@ function checkoutAnalysis() {
 
 describe('semantic mapping: confirmed formal mappings', () => {
   it('exposes a versioned algorithm name', () => {
-    expect(SEMANTIC_MAPPING_ALGORITHM_VERSION).toBe('semantic-mapping-v2')
+    expect(SEMANTIC_MAPPING_ALGORITHM_VERSION).toBe('semantic-mapping-v3')
   })
 
   it('parses fenced semantic mapping blocks and reports malformed blocks', () => {

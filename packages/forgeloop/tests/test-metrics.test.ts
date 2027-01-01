@@ -332,6 +332,38 @@ function reportJson(overrides: Record<string, unknown> = {}): Record<string, unk
 describe('verification evidence metrics', () => {
   const to = new Date('2026-12-04T00:00:00.000Z')
 
+  it('keeps each report bound to its own attempt even when imported identifiers repeat', () => {
+    const good = reportFact({ attemptId: 'shared', json: reportJson() })
+    const bad = reportFact({ attemptId: 'shared', reqId: 'r2', json: 'not valid JSON' })
+    const mismatched = reportFact({
+      attemptId: 'different',
+      reqId: 'r3',
+      json: reportJson({ reqId: 'r3' }),
+      reportSha256: 'wrong',
+    })
+    const future = reportFact({
+      attemptId: 'later',
+      json: reportJson(),
+      verifiedAt: '2026-12-05T00:00:00.000Z',
+    })
+    for (const reports of [
+      [good, bad, mismatched, future],
+      [bad, good, future, mismatched],
+    ]) {
+      const metrics = computeVerificationEvidence({ reports, from: null, to })
+      expect(metrics).toMatchObject({
+        validReports: 1,
+        invalidReports: 2,
+        unreadableReports: 1,
+        reportHashMismatches: 1,
+        identityMismatches: 0,
+        evaluatedRequirements: 1,
+        requiredScenarios: 2,
+        requiredScenariosPassed: 1,
+      })
+      expect(metrics.trace?.filter((row) => row.valid).map((row) => row.reqId)).toEqual(['r1'])
+    }
+  })
   it('counts required scenario, acceptance, positive and negative control coverage', () => {
     const evidence = computeVerificationEvidence({
       reports: [reportFact({ attemptId: 'a1', json: reportJson() })],
