@@ -258,7 +258,7 @@ export class ArchitectureP1Store {
   publishStaged(
     path: string,
     project: string,
-    selection: string | { commit: string; selected: readonly string[] },
+    selection: string | { commit: string; selected: readonly string[]; cached?: readonly string[] },
     savePoint: () => void,
   ): void {
     const commit = typeof selection === 'string' ? selection : selection.commit
@@ -287,6 +287,12 @@ export class ArchitectureP1Store {
       if (!match) throw new Error('P1 暂存结果与项目或提交不匹配')
       this.db.exec('BEGIN IMMEDIATE')
       try {
+        if (
+          typeof selection !== 'string' &&
+          selection.cached !== undefined &&
+          selection.cached.length > 0
+        )
+          this.refreshRiskWindow(project, commit, selection.cached)
         for (const table of tables) {
           const key = table === 'architecture_p1_runs' ? 'ref_commit' : 'commit_sha'
           const keys = JSON.stringify(key === 'ref_commit' ? [commit] : selected)
@@ -319,6 +325,32 @@ export class ArchitectureP1Store {
     }
   }
 
+  private refreshRiskWindow(project: string, commit: string, cached: readonly string[]) {
+    const keys = JSON.stringify(cached)
+    const filter = ' WHERE project=? AND commit_sha IN (SELECT value FROM json_each(?))'
+    const update = this.db
+      .prepare(
+        `
+      UPDATE main.architecture_p1_snapshots AS s
+      SET payload_json=json_set(s.payload_json,'$.riskRows',r.rows,'$.riskActive',r.active,
+        '$.riskNew',r.new_count,'$.riskSummary',json(r.summary))
+      FROM staged_p1.risk_refresh AS r
+      WHERE s.project=? AND r.project=s.project AND r.head=? AND r.commit_sha=s.commit_sha
+      AND r.commit_sha IN (SELECT value FROM json_each(?))
+      AND r.rows=(SELECT count(*) FROM staged_p1.architecture_risk_instances i WHERE i.project=r.project AND i.commit_sha=r.commit_sha)
+    `,
+      )
+      .run(project, commit, keys)
+    if (update.changes !== cached.length) throw new Error('缓存风险重放范围或明细不完整')
+    this.db.prepare('DELETE FROM main.architecture_risk_instances' + filter).run(project, keys)
+    this.db
+      .prepare(
+        'INSERT INTO main.architecture_risk_instances SELECT * FROM staged_p1.architecture_risk_instances' +
+          filter,
+      )
+      .run(project, keys)
+  }
+
   replaceSnapshot(input: {
     readonly project: string
     readonly commit: string
@@ -344,15 +376,16 @@ export class ArchitectureP1Store {
       )
   }
 
-  snapshots(project: string, mainline = false) {
+  snapshots(project: string, mainline = false, commit?: string) {
+    const filter = commit === undefined ? '' : ' AND commit_sha = ?'
     return this.db
       .prepare(
         mainline
-          ? `SELECT s.* FROM architecture_commit_points p JOIN architecture_p1_snapshots s USING(project,commit_sha) WHERE p.project=? ORDER BY p.position`
-          : `SELECT * FROM architecture_p1_snapshots WHERE project = ?
+          ? `SELECT s.* FROM architecture_commit_points p JOIN architecture_p1_snapshots s USING(project,commit_sha) WHERE p.project=?${filter} ORDER BY p.position`
+          : `SELECT * FROM architecture_p1_snapshots WHERE project = ?${filter}
          ORDER BY json_extract(payload_json, '$.committedAt'), commit_sha`,
       )
-      .all(project)
+      .all(project, ...(commit === undefined ? [] : [commit]))
       .map((row) => ({
         commitSha: String(row['commit_sha']),
         algorithmVersion: String(row['algorithm_version']),
@@ -362,12 +395,22 @@ export class ArchitectureP1Store {
   }
 
   snapshot(project: string, commit: string) {
-    return this.snapshots(project).find((row) => row.commitSha === commit) ?? null
+    return this.snapshots(project, false, commit)[0] ?? null
+  }
+
+  private replaceRows(write: () => void) {
+    this.db.exec('SAVEPOINT p1_replace')
+    try {
+      write()
+      this.db.exec('RELEASE p1_replace')
+    } catch (error) {
+      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
+      throw error
+    }
   }
 
   replaceFileComplexity(project: string, commit: string, files: readonly P1FileComplexity[]): void {
-    this.db.exec('SAVEPOINT p1_replace')
-    try {
+    this.replaceRows(() => {
       this.db
         .prepare('DELETE FROM architecture_file_complexity WHERE project = ? AND commit_sha = ?')
         .run(project, commit)
@@ -418,17 +461,13 @@ export class ArchitectureP1Store {
           JSON.stringify(summary),
         )
       }
-      this.db.exec('RELEASE p1_replace')
-    } catch (error) {
-      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
-      throw error
-    }
+    })
   }
 
   files(project: string, commit: string) {
     return this.db
       .prepare(
-        `SELECT * FROM architecture_file_complexity WHERE project = ? AND commit_sha = ?
+        `SELECT payload_json FROM architecture_file_complexity WHERE project = ? AND commit_sha = ?
          ORDER BY path`,
       )
       .all(project, commit)
@@ -444,8 +483,7 @@ export class ArchitectureP1Store {
       readonly value: P1FunctionComplexity
     }[],
   ): void {
-    this.db.exec('SAVEPOINT p1_replace')
-    try {
+    this.replaceRows(() => {
       this.db
         .prepare(
           'DELETE FROM architecture_function_complexity WHERE project = ? AND commit_sha = ?',
@@ -483,11 +521,7 @@ export class ArchitectureP1Store {
           Number(entry.value.highComplexity),
           Number(entry.value.highCognitive),
         )
-      this.db.exec('RELEASE p1_replace')
-    } catch (error) {
-      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
-      throw error
-    }
+    })
   }
 
   functions(project: string, commit: string, path?: string) {
@@ -535,8 +569,7 @@ export class ArchitectureP1Store {
     windowKey: string,
     report: EvolutionHotspotReport,
   ): void {
-    this.db.exec('SAVEPOINT p1_replace')
-    try {
+    this.replaceRows(() => {
       this.db
         .prepare(
           'DELETE FROM architecture_evolution_hotspots WHERE project = ? AND commit_sha = ? AND window_key = ?',
@@ -577,11 +610,7 @@ export class ArchitectureP1Store {
             coChanges: report.coChanges.slice(0, 50),
           }),
         )
-      this.db.exec('RELEASE p1_replace')
-    } catch (error) {
-      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
-      throw error
-    }
+    })
   }
 
   evolutionWindows(project: string, commit: string) {
@@ -627,18 +656,24 @@ export class ArchitectureP1Store {
       .run(project, commit, windowKey, report.algorithmVersion, report.status, encodeWindow(report))
   }
 
-  weightedPropagation(project: string, commit: string, windowKey: string) {
-    const row = this.db
+  propagationWindows(project: string, commit: string, keys: readonly string[]) {
+    const rows = this.db
       .prepare(
-        'SELECT * FROM architecture_weighted_propagation WHERE project = ? AND commit_sha = ? AND window_key = ?',
+        `SELECT window_key,payload_json FROM architecture_weighted_propagation
+   WHERE project=? AND commit_sha=? AND window_key IN (SELECT value FROM json_each(?))`,
       )
-      .get(project, commit, windowKey)
-    return row === undefined ? null : decodeWindow(row['payload_json'])
+      .all(project, commit, JSON.stringify(keys))
+    return new Map(
+      rows.map((row) => [String(row['window_key']), decodeWindow(row['payload_json'])]),
+    )
+  }
+
+  weightedPropagation(project: string, commit: string, windowKey: string) {
+    return this.propagationWindows(project, commit, [windowKey]).get(windowKey) ?? null
   }
 
   replaceRisks(project: string, commit: string, detection: ArchitectureRiskDetection): void {
-    this.db.exec('SAVEPOINT p1_replace')
-    try {
+    this.replaceRows(() => {
       this.db
         .prepare('DELETE FROM architecture_risk_instances WHERE project = ? AND commit_sha = ?')
         .run(project, commit)
@@ -670,17 +705,13 @@ export class ArchitectureP1Store {
           finding.observedAt,
           JSON.stringify(finding),
         )
-      this.db.exec('RELEASE p1_replace')
-    } catch (error) {
-      this.db.exec('ROLLBACK TO p1_replace; RELEASE p1_replace')
-      throw error
-    }
+    })
   }
 
   risks(project: string, commit: string) {
     return this.db
       .prepare(
-        'SELECT * FROM architecture_risk_instances WHERE project = ? AND commit_sha = ? ORDER BY kind, detection_object',
+        'SELECT payload_json FROM architecture_risk_instances WHERE project = ? AND commit_sha = ? ORDER BY kind, detection_object',
       )
       .all(project, commit)
       .map((row) => parsed(row['payload_json']))
@@ -727,10 +758,13 @@ export class ArchitectureP1Store {
       .run(input.project, input.refCommit, input.generatedAt, JSON.stringify(input.payload))
   }
 
-  runs(project: string) {
+  runs(project: string, commit?: string) {
+    const scoped = commit !== undefined
     return this.db
-      .prepare('SELECT * FROM architecture_p1_runs WHERE project = ? ORDER BY ref_commit')
-      .all(project)
+      .prepare(
+        `SELECT * FROM architecture_p1_runs WHERE project = ?${scoped ? ' AND ref_commit = ?' : ''} ORDER BY ref_commit`,
+      )
+      .all(project, ...(scoped ? [commit] : []))
       .map((row) => ({
         refCommit: String(row['ref_commit']),
         generatedAt: String(row['generated_at']),

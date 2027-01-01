@@ -77,6 +77,40 @@ function evolutionInput() {
 }
 
 describe('architecture P1 store', () => {
+  it('selects only requested propagation windows within one project and commit', () => {
+    const insert = db.handle.prepare(
+      'INSERT INTO architecture_weighted_propagation VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    const write = (project: string, commit: string, key: string, total: number) =>
+      insert.run(project, commit, key, 'v1', 'measured', JSON.stringify({ total }))
+    write('p', COMMIT_A, 'short', 0)
+    write('p', COMMIT_A, 'long', 17)
+    write('p', COMMIT_B, 'short', 23)
+    write('q', COMMIT_A, 'short', 42)
+    insert.run('p', COMMIT_A, 'broken', 'v1', 'partial', '{"deflateV1":false}')
+    const values = store.propagationWindows('p', COMMIT_A, ['short', 'missing', 'long', 'short'])
+    expect(values.size).toBe(2)
+    expect(store.weightedPropagation('p', COMMIT_A, 'missing')).toBeNull()
+    expect(store.weightedPropagation('p', COMMIT_B, 'short')).toEqual({ total: 23 })
+    expect(values.get('short')).toEqual({ total: 0 })
+    expect(values.get('long')).toEqual({ total: 17 })
+    expect(store.propagationWindows('p', COMMIT_A, []).size).toBe(0)
+    expect(() => store.propagationWindows('p', COMMIT_A, ['broken'])).toThrow('架构窗口记录损坏')
+  })
+
+  it('selects run metadata by both project and commit', () => {
+    for (const [project, refCommit, count] of [
+      ['p', COMMIT_A, 3],
+      ['p', COMMIT_B, 6],
+      ['q', COMMIT_A, 7],
+    ] as const)
+      store.recordRun({ project, refCommit, generatedAt: NOW, payload: { count } })
+    expect(store.runs('p', COMMIT_A)).toEqual([
+      { refCommit: COMMIT_A, generatedAt: NOW, payload: { count: 3 } },
+    ])
+    expect(store.runs('q', COMMIT_B)).toEqual([])
+  })
+
   it('round-trips complexity, functions, evolution, propagation, risks, semantic mapping and runs', () => {
     const file = sampleFile(
       'packages/forgeloop/src/a.ts',
@@ -443,6 +477,28 @@ describe('architecture P1 view sparse inputs', () => {
     expect(sparseWindow?.missingReasons).toEqual(['layer-map-missing'])
   })
 
+  it('keeps the observed rule evidence when projecting a stored semantic mapping', () => {
+    store.replaceSnapshot({
+      project: 'p',
+      commit: COMMIT_B,
+      algorithmVersion: 'architecture-p1-v1',
+      generatedAt: NOW,
+      payload: {},
+    })
+    const relation = {
+      ruleId: 'rules.refund',
+      testPath: 'tests/refund.test.ts',
+      caseName: 'rejects a duplicate refund',
+      observedAt: NOW,
+      status: 'failed',
+      via: 'direct',
+    }
+    store.replaceSemanticMapping('p', COMMIT_B, 'semantic-mapping-v1', {
+      mappings: { testCoverage: [relation] },
+    })
+    expect(architectureP1View(repo, 'p')?.semantic?.testCoverage).toEqual([relation])
+  })
+
   it('defaults sparse propagation and semantic payloads', () => {
     store.replaceSnapshot({
       project: 'p',
@@ -500,6 +556,7 @@ describe('architecture P1 view sparse inputs', () => {
     expect(view?.propagation).toMatchObject({ status: 'missing', totalExposure: null })
     expect(view?.propagation?.topExposure).toHaveLength(20)
     expect(view?.propagation?.missingReasons).toEqual(['graph-incomplete'])
+    expect(view?.semantic?.testCoverage).toEqual([])
     expect(view?.semantic?.gaps.unmappedProductionFiles).toBe(0)
     expect(view?.semantic?.diagnostics).toHaveLength(20)
   })

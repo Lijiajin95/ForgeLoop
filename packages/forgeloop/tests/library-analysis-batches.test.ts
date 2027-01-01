@@ -223,6 +223,100 @@ describe('检索优先级与复用边界', () => {
   })
 })
 
+describe('跨域选材与混合语言标题', () => {
+  const pool = entries(20).map((item) => entry(item.id, { status: 'draft' }))
+  const linked = entry('analysis.correction', {
+    status: 'draft',
+    summary: '分析校验错误触发重试，保留首次失败的证据。',
+  })
+  const unrelated = entry('spec', { status: 'draft' })
+  const topic = (id: string, name: string, parent = '') => ({
+    id,
+    name,
+    parent,
+    scope: '',
+    aliases: [],
+  })
+  const taxonomy: LibraryTaxonomy = {
+    nodes: [
+      topic('retry', '恢复流程'),
+      topic('queue', '协调器', 'retry'),
+      topic('spec', '输入分诊'),
+      topic('other', '其他'),
+    ],
+    assignments: [
+      ...pool.map(({ id }) => ({
+        entryId: id,
+        domain: 'queue',
+        type: 'rule' as const,
+        crossRefs: ['spec'],
+      })),
+      { entryId: linked.id, domain: 'spec', type: 'rule', crossRefs: ['queue'] },
+      { entryId: unrelated.id, domain: 'other', type: 'rule', crossRefs: [] },
+    ],
+  }
+
+  it('跨域引用按业务域选中对应条目，不能把同名条目误判为引用目标', () => {
+    const confirmed = entry('analysis.bound', { status: 'confirmed' })
+    const indexed: LibraryTaxonomy = {
+      ...taxonomy,
+      assignments: [
+        ...taxonomy.assignments,
+        { entryId: confirmed.id, domain: 'spec', type: 'rule', crossRefs: ['queue'] },
+      ],
+    }
+    const result = applicableLibraryEntries(
+      [...entries(18), confirmed, linked, unrelated],
+      indexed,
+      '恢复流程',
+    )
+    expect(result).toContain(confirmed)
+    expect(result).toContain(linked)
+    expect(result).not.toContain(unrelated)
+  })
+
+  it('域名与条目 ID 同名时保留明确点名，不能根据无关分类引入', () => {
+    const items = [...entries(18), unrelated]
+    expect(applicableLibraryEntries(items, taxonomy, '协调器')).not.toContain(unrelated)
+    expect(applicableLibraryEntries(items, taxonomy, '核对 spec')).toContain(unrelated)
+  })
+
+  it('没有额外线索时，匹配主分类的草稿先于跨域候选', () => {
+    const items = [linked, ...pool]
+    expect(applicableLibraryEntries(items, taxonomy, '协调器')).toEqual(pool.slice(0, 16))
+    expect(applicableLibraryEntries(items, taxonomy, '协调器核对 analysis.correction')[0]).toBe(
+      linked,
+    )
+  })
+
+  it('草稿满批时从相关类别中保留摘要匹配的线索，显式点名仍排首位', () => {
+    const result = applicableLibraryEntries(
+      [...pool, linked, unrelated],
+      taxonomy,
+      '协调器处理分析失败并带上校验错误，核对 rules.item-019',
+    )
+    expect(result).toHaveLength(16)
+    expect(result[0]?.id).toBe('rules.item-019')
+    expect(result).toContain(linked)
+    expect(result).not.toContain(unrelated)
+    expect(
+      applicableLibraryEntries([...pool, linked], taxonomy, '分析失败并带上校验错误'),
+    ).not.toContain(linked)
+  })
+
+  it('中英混排标题中的完整短语可以命中，较长标识符或单词片段不能命中', () => {
+    const adr = entry('adr.0016', {
+      status: 'draft',
+      title: '角色执行改用任务来源父会话下的 DSH 原生子 Agent',
+    })
+    const select = (q: string) => applicableLibraryEntries([...pool, adr], taxonomy, q)
+    expect(select('协调器统一使用 DSH 原生子 Agent。')).toContain(adr)
+    expect(select('DSH 原生子 AgentExtra')).not.toContain(adr)
+    expect(select('my_DSH 原生子 Agent')).not.toContain(adr)
+    expect(select('原生子')).not.toContain(adr)
+  })
+})
+
 describe('首次输入的已确认知识补选', () => {
   it('保留复核澄清时需要的同序双短语，但不跨句或倒排拼接', () => {
     const items = entries(20).map((x, i) =>
