@@ -366,6 +366,39 @@ beforeAll(async () => {
 })
 
 describe('requirement detail commit message view', () => {
+  it('reads just the selected task plan without concealing damaged records in history', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forgeloop-plan-read-'))
+    const config = resolveConfig(
+      { project: 'testproj', projectPath: dir, recordsRoot: join(dir, '.forgeloop') },
+      dir,
+    )
+    const runtime = new ForgeLoopRuntime({ ctx: {}, config })
+    try {
+      const repo = runtime.repo
+      const insert = repo.db.prepare(
+        'INSERT INTO requirement_task_plans (req_id,plan_version,task_plan_id,plan,created_at) VALUES (?,?,?, ?,?)',
+      )
+      insert.run('r', 2, 'current', '{"requirement_version": 3}', '2026-12-01')
+      insert.run('r', 1, 'historical', '{', '2026-12-02')
+      insert.run('other', 4, 'different', '{}', '2026-12-01')
+      expect(repo.latestTaskPlan('r')).toMatchObject({
+        taskPlanId: 'current',
+        planVersion: 2,
+        requirementVersion: 3,
+      })
+      expect(repo.taskPlan('r', 2)).toEqual(repo.latestTaskPlan('r'))
+      expect(repo.taskPlan('r', 4)).toBeNull()
+      expect(repo.latestTaskPlan('unknown')).toBeNull()
+      expect(() => repo.taskPlans('r')).toThrow(SyntaxError)
+      expect(() => repo.taskPlan('r', 1)).toThrow(SyntaxError)
+      insert.run('r', 3, 'broken', '{', '2026-12-04')
+      expect(() => repo.latestTaskPlan('r')).toThrow(SyntaxError)
+    } finally {
+      runtime.close()
+      rmSync(dir, { maxRetries: 10, retryDelay: 50, recursive: true, force: true })
+    }
+  })
+
   it('renders the original text for a non-empty commit message', () => {
     const block = commitBlock(detailData({ commit: commitEvidence('feat: 保留提交原文') }))
     const text = textOf(block)
