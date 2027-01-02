@@ -331,6 +331,48 @@ describe('isolated self-upgrade dispatch', () => {
     expect(self).toContain('github.event.repository.default_branch')
   })
 
+  it('pins the preflight route and limits paid task attempts', () => {
+    const step = stepScript(self, 'Verify isolated self-delivery')
+    expect(step).toContain('api: openai-completions')
+    expect(step).toContain('baseURL: https://opencode.ai/inference/go/openai/v1')
+    expect(step).toContain('apiKeyEnv: OPENCODE_GO_API_KEY')
+    expect(step).toMatch(/reasoningEfforts:\s+max: max/)
+    expect(self).toContain(
+      "FORGELOOP_REAL_SELF_MAX_TASK_ATTEMPTS: ${{ inputs.dual_upgrade && '1' || '3' }}",
+    )
+    expect(self).toContain(
+      "FORGELOOP_REAL_SELF_MAX_FAILURE_ROUNDS: ${{ inputs.dual_upgrade && '1' || '5' }}",
+    )
+  })
+
+  it('keeps the second upgrade check without submitting a third requirement', () => {
+    const entry = read('scripts/ts/real-self-e2e.ts')
+    expect(entry).not.toContain('submitFollowup:')
+    expect(entry).not.toContain('FL-003')
+    expect(entry).toContain('await runUpgradeCheck(')
+  })
+
+  it('stops at a failed stage and disables submission replay for both requirements', () => {
+    const entry = read('scripts/ts/real-self-e2e.ts')
+    expect(entry).toContain('SUCCESSOR && failures.length === 0')
+    expect(entry).toContain('!UPGRADE_CHECK || request.failures.length > 0')
+    expect(entry).toMatch(/submitOutcome\([\s\S]+?!SUCCESSOR,?\s*\)/)
+  })
+
+  it('uploads only public receipts unless raw diagnostic evidence is explicitly requested', () => {
+    const paths = self.split('          path: ')[1]?.split('          if-no-files-found:')[0]
+    expect(paths?.trim().split(/\n\s*/)).toEqual([
+      '|',
+      'reports/docker-verification/*/model-preflight.json',
+      'reports/docker-verification/*/model-availability.json',
+      'reports/docker-verification/*/real-self-e2e.json',
+      'reports/docker-verification/*/real-self-stages.jsonl',
+      'reports/docker-verification/*/scenario.json',
+      'reports/docker-verification/*/container.json',
+      "${{ inputs.evidence && 'reports/docker-verification/' || '' }}",
+    ])
+  })
+
   const allowed = {
     SELF: 'true',
     HOST: 'false',
