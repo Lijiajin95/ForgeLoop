@@ -130,7 +130,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true, maxRetries: 8 })
 })
 
-function prepareQueuePair() {
+function prepareQueuePair(readPull?: () => unknown) {
   const initial = requireValue(db.first())
   db.submit({
     ...initial,
@@ -139,6 +139,7 @@ function prepareQueuePair() {
   })
   mock.head.mockImplementation((_: string, name: string) => onServer(name))
   mock.api.mockImplementation((path: string) => {
+    if (path.endsWith('/pulls/11') && readPull) return readPull()
     if (path.endsWith('/protection'))
       return {
         enforce_admins: { enabled: true },
@@ -170,6 +171,67 @@ function prepareQueuePair() {
     createdAt: '',
   }
 }
+
+function prepareRefresh() {
+  const task = db.update({ ...requireValue(db.first()), pr: 11 })
+  const previous = onServer('main')
+  git(server, 'commit', '--allow-empty', '-m', 'parallel task')
+  git(server, 'push', 'origin', 'main')
+  const current = onServer('main')
+  const pending = {
+    number: task.pr,
+    state: 'open',
+    draft: false,
+    mergeable: null,
+    mergeable_state: 'unknown',
+    head: { ref: branch, sha: task.head, repo: { full_name: repo } },
+    base: { ref: 'main', sha: previous, repo: { full_name: repo } },
+  }
+  const read = vi.fn<() => unknown>().mockReturnValueOnce(pending)
+  mock.run.mockReturnValue({ ...prepareQueuePair(read), conclusion: 'success' })
+  return { task, current, pending, read }
+}
+
+it('rechecks a recalculating older base before issuing one update for the same PR', () => {
+  const { current, pending, read } = prepareRefresh()
+  read.mockReturnValue({ ...pending, mergeable: true, mergeable_state: 'behind' })
+  processOne(db, project, repo)
+  expect(db.first()).toMatchObject({ branch, pr: 11, updating: current, blocked: '' })
+  expect(mock.request).toHaveBeenCalledExactlyOnceWith([
+    'api',
+    'repos/example/project/pulls/11/update-branch',
+    '--method',
+    'PUT',
+    '--input',
+    '-',
+  ])
+})
+
+it('bounds unresolved PR reads and refuses an update even if the base SHA becomes current', () => {
+  const { current, pending, read, task } = prepareRefresh()
+  read.mockReturnValue({ ...pending, base: { ...pending.base, sha: current } })
+  processOne(db, project, repo)
+  expect(read).toHaveBeenCalledTimes(3)
+  const preserved = requireValue(db.pending()[0])
+  expect(preserved.blocked).toContain('可合并状态')
+  expect({ ...preserved, blocked: '' }).toEqual(task)
+  expect(db.first()?.branch).toBe('feat/next')
+  expect(mock.request).not.toHaveBeenCalled()
+  expect(onServer(branch)).toBe(task.head)
+})
+
+it('rejects a changed task head during PR recalculation before any write', () => {
+  const { current, pending, read } = prepareRefresh()
+  read.mockReturnValue({
+    ...pending,
+    head: { ...pending.head, sha: current },
+    mergeable: true,
+    mergeable_state: 'behind',
+  })
+  processOne(db, project, repo)
+  expect(db.pending()[0]?.blocked).toContain('不允许更新')
+  expect(mock.request).not.toHaveBeenCalled()
+})
 
 it('keeps FIFO handoffs intact across a failed main run and a later successful attempt', () => {
   const failure = prepareQueuePair()
