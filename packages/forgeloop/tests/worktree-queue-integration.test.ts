@@ -61,6 +61,45 @@ function identity(dir: string) {
   git(dir, 'config', 'core.hooksPath', 'unused')
 }
 
+it('only accepts an older PR base for a same-repository update, never for merge', async () => {
+  const { assertUpdate, assertPull } = await import('../../../scripts/ts/worktree-remote.ts')
+  const task = { ...requireValue(db.first()), pr: 8 }
+  const tip = onServer('main')
+  git(server, 'commit', '--allow-empty', '-m', 'new verified base')
+  git(server, 'push', 'origin', 'main')
+  git(project, 'fetch', 'origin', 'main')
+  const current = onServer('main')
+  const pr = {
+    number: 8,
+    state: 'open',
+    draft: false,
+    mergeable: true,
+    mergeable_state: 'behind',
+    head: { ref: branch, sha: task.sha, repo: { full_name: repo } },
+    base: { ref: 'main', sha: tip, repo: { full_name: repo } },
+  }
+  expect(() => assertUpdate(project, task, current, pr)).not.toThrow()
+  expect(() =>
+    assertUpdate(project, task, current, { ...pr, base: { ...pr.base, sha: current } }),
+  ).not.toThrow()
+  expect(() => assertPull({ ...pr, mergeable_state: 'clean' }, task, current)).toThrow()
+  for (const change of [
+    { number: 9 },
+    { state: 'closed' },
+    { draft: true },
+    { mergeable_state: 'dirty' },
+    { mergeable_state: 'unknown' },
+    { mergeable: false },
+    { head: { ...pr.head, sha: tip } },
+    { head: { ...pr.head, repo: { full_name: 'other/repo' } } },
+    { base: { ...pr.base, ref: 'other' } },
+    { base: { ...pr.base, sha: task.sha } },
+    { base: { ...pr.base, sha: 'HEAD' } },
+    { base: { ...pr.base, repo: { full_name: 'other/repo' } } },
+  ])
+    expect(() => assertUpdate(project, task, current, { ...pr, ...change })).toThrow()
+})
+
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'queue-remote-')))
   remote = join(home, 'origin')
@@ -168,6 +207,7 @@ it('integrates a parallel base, rechecks after a lost merge response and protect
   let merged = false
   let waiting = false
   const original = onServer(branch)
+  const oldBase = onServer('main')
   writeFileSync(join(server, 'parallel'), 'other')
   git(server, 'add', 'parallel')
   git(server, 'commit', '-m', 'parallel task')
@@ -190,9 +230,13 @@ it('integrates a parallel base, rechecks after a lost merge response and protect
     state: 'open',
     draft: false,
     mergeable: true,
-    mergeable_state: 'clean',
+    mergeable_state: onServer(branch) === original ? 'behind' : 'clean',
     head: { sha: onServer(branch), repo: { full_name: repo }, ref: branch },
-    base: { ref: 'main', sha: onServer('main') },
+    base: {
+      ref: 'main',
+      repo: { full_name: repo },
+      sha: onServer(branch) === original ? oldBase : onServer('main'),
+    },
   })
   mock.api.mockImplementation((path: string) => {
     if (path.includes('actions/runs?')) return { workflow_runs: [] }
@@ -245,6 +289,7 @@ it('integrates a parallel base, rechecks after a lost merge response and protect
   const step = () => advance(project, db, requireValue(db.first()))
   expect(step()).toBe('open')
   expect(step()).toBe('update')
+  expect(db.first()?.updating).toBe(base)
   expect(step()).toBe('updated')
   expect(() => step()).toThrow('lost receipt')
   expect(git(project, 'rev-parse', 'HEAD')).toBe(base)
