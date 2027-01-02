@@ -226,6 +226,8 @@ export function assertUpdate(root: string, t: Ticket, base: string, value: unkno
   checkUpdateBase(root, base, pr, stringFieldOf(target, 'sha'))
 }
 
+class PendingMergeability extends Error {}
+
 function checkUpdateBase(
   root: string,
   base: string,
@@ -234,20 +236,26 @@ function checkUpdateBase(
 ) {
   if (pr['mergeable_state'] === 'dirty' || pr['mergeable'] === false)
     throw new Error('PR 存在合并冲突，请保留现场并核对合并树')
-  if (recorded === base) return
-  if (
-    pr['mergeable_state'] !== 'behind' ||
-    pr['mergeable'] !== true ||
-    !/^[a-f0-9]{40}$/u.test(recorded) ||
-    !ancestor(root, recorded, base)
-  )
+  if (recorded !== base && (!/^[a-f0-9]{40}$/u.test(recorded) || !ancestor(root, recorded, base)))
     throw new Error('PR 基线不是已核验主线的可更新祖先')
+  if (pr['mergeable'] === null || pr['mergeable_state'] === 'unknown')
+    throw new PendingMergeability('GitHub 尚未确认 PR 可合并状态')
+  if (pr['mergeable'] !== true || (recorded !== base && pr['mergeable_state'] !== 'behind'))
+    throw new Error('PR 状态不允许更新基线')
 }
 
 function updateBranch(root: string, q: Queue, t: Ticket, base: string) {
   git(root, 'merge-tree', '--write-tree', t.head, base)
-  const pr = ghApi(`repos/${t.repo}/pulls/${t.pr}`)
-  assertUpdate(root, t, base, pr)
+  for (let attempt = 1; ; attempt++) {
+    const pr = ghApi(`repos/${t.repo}/pulls/${t.pr}`)
+    try {
+      assertUpdate(root, t, base, pr)
+      break
+    } catch (error) {
+      if (!(error instanceof PendingMergeability) || attempt >= 3) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000 * attempt)
+    }
+  }
   verifySource(root, t, base)
   q.update({ ...t, updating: base })
   apiChange(`repos/${t.repo}/pulls/${t.pr}/update-branch`, 'PUT', { expected_head_sha: t.head })
