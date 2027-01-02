@@ -208,19 +208,46 @@ function verifySource(root: string, t: Ticket, base: string) {
   verifyProtection(ghApi('repos/' + t.repo + '/branches/main/protection'))
 }
 
+export function assertUpdate(root: string, t: Ticket, base: string, value: unknown) {
+  const pr = recordOf(value)
+  const target = recordFieldOf(pr, 'base')
+  const head = recordFieldOf(pr, 'head')
+  if (
+    pr['number'] !== t.pr ||
+    pr['draft'] !== false ||
+    pr['state'] !== 'open' ||
+    head['sha'] !== t.head ||
+    head['ref'] !== t.branch ||
+    recordFieldOf(head, 'repo')['full_name'] !== t.repo ||
+    target['ref'] !== 'main' ||
+    recordFieldOf(target, 'repo')['full_name'] !== t.repo
+  )
+    throw new Error('PR 仓库、提交或状态不允许更新')
+  checkUpdateBase(root, base, pr, stringFieldOf(target, 'sha'))
+}
+
+function checkUpdateBase(
+  root: string,
+  base: string,
+  pr: Record<string, unknown>,
+  recorded: string,
+) {
+  if (pr['mergeable_state'] === 'dirty' || pr['mergeable'] === false)
+    throw new Error('PR 存在合并冲突，请保留现场并核对合并树')
+  if (recorded === base) return
+  if (
+    pr['mergeable_state'] !== 'behind' ||
+    pr['mergeable'] !== true ||
+    !/^[a-f0-9]{40}$/u.test(recorded) ||
+    !ancestor(root, recorded, base)
+  )
+    throw new Error('PR 基线不是已核验主线的可更新祖先')
+}
+
 function updateBranch(root: string, q: Queue, t: Ticket, base: string) {
   git(root, 'merge-tree', '--write-tree', t.head, base)
   const pr = ghApi(`repos/${t.repo}/pulls/${t.pr}`)
-  if (
-    recordFieldOf(pr, 'head')['sha'] !== t.head ||
-    recordFieldOf(pr, 'head')['ref'] !== t.branch ||
-    recordFieldOf(recordFieldOf(pr, 'head'), 'repo')['full_name'] !== t.repo ||
-    recordFieldOf(pr, 'base')['sha'] !== base ||
-    recordFieldOf(pr, 'base')['ref'] !== 'main' ||
-    recordOf(pr)['draft'] !== false ||
-    recordOf(pr)['state'] !== 'open'
-  )
-    throw new Error('PR 不允许更新')
+  assertUpdate(root, t, base, pr)
   verifySource(root, t, base)
   q.update({ ...t, updating: base })
   apiChange(`repos/${t.repo}/pulls/${t.pr}/update-branch`, 'PUT', { expected_head_sha: t.head })
