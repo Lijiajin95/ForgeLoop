@@ -210,6 +210,20 @@ describe('prompt builders', () => {
     expect(withLibrary).not.toContain('（项目尚未建立需求库')
   })
 
+  it('keeps linked documents outside the analysis scope and asks for contiguous evidence', () => {
+    const library =
+      '- rules.rebuild｜重建发布｜confirmed｜topics: library.rebuild｜另见 product.goals'
+    const prompt = analysisPrompt(requirement, projectFacts, { library })
+    expect(prompt).toContain('只包含本轮索引和后续批次列出的 ID')
+    expect(prompt).toContain('正文中提到的其他条目')
+    expect(prompt).toContain('一段连续原文')
+    expect(prompt).toContain('不相邻')
+    expect(prompt).toContain('只追问仍未回答的部分')
+    expect(analysisPrompt(requirement, projectFacts)).not.toContain(
+      '只包含本轮索引和后续批次列出的 ID',
+    )
+  })
+
   it('renders current requirements and tasks with times, statuses and approvals as background facts', () => {
     const text = analysisPrompt(requirement, projectFacts)
     expect(text).toContain('当前项目需求与任务')

@@ -6,9 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Queue } from '../../../scripts/ts/branch-queue.ts'
 import { inspectTask } from '../../../scripts/ts/worktree-local.ts'
 import { advance } from '../../../scripts/ts/worktree-remote.ts'
+import { processOne } from '../../../scripts/ts/worktree-merge.ts'
 import { requireValue } from '../../../scripts/ts/support/runtime.ts'
 
 const mock = vi.hoisted(() => ({
+  readRef: vi.fn<() => void>(),
   request: vi.fn<(args: string[]) => string>(),
   run: vi.fn<(ref?: string) => unknown>(),
   head: vi.fn<(repo: string, ref: string) => string>(),
@@ -18,8 +20,11 @@ vi.mock('node:child_process', async (load) => {
   const actual = await load<typeof import('node:child_process')>()
   return {
     ...actual,
-    execFileSync: (file: string, args: string[], opts: { encoding: 'utf8' }) =>
-      file === 'gh' ? mock.request(args) : actual.execFileSync(file, args, opts),
+    execFileSync: (file: string, args: string[], opts: { encoding: 'utf8' }) => {
+      if (file === 'gh') return mock.request(args)
+      if (file === 'git' && args[0] === 'ls-remote') mock.readRef()
+      return actual.execFileSync(file, args, opts)
+    },
   }
 })
 vi.mock('../../../scripts/ts/ci-gate.ts', async (load) => ({
@@ -123,6 +128,78 @@ afterEach(() => {
   db.close()
   vi.resetAllMocks()
   rmSync(home, { recursive: true, force: true, maxRetries: 8 })
+})
+
+function prepareQueuePair() {
+  const initial = requireValue(db.first())
+  db.submit({
+    ...initial,
+    branch: 'feat/next',
+    workspace: join(project, '.cache', 'worktrees', 'next'),
+  })
+  mock.head.mockImplementation((_: string, name: string) => onServer(name))
+  mock.api.mockImplementation((path: string) => {
+    if (path.endsWith('/protection'))
+      return {
+        enforce_admins: { enabled: true },
+        required_status_checks: {
+          strict: true,
+          checks: [
+            { context: 'quality', app_id: 15368 },
+            { context: 'security', app_id: 15368 },
+          ],
+        },
+        required_pull_request_reviews: {},
+        allow_force_pushes: { enabled: false },
+        allow_deletions: { enabled: false },
+      }
+    if (path.includes('actions/runs?')) return { workflow_runs: [] }
+    if (path.includes('pulls?')) return []
+    throw new Error(path)
+  })
+  mock.request.mockReturnValue('{"number":11}')
+  return {
+    id: 123,
+    headBranch: 'main',
+    headSha: onServer('main'),
+    event: 'push',
+    path: '.github/workflows/quality.yml',
+    status: 'completed',
+    runAttempt: 1,
+    conclusion: 'failure',
+    createdAt: '',
+  }
+}
+
+it('keeps FIFO handoffs intact across a failed main run and a later successful attempt', () => {
+  const failure = prepareQueuePair()
+  const submitted = db.pending()
+  mock.run.mockReturnValue(failure)
+  expect(processOne(db, project, repo)).toBe(true)
+  expect(db.pending()).toEqual(submitted)
+  expect(mock.request).not.toHaveBeenCalled()
+  db.close()
+  db = new Queue(join(project, '.git'))
+  mock.run.mockReturnValue({ ...failure, runAttempt: 2, conclusion: 'success' })
+  expect(processOne(db, project, repo)).toBe(false)
+  expect(db.first()).toMatchObject({ branch, pr: 11, blocked: '' })
+  expect(db.pending()[1]).toEqual(submitted[1])
+})
+
+it('does not assign a shared checkout error to a task but isolates a changed task workspace', () => {
+  const run = prepareQueuePair()
+  const submitted = db.pending()
+  mock.run.mockReturnValue({ ...run, conclusion: 'success' })
+  writeFileSync(join(project, 'local-draft'), 'keep')
+  expect(() => processOne(db, project, repo)).toThrow('未提交')
+  expect(db.pending()).toEqual(submitted)
+  rmSync(join(project, 'local-draft'))
+  writeFileSync(join(workspace, 'task-draft'), 'keep')
+  expect(processOne(db, project, repo)).toBe(false)
+  expect(db.pending()[0]?.blocked).toContain('未提交')
+  expect(db.first()?.branch).toBe('feat/next')
+  expect(existsSync(join(workspace, 'task-draft'))).toBe(true)
+  expect(mock.request).not.toHaveBeenCalled()
 })
 
 it('integrates a parallel base, rechecks after a lost merge response and protects local work until the main gate passes', () => {
@@ -234,4 +311,55 @@ it('integrates a parallel base, rechecks after a lost merge response and protect
   expect(git(project, 'branch', '--list', branch)).toBe('')
   expect(existsSync(workspace)).toBe(false)
   expect(db.pending()).toEqual([])
+})
+
+function waitForRemote() {
+  const head = onServer('main')
+  mock.head.mockReturnValue(head)
+  mock.run.mockReturnValue({
+    id: 123,
+    headSha: head,
+    headBranch: 'main',
+    event: 'push',
+    path: '.github/workflows/quality.yml',
+    status: 'completed',
+    runAttempt: 1,
+    conclusion: 'success',
+    createdAt: '',
+  })
+  mock.api.mockReturnValue({ workflow_runs: [{ status: 'in_progress' }] })
+  return advance(project, db, requireValue(db.first()))
+}
+
+const readFailure = 'LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443'
+
+it('recovers a transient TLS read without losing the registered task or opening a duplicate PR', () => {
+  const sha = onServer(branch)
+  mock.readRef.mockImplementationOnce(() => {
+    throw new Error(readFailure)
+  })
+  expect(waitForRemote()).toBe('wait')
+  expect(db.first()).toMatchObject({ sha, head: sha, pr: 0, blocked: '' })
+  expect(onServer(branch)).toBe(sha)
+  expect(mock.request).not.toHaveBeenCalled()
+})
+
+it.each([
+  [readFailure, 3],
+  [
+    'fatal: unable to access origin: SSL certificate problem: unable to get local issuer certificate',
+    1,
+  ],
+  ['fatal: Authentication failed', 1],
+  ['Host key verification failed.', 1],
+] as const)('keeps the worktree on unresolved remote reads: %s', (failure, limit) => {
+  const sha = onServer(branch)
+  mock.readRef.mockImplementation(() => {
+    throw new Error(failure)
+  })
+  expect(waitForRemote).toThrow(failure)
+  expect(mock.readRef).toHaveBeenCalledTimes(limit)
+  expect(existsSync(workspace)).toBe(true)
+  expect(onServer(branch)).toBe(sha)
+  expect(mock.request).not.toHaveBeenCalled()
 })

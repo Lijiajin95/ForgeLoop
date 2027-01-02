@@ -15,13 +15,13 @@ function repoRoot() {
   return { root, common, repo: requireValue(readOriginRepo(), 'GitHub origin') }
 }
 
-function processOne(q: Queue, root: string, repo: string) {
+export function processOne(q: Queue, root: string, repo: string) {
   const t = q.first()
   if (!t) return false
   if (t.repo !== repo) throw new Error('仓库身份已改变')
+  ensureClean(root)
+  verifyProtection(ghApi('repos/' + repo + '/branches/main/protection'))
   try {
-    ensureClean(root)
-    verifyProtection(ghApi('repos/' + repo + '/branches/main/protection'))
     const state = advance(root, q, t)
     console.log('[归并]', t.branch, t.sha.slice(0, 12), state)
     return state === 'wait'

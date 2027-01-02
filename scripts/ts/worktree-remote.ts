@@ -12,6 +12,7 @@ import {
 import { retryInfrastructure } from './ci-dispatch.ts'
 import {
   arrayFieldOf,
+  errorOf,
   isRecord,
   numberFieldOf,
   recordFieldOf,
@@ -37,9 +38,25 @@ function apiChange(path: string, method: string, body: Record<string, unknown>) 
   return recordOf(data)
 }
 
+function readRef(root: string, name: string): string {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return git(root, 'ls-remote', '--heads', 'origin', name)
+    } catch (error) {
+      if (
+        attempt >= 3 ||
+        !(error instanceof Error) ||
+        !/SSL_ERROR_SYSCALL|connection reset by peer|TLS handshake timeout/iu.test(error.message)
+      )
+        throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * attempt)
+    }
+  }
+}
+
 function ref(root: string, branch: string): string {
   const name = 'refs/heads/' + branch
-  const result = git(root, 'ls-remote', '--heads', 'origin', name)
+  const result = readRef(root, name)
   if (result === '') return ''
   const [hash, path] = result.split('\t')
   if (hash === undefined || path !== name || !/^[a-f0-9]{40}$/.test(hash))
@@ -290,7 +307,13 @@ export function syncMain(root: string, repo: string) {
 }
 
 export function advance(root: string, q: Queue, t: Ticket): string {
-  const base = syncMain(root, t.repo)
+  let base: string | null
+  try {
+    base = syncMain(root, t.repo)
+  } catch (error) {
+    console.error('[归并] 暂停整条队列，等待主线核验恢复，' + errorOf(error).message)
+    return 'wait'
+  }
   if (base === null) return 'wait'
   if (t.cleaning !== '') return clean(root, q, t, base)
   return processBranch(root, q, t, base)
