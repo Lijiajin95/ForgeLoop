@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
@@ -104,7 +105,7 @@ function resolveTarget(env: NodeJS.ProcessEnv) {
   validatePatch(path, provider, model, route)
   const key = selectedCredentials([route.key], env)[route.key]
   if (key === undefined) throw new Error('缺少验收密钥')
-  return { url: route.base + '/chat/completions', model, key, keyName: route.key }
+  return { provider, url: route.base + '/chat/completions', model, key, keyName: route.key }
 }
 
 export function writeSelfCredentials(homes: readonly string[], env: NodeJS.ProcessEnv) {
@@ -153,13 +154,21 @@ async function requestModel(env: NodeJS.ProcessEnv, send: Request): Promise<Resu
   } catch {
     return { ok: false, kind: 'configuration' }
   }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: 'Bearer ' + target.key,
+  }
+  if (target.provider === 'opencode-go') {
+    headers['User-Agent'] = 'ForgeLoop (model preflight)'
+    headers['x-opencode-session'] = randomUUID()
+  }
   const signal = AbortSignal.timeout(12000)
   try {
     const response = await send(target.url, {
       method: 'POST',
       redirect: 'error',
       signal,
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + target.key },
+      headers,
       body: JSON.stringify({
         model: target.model,
         max_tokens: 1,

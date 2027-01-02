@@ -165,7 +165,10 @@ it('probes only the selected route once with one output token and no project pro
   expect(call?.url).toBe(endpoint + '/chat/completions')
   expect(call?.init).toMatchObject({ method: 'POST', redirect: 'error' })
   expect(call?.init.signal).toBeInstanceOf(AbortSignal)
-  expect(new Headers(call?.init.headers).get('authorization')).toBe('Bearer ' + key)
+  const headers = new Headers(call?.init.headers)
+  expect(headers.get('authorization')).toBe('Bearer ' + key)
+  expect(headers.has('x-opencode-session')).toBe(false)
+  expect(headers.has('user-agent')).toBe(false)
   expect(JSON.parse(String(call?.init.body))).toEqual({
     model,
     max_tokens: 1,
@@ -206,7 +209,7 @@ it.each([
   },
 )
 
-it('allows the pinned OpenCode Go route when DSH supplies its default URL', async () => {
+it('identifies ForgeLoop and isolates single-turn OpenCode Go preflight sessions', async () => {
   const { dir, env, patch, yaml } = fixture()
   const id = 'deepseek-v4.1-flash'
   writeFileSync(
@@ -226,13 +229,26 @@ it('allows the pinned OpenCode Go route when DSH supplies its default URL', asyn
     FORGELOOP_VERIFICATION_KEY_NAMES: 'OPENCODE_GO_API_KEY',
     OPENCODE_GO_API_KEY: key,
   }
-  let called = ''
-  const result = await runSelfModelPreflight(dir, actual, (url) => {
-    called = url
-    return Promise.resolve(ok())
-  })
-  expect(result.ok).toBe(true)
-  expect(called).toBe('https://opencode.ai/inference/go/openai/v1/chat/completions')
+  const calls: { url: string; headers: Headers }[] = []
+  const probe = () =>
+    runSelfModelPreflight(dir, actual, (url, init) => {
+      calls.push({ url, headers: new Headers(init.headers) })
+      return Promise.resolve(ok())
+    })
+  expect((await probe()).ok).toBe(true)
+  expect((await probe()).ok).toBe(true)
+  expect(calls).toHaveLength(2)
+  const sessions = new Set<string>()
+  for (const { url, headers } of calls) {
+    expect(url).toBe('https://opencode.ai/inference/go/openai/v1/chat/completions')
+    expect(headers.get('user-agent') ?? '').toMatch(/^ForgeLoop\b/)
+    const session = headers.get('x-opencode-session') ?? ''
+    expect(session).toMatch(/^[a-z0-9-]{30,80}$/i)
+    expect(session).not.toContain(key)
+    expect(readFileSync(join(dir, 'model-availability.json'), 'utf8')).not.toContain(session)
+    sessions.add(session)
+  }
+  expect(sessions.size).toBe(2)
 })
 
 it.each([
