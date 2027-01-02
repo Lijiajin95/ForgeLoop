@@ -24,6 +24,19 @@ function terminalError(status: unknown, code: string) {
   })
 }
 
+it('stops a single-attempt submission even on retryable or ambiguous failures', () => {
+  for (const stdout of ['', terminalError(429, 'RATE_LIMIT'), terminalError(503, 'SERVER')]) {
+    const input = attempt({ status: 1, stdout })
+    expect(submitOutcome(input, 1, undefined, false).kind).toBe('failed')
+    expect(submitOutcome(input, 1).kind).toBe('retry')
+  }
+  const receipt = attempt({ stdout: TOOL_CALL + REQUIREMENT_ID })
+  expect(submitOutcome(receipt, 1, undefined, false)).toEqual({
+    kind: 'submitted',
+    reqId: REQUIREMENT_ID,
+  })
+})
+
 it.each([
   [400, 'INVALID_REQUEST', 'invalid_request', 'failed'],
   [401, 'AUTH', 'authentication', 'failed'],

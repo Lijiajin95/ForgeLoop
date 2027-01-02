@@ -170,6 +170,7 @@ export function submitOutcome(
   attempt: SubmitAttempt,
   attemptNumber: number,
   record?: (diagnostic: SubmissionDiagnostic) => void,
+  allowRetry = true,
 ): SubmitOutcome {
   const diagnostic = submissionDiagnostic(attempt)
   record?.(diagnostic)
@@ -183,7 +184,7 @@ export function submitOutcome(
   ) {
     return { kind: 'failed', diagnostic }
   }
-  if (attemptNumber < MAX_SUBMIT_ATTEMPTS) {
+  if (allowRetry && attemptNumber < MAX_SUBMIT_ATTEMPTS) {
     return {
       kind: 'retry',
       reason:
