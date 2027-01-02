@@ -118,22 +118,6 @@ const SUCCESSOR_REQUIREMENT = [
   '测试命令：node scripts/m1-check.mjs',
   '提交者：脚本 Agent（m1-self-e2e）；不是 owner 批准，也不代表所有者验收。',
 ].join('\n')
-const M3_FOLLOWUP_REQUIREMENT = [
-  '需求详情显示当前插件版本（FL-003 最小切片）',
-  '用户打开需求详情时，希望看到当前运行的 ForgeLoop 插件版本号，以便确认当前生效的版本。',
-  '',
-  '要求：',
-  '1. 在需求详情接口返回中包含当前插件版本号（只读，复用现有版本来源，不新增持久化）。',
-  '2. 需求详情视图展示该版本号；取不到时显示未知，不猜测。',
-  '3. 不改变现有准入、授权与执行条件。',
-  '',
-  '验收标准：',
-  '- 需求详情接口与视图可读到当前插件版本号。',
-  '- 相关行为测试通过。',
-  '',
-  '测试命令：node scripts/m1-check.mjs',
-  '提交者：脚本 Agent（m1-self-e2e M3）；不是 owner 批准，也不代表所有者验收。',
-].join('\n')
 /** 原始轨迹含模型输出，默认不进入上传工件；诊断运行显式开启。 */
 const ARCHIVE_EVIDENCE = process.env['FORGELOOP_REAL_SELF_EVIDENCE'] === '1'
 /** 中断验收模式：部署进入 applying 后真实杀掉协调宿主，重启后核对恢复。 */
@@ -703,9 +687,14 @@ function submitRequirement(
       maxBuffer: 64 * 1024 * 1024,
       ...(spec.spawnOptions ?? {}),
     })
-    const outcome = submitOutcome(observeSubmission(result), attempt, (diagnostic) => {
-      log(recordStage(join(ROOT, 'reports'), 'submission', { ...diagnostic, attempt }))
-    })
+    const outcome = submitOutcome(
+      observeSubmission(result),
+      attempt,
+      (diagnostic) => {
+        log(recordStage(join(ROOT, 'reports'), 'submission', { ...diagnostic, attempt }))
+      },
+      !SUCCESSOR,
+    )
     if (outcome.kind === 'submitted') return outcome.reqId
     if (outcome.kind === 'failed') {
       const { diagnostic } = outcome
@@ -1475,16 +1464,8 @@ async function runSuccessorStep(request: SuccessorRequest): Promise<void> {
 
 async function runSuccessorAndUpgrade(request: SuccessorRequest): Promise<void> {
   await runSuccessorStep(request)
-  if (!UPGRADE_CHECK) return
+  if (!UPGRADE_CHECK || request.failures.length > 0) return
   const { paths, summary, failures } = request
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...gitIdentityEnv(),
-    DSH_HOME: paths.targetHome,
-    FORGELOOP_CONFIG: paths.targetConfig,
-    FORGELOOP_SELF_NODE_MODULES: join(paths.project, 'node_modules'),
-    FORGELOOP_DSH_CLI: DSH_CLI,
-  }
   const upgrade = await runUpgradeCheck({
     ...paths,
     successorDb: taskDelivery.successorDbPath(paths.targetDir, TARGET_ID),
@@ -1496,13 +1477,6 @@ async function runSuccessorAndUpgrade(request: SuccessorRequest): Promise<void> 
     sleep,
     now: () => new Date().toISOString(),
     log,
-    submitFollowup: () =>
-      submitRequirement(
-        { cwd: paths.project, env },
-        `m3-followup-${Date.now().toString(36)}`,
-        M3_FOLLOWUP_REQUIREMENT,
-        SUCCESSOR_HEADLESS_PROFILE,
-      ),
   })
   summary['upgrade'] = upgrade.summary
   failures.push(...upgrade.failures)
@@ -1872,7 +1846,8 @@ async function executeSelfRun(): Promise<void> {
       failures,
       interruptResult: interrupted?.result,
     })
-    if (SUCCESSOR) await runSuccessorAndUpgrade({ paths, summary, failures, reqId })
+    if (SUCCESSOR && failures.length === 0)
+      await runSuccessorAndUpgrade({ paths, summary, failures, reqId })
   } catch (error) {
     log(`执行失败：${errorText(error)}`)
     if (error instanceof WorkspaceRefusalError) summary['workspaceRefusal'] = true

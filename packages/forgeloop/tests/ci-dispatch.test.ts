@@ -149,3 +149,22 @@ it('recovers a GitHub GET interrupted by EOF and still refuses bad evidence', ()
   expect(() => ghApi(path)).toThrow('JSON')
   expect(read).toHaveBeenCalledTimes(1)
 })
+
+it('rechecks connectivity on a failed GitHub protection read without treating denial as retryable', () => {
+  const path = 'repos/owner/repo/branches/main/protection'
+  const offline =
+    'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com'
+  read
+    .mockReset()
+    .mockReturnValueOnce({ status: 1, stderr: offline, stdout: '' })
+    .mockReturnValueOnce({ status: 0, stderr: '', stdout: '{"enforce_admins":{"enabled":true}}' })
+  expect(ghApi(path)).toEqual({ enforce_admins: { enabled: true } })
+  read.mockReset().mockReturnValue({ status: 1, stderr: offline, stdout: '' })
+  expect(() => ghApi(path)).toThrow('error connecting')
+  expect(read).toHaveBeenCalledTimes(3)
+  for (const denial of ['HTTP 401', 'HTTP 403', 'certificate verify failed']) {
+    read.mockReset().mockReturnValue({ status: 1, stderr: denial + '\n' + offline, stdout: '' })
+    expect(() => ghApi(path)).toThrow(denial)
+    expect(read).toHaveBeenCalledTimes(1)
+  }
+})

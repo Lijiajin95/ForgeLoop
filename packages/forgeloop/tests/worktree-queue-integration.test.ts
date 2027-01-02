@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Queue } from '../../../scripts/ts/branch-queue.ts'
 import { inspectTask } from '../../../scripts/ts/worktree-local.ts'
 import { advance } from '../../../scripts/ts/worktree-remote.ts'
+import { processOne } from '../../../scripts/ts/worktree-merge.ts'
 import { requireValue } from '../../../scripts/ts/support/runtime.ts'
 
 const mock = vi.hoisted(() => ({
@@ -60,6 +61,45 @@ function identity(dir: string) {
   git(dir, 'config', 'core.hooksPath', 'unused')
 }
 
+it('only accepts an older PR base for a same-repository update, never for merge', async () => {
+  const { assertUpdate, assertPull } = await import('../../../scripts/ts/worktree-remote.ts')
+  const task = { ...requireValue(db.first()), pr: 8 }
+  const tip = onServer('main')
+  git(server, 'commit', '--allow-empty', '-m', 'new verified base')
+  git(server, 'push', 'origin', 'main')
+  git(project, 'fetch', 'origin', 'main')
+  const current = onServer('main')
+  const pr = {
+    number: 8,
+    state: 'open',
+    draft: false,
+    mergeable: true,
+    mergeable_state: 'behind',
+    head: { ref: branch, sha: task.sha, repo: { full_name: repo } },
+    base: { ref: 'main', sha: tip, repo: { full_name: repo } },
+  }
+  expect(() => assertUpdate(project, task, current, pr)).not.toThrow()
+  expect(() =>
+    assertUpdate(project, task, current, { ...pr, base: { ...pr.base, sha: current } }),
+  ).not.toThrow()
+  expect(() => assertPull({ ...pr, mergeable_state: 'clean' }, task, current)).toThrow()
+  for (const change of [
+    { number: 9 },
+    { state: 'closed' },
+    { draft: true },
+    { mergeable_state: 'dirty' },
+    { mergeable_state: 'unknown' },
+    { mergeable: false },
+    { head: { ...pr.head, sha: tip } },
+    { head: { ...pr.head, repo: { full_name: 'other/repo' } } },
+    { base: { ...pr.base, ref: 'other' } },
+    { base: { ...pr.base, sha: task.sha } },
+    { base: { ...pr.base, sha: 'HEAD' } },
+    { base: { ...pr.base, repo: { full_name: 'other/repo' } } },
+  ])
+    expect(() => assertUpdate(project, task, current, { ...pr, ...change })).toThrow()
+})
+
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'queue-remote-')))
   remote = join(home, 'origin')
@@ -90,11 +130,84 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true, maxRetries: 8 })
 })
 
+function prepareQueuePair() {
+  const initial = requireValue(db.first())
+  db.submit({
+    ...initial,
+    branch: 'feat/next',
+    workspace: join(project, '.cache', 'worktrees', 'next'),
+  })
+  mock.head.mockImplementation((_: string, name: string) => onServer(name))
+  mock.api.mockImplementation((path: string) => {
+    if (path.endsWith('/protection'))
+      return {
+        enforce_admins: { enabled: true },
+        required_status_checks: {
+          strict: true,
+          checks: [
+            { context: 'quality', app_id: 15368 },
+            { context: 'security', app_id: 15368 },
+          ],
+        },
+        required_pull_request_reviews: {},
+        allow_force_pushes: { enabled: false },
+        allow_deletions: { enabled: false },
+      }
+    if (path.includes('actions/runs?')) return { workflow_runs: [] }
+    if (path.includes('pulls?')) return []
+    throw new Error(path)
+  })
+  mock.request.mockReturnValue('{"number":11}')
+  return {
+    id: 123,
+    headBranch: 'main',
+    headSha: onServer('main'),
+    event: 'push',
+    path: '.github/workflows/quality.yml',
+    status: 'completed',
+    runAttempt: 1,
+    conclusion: 'failure',
+    createdAt: '',
+  }
+}
+
+it('keeps FIFO handoffs intact across a failed main run and a later successful attempt', () => {
+  const failure = prepareQueuePair()
+  const submitted = db.pending()
+  mock.run.mockReturnValue(failure)
+  expect(processOne(db, project, repo)).toBe(true)
+  expect(db.pending()).toEqual(submitted)
+  expect(mock.request).not.toHaveBeenCalled()
+  db.close()
+  db = new Queue(join(project, '.git'))
+  mock.run.mockReturnValue({ ...failure, runAttempt: 2, conclusion: 'success' })
+  expect(processOne(db, project, repo)).toBe(false)
+  expect(db.first()).toMatchObject({ branch, pr: 11, blocked: '' })
+  expect(db.pending()[1]).toEqual(submitted[1])
+})
+
+it('does not assign a shared checkout error to a task but isolates a changed task workspace', () => {
+  const run = prepareQueuePair()
+  const submitted = db.pending()
+  mock.run.mockReturnValue({ ...run, conclusion: 'success' })
+  writeFileSync(join(project, 'local-draft'), 'keep')
+  expect(() => processOne(db, project, repo)).toThrow('未提交')
+  expect(db.pending()).toEqual(submitted)
+  rmSync(join(project, 'local-draft'))
+  writeFileSync(join(workspace, 'task-draft'), 'keep')
+  expect(processOne(db, project, repo)).toBe(false)
+  expect(db.pending()[0]?.blocked).toContain('未提交')
+  expect(db.first()?.branch).toBe('feat/next')
+  expect(existsSync(join(workspace, 'task-draft'))).toBe(true)
+  expect(mock.request).not.toHaveBeenCalled()
+})
+
 it('integrates a parallel base, rechecks after a lost merge response and protects local work until the main gate passes', () => {
   let opened = false
   let merged = false
   let waiting = false
   const original = onServer(branch)
+  const oldBase = onServer('main')
   writeFileSync(join(server, 'parallel'), 'other')
   git(server, 'add', 'parallel')
   git(server, 'commit', '-m', 'parallel task')
@@ -117,9 +230,13 @@ it('integrates a parallel base, rechecks after a lost merge response and protect
     state: 'open',
     draft: false,
     mergeable: true,
-    mergeable_state: 'clean',
+    mergeable_state: onServer(branch) === original ? 'behind' : 'clean',
     head: { sha: onServer(branch), repo: { full_name: repo }, ref: branch },
-    base: { ref: 'main', sha: onServer('main') },
+    base: {
+      ref: 'main',
+      repo: { full_name: repo },
+      sha: onServer(branch) === original ? oldBase : onServer('main'),
+    },
   })
   mock.api.mockImplementation((path: string) => {
     if (path.includes('actions/runs?')) return { workflow_runs: [] }
@@ -172,6 +289,7 @@ it('integrates a parallel base, rechecks after a lost merge response and protect
   const step = () => advance(project, db, requireValue(db.first()))
   expect(step()).toBe('open')
   expect(step()).toBe('update')
+  expect(db.first()?.updating).toBe(base)
   expect(step()).toBe('updated')
   expect(() => step()).toThrow('lost receipt')
   expect(git(project, 'rev-parse', 'HEAD')).toBe(base)
@@ -215,19 +333,28 @@ function waitForRemote() {
 
 const readFailure = 'LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443'
 
-it('recovers a transient TLS read without losing the registered task or opening a duplicate PR', () => {
-  const sha = onServer(branch)
-  mock.readRef.mockImplementationOnce(() => {
-    throw new Error(readFailure)
-  })
-  expect(waitForRemote()).toBe('wait')
-  expect(db.first()).toMatchObject({ sha, head: sha, pr: 0, blocked: '' })
-  expect(onServer(branch)).toBe(sha)
-  expect(mock.request).not.toHaveBeenCalled()
-})
+const sshClosed =
+  'Connection closed by 192.0.2.10 port 443\r\nfatal: Could not read from remote repository.'
+
+it.each([readFailure, sshClosed])(
+  'recovers a transient remote read without losing the registered task or opening a duplicate PR: %s',
+  (failure) => {
+    const sha = onServer(branch)
+    mock.readRef.mockImplementationOnce(() => {
+      throw new Error(failure)
+    })
+    expect(waitForRemote()).toBe('wait')
+    expect(db.first()).toMatchObject({ sha, head: sha, pr: 0, blocked: '' })
+    expect(onServer(branch)).toBe(sha)
+    expect(mock.request).not.toHaveBeenCalled()
+  },
+)
 
 it.each([
   [readFailure, 3],
+  [sshClosed, 3],
+  ['Permission denied (publickey).\n' + sshClosed, 1],
+  ['Host key verification failed.\n' + sshClosed, 1],
   [
     'fatal: unable to access origin: SSL certificate problem: unable to get local issuer certificate',
     1,
